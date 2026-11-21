@@ -200,6 +200,20 @@
           </form>
         </section>
       </div>
+      <section id="weigh-scanner-lanes" class="card" aria-labelledby="weigh-scanner-title" hidden>
+        <h3 id="weigh-scanner-title" data-weigh-text="scannerLanes"></h3>
+        <dl id="weigh-scanner-states" class="weigh-scanner-states"></dl>
+        <details id="weigh-scanner-setup" class="weigh-scanner-setup" hidden>
+          <summary data-weigh-text="scannerReassign"></summary>
+          <p class="muted" data-weigh-text="scannerReassignHelp"></p>
+          <div class="weigh-scanner-controls">
+            <label><span data-weigh-text="scannerLane"></span><select id="weigh-scanner-lane"></select></label>
+            <label><span data-weigh-text="scannerPort"></span><select id="weigh-scanner-choice"></select></label>
+            <button type="button" id="weigh-scanner-apply" data-weigh-text="scannerApply"></button>
+          </div>
+          <p id="weigh-scanner-notice" role="status" hidden></p>
+        </details>
+      </section>
       <section class="card weigh-progress" aria-labelledby="weigh-jobs-title">
         <h3 id="weigh-jobs-title" data-weigh-text="jobProgress"></h3>
         <p class="muted" id="weigh-jobs-empty" data-weigh-text="noJobs"></p>

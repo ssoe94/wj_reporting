@@ -23,6 +23,7 @@ from field_agent.barcode_logic import BarcodeRules, FieldPartError, build_field_
 from .scanner_service import (
     ScannerWorker,
     auto_assign_scanner_ports,
+    conflicting_configured_lanes,
     detect_scanner_ports,
     port_identity,
 )
@@ -507,6 +508,8 @@ LANG = {
         'scanner_state_waiting': '포트 대기',
         'scanner_state_paused': '일시 정지',
         'scanner_state_stopped': '중지',
+        'scanner_rx_waiting': '첫 바이트 대기',
+        'scanner_rx_seen': '첫 바이트 수신',
         'overlength_message': '바코드가 연속으로 입력되어 {length}자를 초과했습니다:\n{barcode}\n\n2초 후 스캔을 다시 시작합니다.',
         'master_launch_failed': '통합 모니터 실행 실패: {error}',
         'date_range_title': '기간 선택',
@@ -628,6 +631,8 @@ LANG = {
         'scanner_state_waiting': '等待端口',
         'scanner_state_paused': '已暂停',
         'scanner_state_stopped': '已停止',
+        'scanner_rx_waiting': '等待首字节',
+        'scanner_rx_seen': '已收到首字节',
         'overlength_message': '条码被连续读取，长度超过 {length} 个字符：\n{barcode}\n\n2秒后恢复扫码。',
         'master_launch_failed': '启动综合监控台失败：{error}',
         'date_range_title': '选择日期范围',
@@ -1062,6 +1067,9 @@ class BarcodeApp:
         self.scan_queue = queue.Queue()
         self.scanners_started = False
         self.scanner_states = {"A": ("waiting", ""), "B": ("waiting", "")}
+        self.scanner_received_at = {}
+        self.scanner_received = set()
+        self.scanner_binding_blocked = set()
         self._retry_log_state = {}
         self.closing = False
         self.setup_style()
@@ -1463,10 +1471,10 @@ class BarcodeApp:
         if self.scanners_started or RUNTIME.stop.is_set():
             return
         auto_ports, candidates = detect_and_assign_scanners()
-        if len(candidates) >= 2 and auto_ports.get("A") != auto_ports.get("B"):
-            detected_devices = {str(item.device).upper() for item in candidates}
+        if set(auto_ports) == {"A", "B"}:
+            detected = {str(item.device).upper(): item for item in candidates}
             auto_identities = {
-                scanner: capture_port_identity(port) if port in detected_devices else {}
+                scanner: port_identity(detected[port])
                 for scanner, port in auto_ports.items()
             }
             identities_changed = any(
@@ -1480,6 +1488,10 @@ class BarcodeApp:
                         auto_ports.get("A"), auto_ports.get("B"),
                     )
         duplicate_port = SCANNER_PORTS.get("A") == SCANNER_PORTS.get("B")
+        self.scanner_binding_blocked = conflicting_configured_lanes(
+            SCANNER_PORTS, SCANNER_CONFIG.get("identities", {}), candidates, auto_ports)
+        for lane in sorted(self.scanner_binding_blocked):
+            RUNTIME.log.record("device", "barcode_binding_confirmation_required", lane=lane)
         self.scanners = {
             name: ScannerWorker(
                 name,
@@ -1492,7 +1504,8 @@ class BarcodeApp:
                 # make both identical scanners select the same COM port.
                 port_resolver=None,
                 serial_factory=open_scanner,
-                enabled=not (duplicate_port and name == "B"),
+                enabled=name not in self.scanner_binding_blocked and not (duplicate_port and name == "B"),
+                frame_callback=self.enqueue_scanner_frame,
             )
             for name, port in SCANNER_PORTS.items()
         }
@@ -1507,27 +1520,21 @@ class BarcodeApp:
             return
         try:
             candidates = detect_scanner_ports(get_available_port_objects())
-            if len(candidates) >= 2:
-                assigned = auto_assign_scanner_ports(
-                    SCANNER_PORTS,
-                    SCANNER_CONFIG.get("identities", {}),
-                    candidates,
-                )
-                if assigned.get("A") and assigned.get("B") and assigned["A"] != assigned["B"]:
-                    current = dict(SCANNER_PORTS)
-                    if assigned != current:
-                        by_device = {str(item.device).upper(): item for item in candidates}
-                        identities = {
-                            scanner: port_identity(by_device.get(port))
-                            for scanner, port in assigned.items()
-                        }
-                        if save_ports(assigned, identities):
-                            logging.warning(
-                                "Coordinated scanner port recovery: A %s->%s, B %s->%s",
-                                current.get("A"), assigned.get("A"),
-                                current.get("B"), assigned.get("B"),
-                            )
-                            self.reconnect_all_scanners(assigned)
+            current = dict(SCANNER_PORTS)
+            known = SCANNER_CONFIG.get("identities", {})
+            assigned = auto_assign_scanner_ports(current, known, candidates)
+            conflicts = conflicting_configured_lanes(current, known, candidates, assigned)
+            for lane in sorted(conflicts - self.scanner_binding_blocked):
+                self.scanners[lane].pause()
+                self.scanner_binding_blocked.add(lane)
+                RUNTIME.log.record("device", "barcode_binding_confirmation_required", lane=lane)
+            if set(assigned) == {"A", "B"} and (assigned != current or self.scanner_binding_blocked):
+                by_device = {str(item.device).upper(): item for item in candidates}
+                identities = {lane: port_identity(by_device[port]) for lane, port in assigned.items()}
+                if save_ports(assigned, identities):
+                    RUNTIME.log.record("device", "barcode_automatic_lane_recovery",
+                                       previous_ports=current, selected_ports=assigned)
+                    self.reconnect_all_scanners(assigned)
         except (OSError, ValueError) as exc:
             RUNTIME.log.fault("device", "barcode_device_monitor_failed", exc)
         finally:
@@ -1561,6 +1568,9 @@ class BarcodeApp:
     def enqueue_scanner_state(self, scanner, state, port, message=""):
         self.scan_queue.put(("state", scanner, state, (port, message)))
 
+    def enqueue_scanner_frame(self, scanner, port, seen_at, byte_count, parse_failed):
+        self.scan_queue.put(("frame", scanner, port, (seen_at, byte_count, parse_failed)))
+
     def process_queue(self):
         if self.closing:
             return
@@ -1576,6 +1586,8 @@ class BarcodeApp:
             if kind == "state":
                 port, message = extra
                 self.update_scanner_state(scanner, value, port, message)
+            elif kind == "frame":
+                self.update_scanner_frame(scanner, value, *extra)
             else:
                 try:
                     self.process_barcode(scanner, value)
@@ -1596,11 +1608,26 @@ class BarcodeApp:
             "stopped": self.L['scanner_state_stopped'],
         }
         label = state_labels.get(state, state)
-        display_port = port or SCANNER_PORTS.get(scanner, "")
+        display_port = port if state == "connected" and port else "—"
+        seen_at = self.scanner_received_at.get(scanner)
+        received = self.L["scanner_rx_seen" if scanner in self.scanner_received else "scanner_rx_waiting"]
         if scanner in self.connection_labels:
-            self.connection_labels[scanner].config(text=f"{scanner} {display_port}: {label}")
+            self.connection_labels[scanner].config(
+                text=f"{scanner} {display_port}: {label} · {received} · {seen_at[11:19] if seen_at else '—'}"
+            )
+
+    def update_scanner_frame(self, scanner, port, seen_at, byte_count, parse_failed):
+        first_byte = scanner not in self.scanner_received
+        self.scanner_received.add(scanner)
+        self.scanner_received_at[scanner] = seen_at
+        state, assigned = self.scanner_states[scanner]
+        self.show_scanner_state(scanner, state, assigned)
+        RUNTIME.log.record("device", "barcode_frame_received", lane=scanner, port=port, received_at=seen_at,
+                           byte_count=byte_count, first_byte=first_byte, parse_failed=parse_failed)
 
     def update_scanner_state(self, scanner, state, port, message=""):
+        if state != "connected":
+            self.scanner_received.discard(scanner)
         self.scanner_states[scanner] = (state, port)
         self.show_scanner_state(scanner, state, port)
         RUNTIME.set_device(scanner, "connected" if state == "connected" else
@@ -1907,7 +1934,8 @@ class BarcodeApp:
         button_frame.pack(fill=tk.X, padx=18, pady=8)
 
         def normalize_port(value):
-            return value.strip().split()[0].upper()
+            fields = value.split()
+            return fields[0].upper() if fields else ""
 
         def apply_ports():
             new_ports = {
@@ -1930,13 +1958,17 @@ class BarcodeApp:
                 scanner: capture_port_identity(port)
                 for scanner, port in new_ports.items()
             }
+            old_ports = dict(SCANNER_PORTS)
             if not save_ports(new_ports, identities):
                 messagebox.showerror(
                     self.L['error_title'],
                     self.L['config_save_failed']
                 )
                 return
-            self.reconnect_all_scanners(new_ports)
+            RUNTIME.log.record("program", "barcode_operator_lane_reassignment",
+                               previous_ports=old_ports, selected_ports=new_ports)
+            if not self.reconnect_all_scanners(new_ports):
+                return
             win.destroy()
             messagebox.showinfo(
                 self.L['success'],
@@ -1956,7 +1988,7 @@ class BarcodeApp:
                 )
                 refresh_ports()
                 return
-            if assigned.get('A') == assigned.get('B'):
+            if set(assigned) != {"A", "B"}:
                 messagebox.showerror(
                     self.L['error_title'],
                     self.L['auto_detect_failed']
@@ -1990,6 +2022,8 @@ class BarcodeApp:
         if self.closing or RUNTIME.stop.is_set():
             return
         worker = getattr(self, "scanners", {}).get(scanner)
+        if scanner in self.scanner_binding_blocked:
+            return
         if worker and worker.is_alive():
             worker.resume()
         else:
@@ -2017,6 +2051,7 @@ class BarcodeApp:
                     return False
         for scanner in ("A", "B"):
             self.reconnect_scanner(scanner, ports.get(scanner, SCANNER_PORTS.get(scanner)))
+        self.scanner_binding_blocked.clear()
         return True
 
     def reconnect_scanner(self, scanner, port):
@@ -2039,6 +2074,7 @@ class BarcodeApp:
             retry_seconds=SCANNER_CONFIG.get("retry_seconds", 2),
             port_resolver=None,
             serial_factory=open_scanner,
+            frame_callback=self.enqueue_scanner_frame,
         )
         self.scanners[scanner] = new_thread
         new_thread.start()

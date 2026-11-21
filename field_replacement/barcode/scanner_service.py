@@ -2,6 +2,7 @@
 
 import threading
 import serial
+from field_agent.protocol import timestamp
 
 
 _GENERIC_SERIAL_NUMBERS = {"", "0", "000000", "NONE", "UNKNOWN", "N/A"}
@@ -94,52 +95,59 @@ def detect_scanner_ports(available_ports, known_usb_ids=None):
 
 
 def auto_assign_scanner_ports(configured_ports, identities, candidates):
-    """Assign detected identical scanners while preserving known A/B placement."""
-    candidates = list(candidates or [])
-    by_device = {
-        str(getattr(item, "device", "")).upper(): item
-        for item in candidates if getattr(item, "device", None)
-    }
+    """Return only observed assignments. Never sort indistinguishable A/B candidates into roles."""
+    by_device = {str(item.device).upper(): item for item in (candidates or ()) if getattr(item, "device", None)}
     configured_ports = configured_ports or {}
     identities = identities or {}
+    lanes = ("A", "B")
+    saved = {lane: identities.get(lane) or {} for lane in lanes}
+    serials = {lane: _usable_serial_number(saved[lane].get("serial_number")) for lane in lanes}
     assigned = {}
-    used = set()
 
-    # Stable USB identity/location has priority over a COM number.
-    for scanner in ("A", "B"):
-        matches = [
-            item for item in candidates
-            if _identity_matches(item, identities.get(scanner, {}))
-            and str(item.device).upper() not in used
-        ]
-        if len(matches) == 1:
-            device = str(matches[0].device).upper()
-            assigned[scanner] = device
-            used.add(device)
+    def compatible(lane, item):
+        model = (saved[lane].get("vid"), saved[lane].get("pid"))
+        if None not in model and model != (getattr(item, "vid", None), getattr(item, "pid", None)):
+            return False
+        serial_number = _usable_serial_number(getattr(item, "serial_number", None))
+        return not serial_number or all(other == lane or value != serial_number for other, value in serials.items())
 
-    # Then retain any currently configured port that is still a scanner.
-    for scanner in ("A", "B"):
-        if scanner in assigned:
-            continue
-        device = str(configured_ports.get(scanner, "") or "").strip().upper()
-        if device in by_device and device not in used:
-            assigned[scanner] = device
-            used.add(device)
+    def unique_claims(match):
+        proposed = {}
+        for lane in lanes:
+            if lane in assigned:
+                continue
+            ports = [
+                port for port, item in by_device.items()
+                if port not in assigned.values() and compatible(lane, item) and match(lane, port, item)
+            ]
+            if len(ports) == 1:
+                proposed[lane] = ports[0]
+        if len(proposed) == len(set(proposed.values())):
+            assigned.update(proposed)
 
-    # Finally fill the unmatched role with the remaining detected scanner.
-    remaining = [
-        str(item.device).upper() for item in sorted(candidates, key=_port_sort_key)
-        if str(item.device).upper() not in used
-    ]
-    for scanner in ("A", "B"):
-        if scanner not in assigned and remaining:
-            device = remaining.pop(0)
-            assigned[scanner] = device
-            used.add(device)
-
-    for scanner in ("A", "B"):
-        assigned.setdefault(scanner, str(configured_ports.get(scanner, "") or "").strip().upper())
+    unique_claims(lambda lane, _port, item: serials[lane] and _identity_matches(item, saved[lane]))
+    unique_claims(lambda lane, _port, item: not serials[lane] and _identity_matches(item, saved[lane]))
+    unique_claims(lambda lane, port, _item: not serials[lane]
+                  and port == str(configured_ports.get(lane) or "").strip().upper())
+    if len(assigned) == 1:
+        unique_claims(lambda lane, _port, _item: not serials[lane])
     return assigned
+
+
+def conflicting_configured_lanes(configured, identities, candidates, assigned):
+    """Keep a saved COM from opening a reader already identified as another device."""
+    visible = {str(item.device).upper(): item for item in candidates}
+    owners = {port: lane for lane, port in assigned.items()}
+    conflicts = set()
+    for lane, port in configured.items():
+        if port not in visible:
+            continue
+        identity = identities.get(lane) or {}
+        serial_number = _usable_serial_number(identity.get("serial_number"))
+        seen_serial = _usable_serial_number(getattr(visible[port], "serial_number", None))
+        if owners.get(port, lane) != lane or (serial_number and seen_serial != serial_number):
+            conflicts.add(lane)
+    return conflicts
 
 
 class ScannerWorker(threading.Thread):
@@ -155,6 +163,7 @@ class ScannerWorker(threading.Thread):
         port_resolver=None,
         serial_factory=None,
         enabled=True,
+        frame_callback=None,
     ):
         super().__init__(daemon=True, name="Scanner-{}".format(scanner_name))
         self.scanner_name = scanner_name
@@ -163,6 +172,7 @@ class ScannerWorker(threading.Thread):
         self.retry_seconds = max(float(retry_seconds), 0.1)
         self.port_resolver = port_resolver
         self.serial_factory = serial_factory or serial.Serial
+        self.frame_callback = frame_callback
 
         self._configured_port = str(port or "").strip().upper()
         self._active_port = ""
@@ -271,9 +281,19 @@ class ScannerWorker(threading.Thread):
                         break
                     if not raw:
                         continue
-                    line = raw.decode("utf-8", errors="ignore").strip("\x00\r\n \t")
+                    malformed = False
+                    try:
+                        text = raw.decode("utf-8")
+                    except UnicodeDecodeError:
+                        # Preserve the previous production input handling while recording malformed bytes.
+                        malformed = True
+                        text = raw.decode("utf-8", errors="ignore")
+                    line = text.strip("\x00\r\n \t")
                     if line.startswith("#"):
                         line = line[1:]
+                    if self.frame_callback:
+                        self.frame_callback(self.scanner_name, port, timestamp(), len(raw),
+                                            malformed or not line)
                     if line:
                         self.scan_callback(self.scanner_name, line)
             except Exception as exc:

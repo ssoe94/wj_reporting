@@ -12,8 +12,14 @@ never auto-assigned to A/B, and an absent receiver only reports ``waiting``.
 from collections import deque
 from datetime import datetime, timezone
 import copy
+from hashlib import sha256
+import json
 import threading
 import time
+from uuid import uuid4
+
+from ..protocol import encode, timestamp
+from .no_read import NoReadMatch
 
 
 SCANNER_USB_IDS = {(0x26F1, 0xD001)}
@@ -71,6 +77,15 @@ def _has_identity(identity):
         identity.get("location") and all(identity.get(key) is not None for key in ("vid", "pid"))))
 
 
+def _family(port):
+    return getattr(port, "vid", None), getattr(port, "pid", None)
+
+
+def _lane_compatible(port, lane):
+    excluded = SCANNER_USB_IDS if lane == WIRELESS_LANE else WIRELESS_USB_IDS
+    return _family(port) not in excluded
+
+
 def _blocked(port, reserved_ports=()):
     return (
         _device(getattr(port, "device", "")) in {_device(value) for value in reserved_ports}
@@ -105,48 +120,87 @@ def resolve_scanner_ports(config, available_ports):
     """Resolve A/B/W without stealing a saved identity or any scale/tower port.
 
     Explicitly configured non-scanner VID/PID devices are accepted except for the
-    known scale/tower adapters. Automatic A/B assignment only uses
-    SCANNER_USB_IDS, and missing stable A/B identities remain missing rather
-    than following a reused COM. W has a single role, so a replacement receiver
-    of the known wireless model is found again by USB ID, never by COM number.
+    known scale/tower adapters. A unique matching serial takes precedence over
+    USB location. Auto-detect may recover a moved, serial-less fixed reader only
+    when its family has a unique remaining port and a unique waiting lane.
     """
     configured = config.get("ports", {})
     identities = config.get("identities", {})
     reserved = config.get("reserved_ports", ())
-    lanes = LANES if wireless_enabled(config) else PRIMARY_LANES
+    lanes = tuple(lane for lane in (LANES if wireless_enabled(config) else PRIMARY_LANES)
+                  if lane not in config.get("unassigned_lanes", ()))
     available = [port for port in available_ports if not _blocked(port, reserved)]
     by_device = {_device(port.device): port for port in available}
     selected, used = {}, set()
-    for lane in lanes:
-        identity = identities.get(lane, {}) or {}
-        matches = [port for port in available if _matches(port, identity)]
-        if len(matches) == 1 and _device(matches[0].device) not in used:
-            selected[lane] = _device(matches[0].device)
-            used.add(selected[lane])
+    ambiguous = set()
+
+    def claim(lane, port):
+        selected[lane] = port
+        used.add(port)
+
+    # Resolve serial-number claims before location-only claims. If two lanes
+    # claim the same physical identity, neither can be inferred from ordering.
+    for by_serial in (True, False):
+        claims = {
+            lane: [_device(port.device) for port in available
+                   if _matches(port, identities[lane]) and _lane_compatible(port, lane)
+                   and _device(port.device) not in used and _device(port.device) not in ambiguous]
+            for lane in lanes if lane not in selected and identities.get(lane)
+            and bool(_serial(identities[lane].get("serial_number"))) == by_serial
+        }
+        for lane, matches in claims.items():
+            if len(matches) != 1:
+                ambiguous.update(matches)
+            elif any(matches[0] in other for key, other in claims.items() if key != lane):
+                ambiguous.add(matches[0])
+            else:
+                claim(lane, matches[0])
     for lane in lanes:
         if lane in selected or _has_identity(identities.get(lane, {}) or {}):
             continue
         desired = _device(configured.get(lane))
-        if desired in by_device and desired not in used:
-            selected[lane] = desired
-            used.add(desired)
+        if desired in by_device and desired not in used and desired not in ambiguous and _lane_compatible(by_device[desired], lane):
+            if lane in PRIMARY_LANES and desired == _device(configured.get(WIRELESS_LANE)) and WIRELESS_LANE in lanes:
+                continue
+            if lane in config.get("locked_lanes", ()) and _family(by_device[desired]) != (
+                identities[lane].get("vid"), identities[lane].get("pid"),
+            ):
+                continue
+            claim(lane, desired)
     if config.get("auto_detect", False):
-        if WIRELESS_LANE in lanes and WIRELESS_LANE not in selected:
+        if (WIRELESS_LANE in lanes and WIRELESS_LANE not in selected
+                and WIRELESS_LANE not in config.get("locked_lanes", ())):
             receivers = [port for port in detect_wireless_ports(available, reserved)
-                         if _device(port.device) not in used]
+                         if _device(port.device) not in used and _device(port.device) not in ambiguous]
             # A present manually chosen W port has already won above.
             if len(receivers) == 1:
-                selected[WIRELESS_LANE] = _device(receivers[0].device)
-                used.add(selected[WIRELESS_LANE])
+                claim(WIRELESS_LANE, _device(receivers[0].device))
         candidates = detect_scanner_ports(available, reserved)
-        remaining = [port for port in candidates if _device(port.device) not in used]
-        empty_lanes = [lane for lane in PRIMARY_LANES if lane not in selected
+        moved = {}
+        for lane in PRIMARY_LANES:
+            if lane not in lanes or lane in selected:
+                continue
+            identity = identities.get(lane, {}) or {}
+            family = identity.get("vid"), identity.get("pid")
+            if _serial(identity.get("serial_number")) or not identity.get("location") or family not in SCANNER_USB_IDS:
+                continue
+            moved[lane] = [_device(port.device) for port in candidates
+                           if _family(port) == family and _device(port.device) not in used
+                           and _device(port.device) not in ambiguous]
+        for lane, matches in moved.items():
+            if len(matches) == 1 and not any(matches[0] in ports for key, ports in moved.items() if key != lane):
+                claim(lane, matches[0])
+            else:
+                ambiguous.update(matches)
+        remaining = [_device(port.device) for port in candidates
+                     if _device(port.device) not in used and _device(port.device) not in ambiguous]
+        empty_lanes = [lane for lane in PRIMARY_LANES if lane in lanes and lane not in selected
                        and not _has_identity(identities.get(lane, {}) or {})
                        and not _device(configured.get(lane))]
         # Two identical new scanners do not reveal their physical A/B roles.
         # One uniquely remaining scanner may fill A (or the other open role).
         if len(remaining) == 1 and empty_lanes:
-            selected[empty_lanes[0]] = _device(remaining[0].device)
+            claim(empty_lanes[0], remaining[0])
     return {lane: selected.get(lane, "") for lane in LANES}
 
 
@@ -230,11 +284,12 @@ class ScannerService:
 
     Config: ports/identities dictionaries keyed A/B/W, enabled (default True),
     wireless_enabled (default True), auto_detect (default False),
-    reserved_ports, retry_seconds, idle_seconds, max_frame_bytes. No
-    configuration or ledger files are written here.
+    reserved_ports, retry_seconds, idle_seconds, max_frame_bytes, no_read_patterns.
+    Explicit lane binding is enabled only with a supplied local ledger.
     """
 
     def __init__(self, config=None, serial_factory=None, port_provider=None):
+        NoReadMatch((config or {}).get("no_read_patterns"))
         self._config = copy.deepcopy(config or {})
         self._serial_factory = serial_factory
         self._port_provider = port_provider
@@ -245,11 +300,18 @@ class ScannerService:
         self._threads = []
         self._revision = 0
         self._claims = {}
+        self._available = []
+        self._inventory_at = 0.0
+        self._bindings = {}
+        self._binding_revision = uuid4().hex
+        self._ledger = None
+        self._mode = None
         self._snapshots = {lane: {
             "lane": lane, "state": "stopped", "port": "", "port_open": False,
             "verified_scan": False, "bytes_received": 0, "frames_received": 0,
             "scan_count": 0, "error_count": 0, "last_receive_at": None,
             "last_scan_at": None, "last_barcode": "", "message": "", "identity": {},
+            "first_byte_received": False,
         } for lane in LANES}
 
     def _ports(self):
@@ -268,10 +330,132 @@ class ScannerService:
                 + [dict(port_identity(port), kind="wireless") for port in detect_wireless_ports(ports, reserved)])
 
     def configure(self, config):
+        NoReadMatch((config or {}).get("no_read_patterns"))
         with self._lock:
             self._config = copy.deepcopy(config)
             self._revision += 1
+            self._binding_revision = uuid4().hex
         self._wake.set()
+
+    def _effective_config(self, bindings=None):
+        config = copy.deepcopy(self._config)
+        config["ports"] = dict(config.get("ports", {}))
+        config["identities"] = dict(config.get("identities", {}))
+        config["unassigned_lanes"] = []
+        config["locked_lanes"] = []
+        for lane, binding in (self._bindings if bindings is None else bindings).items():
+            if binding is None:
+                config["unassigned_lanes"].append(lane)
+            else:
+                config["ports"][lane] = binding["device"]
+                config["identities"][lane] = binding
+                config["locked_lanes"].append(lane)
+        return config
+
+    def enable_reassignment(self, ledger, *, mode):
+        """Load operator bindings without changing the captured station config."""
+        with self._lock:
+            if self._threads:
+                raise RuntimeError("Enable scanner reassignment before starting readers")
+            with ledger.transaction() as conn:
+                conn.execute("""CREATE TABLE IF NOT EXISTS weigh_scanner_bindings (
+                    lane TEXT PRIMARY KEY CHECK(lane IN ('A','B','W')),
+                    binding TEXT NOT NULL
+                )""")
+                bindings = {row["lane"]: json.loads(row["binding"])
+                            for row in conn.execute("SELECT lane,binding FROM weigh_scanner_bindings")}
+            self._ledger, self._mode, self._bindings = ledger, mode, bindings
+
+    @staticmethod
+    def _choice(port):
+        identity = port_identity(port)
+        return sha256(encode(identity)).hexdigest()
+
+    def _known_ports(self, lane, available):
+        config = self._effective_config()
+        usb_ids = WIRELESS_USB_IDS if lane == WIRELESS_LANE else SCANNER_USB_IDS
+        return detect_scanner_ports(available, config.get("reserved_ports", ()), usb_ids)
+
+    def lane_status(self):
+        """Small local UI projection. USB identities and raw reads stay private."""
+        with self._lock:
+            lanes = {}
+            config = self._effective_config()
+            for lane in LANES:
+                item = self._snapshots[lane]
+                visible = {field: item[field] for field in (
+                    "state", "port", "port_open", "last_receive_at", "first_byte_received",
+                )}
+                visible["reason"] = item["message"] if item["state"] == "waiting" else ""
+                visible["assignment"] = ("default" if lane not in self._bindings else
+                                         "unassigned" if self._bindings[lane] is None else "manual")
+                visible["configured_port"] = _device(config["ports"].get(lane))
+                visible["enabled"] = bool(config.get("enabled", True)) and (
+                    lane != WIRELESS_LANE or wireless_enabled(config))
+                visible["choices"] = [
+                    {"id": self._choice(port), "port": _device(port.device)}
+                    for port in self._known_ports(lane, self._available)[:16]
+                ] if self._ledger is not None else []
+                lanes[lane] = visible
+            return {"lanes": lanes, "revision": self._binding_revision, "reassignable": self._ledger is not None}
+
+    def reassign(self, lane, choice, revision):
+        """Save the selected hardware and audit row in one local transaction."""
+        if lane not in LANES or not isinstance(choice, str) or not isinstance(revision, str):
+            raise ValueError("Invalid scanner binding")
+        try:
+            available = self._ports()
+        except OSError as exc:
+            raise ValueError("Scanner inventory unavailable") from exc
+        with self._lock:
+            if self._ledger is None or revision != self._binding_revision:
+                raise ValueError("Scanner binding changed")
+            if lane == WIRELESS_LANE and not wireless_enabled(self._config):
+                raise ValueError("Wireless scanner is disabled")
+            before = resolve_scanner_ports(self._effective_config(), available)
+            bindings = dict(self._bindings)
+            if choice == "default":
+                bindings.pop(lane, None)
+            elif choice == "unassigned":
+                bindings[lane] = None
+            else:
+                candidates = [port for port in self._known_ports(lane, available) if self._choice(port) == choice]
+                if len(candidates) != 1:
+                    raise ValueError("Scanner no longer available")
+                identity = port_identity(candidates[0])
+                if any(port == identity["device"] and owner != lane for owner, port in before.items()):
+                    raise ValueError("Scanner assigned to another lane")
+                bindings[lane] = identity
+
+            changed = self._effective_config(bindings)
+            after = resolve_scanner_ports(changed, available)
+            if choice not in ("default", "unassigned") and after[lane] != bindings[lane]["device"]:
+                raise ValueError("Scanner cannot be assigned uniquely")
+            if any(owner != lane and port and after[owner] != port for owner, port in before.items()):
+                raise ValueError("Binding would change another assigned lane")
+            if bindings == self._bindings:
+                return None
+            with self._ledger.transaction() as conn:
+                if lane in bindings:
+                    conn.execute("""INSERT INTO weigh_scanner_bindings(lane,binding) VALUES (?,?)
+                                 ON CONFLICT(lane) DO UPDATE SET binding=excluded.binding""",
+                                 (lane, encode(bindings[lane]).decode("utf-8")))
+                else:
+                    conn.execute("DELETE FROM weigh_scanner_bindings WHERE lane = ?", (lane,))
+                self._ledger.append(conn, {
+                    "app": "weigh_label", "type": "operator.action", "mode": self._mode, "result": "info",
+                    "reason": "weigh_scanner_lane_reassigned", "device": lane, "occurred_at": timestamp(),
+                    "detail": {"action": "scanner_lane", "old_port": before[lane], "new_port": after[lane],
+                               "selection": choice if choice in ("default", "unassigned") else "manual"},
+                })
+            self._bindings = bindings
+            self._binding_revision = uuid4().hex
+            self._available = available
+            self._revision += 1
+            self._snapshots[lane]["last_receive_at"] = None
+            self._snapshots[lane]["first_byte_received"] = False
+            self._wake.set()
+        return None
 
     def start(self):
         with self._lock:
@@ -310,6 +494,7 @@ class ScannerService:
             snapshot.update(state=state, port=port, message=message, port_open=(state == "open"))
             if state != "open" or snapshot["port"] != previous[1]:
                 snapshot["verified_scan"] = False
+                snapshot["first_byte_received"] = False
             if identity is not None:
                 snapshot["identity"] = identity
             if previous != (state, port, message):
@@ -326,7 +511,7 @@ class ScannerService:
                     snapshot["verified_scan"] = True
                     snapshot["last_scan_at"] = received_at
                     snapshot["last_barcode"] = event["barcode"]
-                else:
+                elif event["type"] != "no_read":
                     snapshot["error_count"] += 1
                 self._events.append({**event, "lane": lane, "port": port, "received_at": received_at,
                                      "bytes_received": snapshot["bytes_received"], "frames_received": snapshot["frames_received"]})
@@ -339,18 +524,44 @@ class ScannerService:
         self._wake.wait(seconds)
         self._wake.clear()
 
+    def _observed_ports(self):
+        available = self._ports()
+        with self._lock:
+            self._available = available
+            self._inventory_at = time.monotonic()
+        return available
+
+    def _refresh_inventory(self, lane):
+        with self._lock:
+            due = lane == "A" and self._ledger is not None and time.monotonic() - self._inventory_at >= 5
+        if due:
+            try:
+                self._observed_ports()
+            except OSError:
+                pass
+
+    def _observe_frames(self, lane, port, events, pattern):
+        for event in events:
+            if event["type"] == "scan" and pattern.matches(event["barcode"]):
+                event["type"] = "no_read"
+                del event["barcode"]
+                del event["raw_hex"]
+        self._receive(lane, port, events)
+
     def _run(self, lane):
         while not self._stop.is_set():
             with self._lock:
-                config, revision = copy.deepcopy(self._config), self._revision
+                config, revision = self._effective_config(), self._revision
             retry_seconds = max(0.1, float(config.get("retry_seconds", 2.0)))
             connection, port, decoder = None, "", None
             try:
-                if not config.get("enabled", True) or (lane == WIRELESS_LANE and not wireless_enabled(config)):
+                if (not config.get("enabled", True) or lane in config["unassigned_lanes"]
+                        or (lane == WIRELESS_LANE and not wireless_enabled(config))):
                     self._state(lane, "paused")
+                    self._refresh_inventory(lane)
                     self._wait(0.25)
                     continue
-                available = self._ports()
+                available = self._observed_ports()
                 resolved = resolve_scanner_ports(config, available)
                 port = resolved[lane]
                 if not port:
@@ -384,16 +595,19 @@ class ScannerService:
                 identity = port_identity(next(item for item in available if _device(item.device) == port))
                 self._state(lane, "open", port, identity=identity)
                 decoder = FrameDecoder(config.get("max_frame_bytes", 256), config.get("idle_seconds", 0.4))
+                pattern = NoReadMatch(config.get("no_read_patterns"))
                 while self._current(revision):
+                    self._refresh_inventory(lane)
                     raw = connection.read(256)
                     if raw:
                         with self._lock:
                             snapshot = self._snapshots[lane]
                             snapshot["bytes_received"] += len(raw)
                             snapshot["last_receive_at"] = _utc_now()
-                        self._receive(lane, port, decoder.feed(raw))
+                            snapshot["first_byte_received"] = True
+                        self._observe_frames(lane, port, decoder.feed(raw), pattern)
                     else:
-                        self._receive(lane, port, decoder.expire())
+                        self._observe_frames(lane, port, decoder.expire(), pattern)
             except Exception as exc:
                 if self._current(revision):
                     self._state(lane, "retrying", port, "{}: {}".format(type(exc).__name__, exc))
@@ -410,6 +624,7 @@ class ScannerService:
                         self._claims.pop(port, None)
                     self._snapshots[lane]["port_open"] = False
                     self._snapshots[lane]["verified_scan"] = False
+                    self._snapshots[lane]["first_byte_received"] = False
             if self._current(revision):
                 self._wait(retry_seconds)
         self._state(lane, "stopped")

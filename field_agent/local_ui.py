@@ -42,6 +42,7 @@ _WEIGH_ACTIONS = {
     '/api/weigh/pause/': 'pause',
     '/api/weigh/cancel_waiting/': 'cancel_waiting',
     '/api/weigh/reread/': 'reread',
+    '/api/weigh/scanner_lane/': 'scanner_lane',
     '/api/weigh/resume/': 'resume',
     '/api/weigh/acknowledge/': 'acknowledge',
     '/api/weigh/flush/': 'flush',
@@ -94,6 +95,21 @@ def _weigh_status(source):
         for job in (source.get('jobs') or [])[:12]
     ]
     public['serial'] = _fields(source.get('serial'), ('part_no', 'day', 'date_code', 'status'))
+    scanners = source.get('scanner_lanes')
+    if isinstance(scanners, dict) and scanners.get('lanes'):
+        result = _fields(scanners, ('revision', 'reassignable'))
+        result['lanes'] = {}
+        for lane in ('A', 'B', 'W'):
+            detail = scanners['lanes'].get(lane)
+            if not isinstance(detail, dict):
+                continue
+            item = _fields(detail, (
+                'state', 'port', 'port_open', 'last_receive_at', 'first_byte_received',
+                'assignment', 'configured_port', 'reason', 'enabled',
+            ))
+            item['choices'] = [_fields(port, ('id', 'port')) for port in detail.get('choices', [])[:16]]
+            result['lanes'][lane] = item
+        public['scanner_lanes'] = result
     labels = source.get('labels')
     if isinstance(labels, dict):
         result = _fields(labels, ('template_id',))
@@ -211,6 +227,14 @@ def _valid_weigh_action(action, data):
     if action == 'reread':
         return (set(data) == {'barcode', 'request_id', 'source'} and _field_value(data['barcode'])
                 and _field_value(data['request_id']) and data['source'] in ('keyboard', 'manual'))
+    if action == 'scanner_lane':
+        if set(data) != {'lane', 'choice', 'revision'} or data['lane'] not in ('A', 'B', 'W'):
+            return False
+        choice, revision = data['choice'], data['revision']
+        hex_chars = '0123456789abcdef'
+        return (type(revision) is str and len(revision) == 32 and all(c in hex_chars for c in revision)
+                and (choice in ('default', 'unassigned')
+                     or type(choice) is str and len(choice) == 64 and all(c in hex_chars for c in choice)))
     return action in ('resume', 'pause', 'cancel_waiting', 'flush', 'peel') and not data
 
 

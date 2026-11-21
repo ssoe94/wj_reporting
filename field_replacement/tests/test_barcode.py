@@ -11,7 +11,9 @@ from unittest.mock import Mock, patch
 from field_agent.ledger import Ledger
 from field_replacement.barcode import app
 from field_replacement.barcode.bridge import BarcodeOutbox, pending_count
-from field_replacement.barcode.scanner_service import ScannerWorker
+from field_replacement.barcode.scanner_service import (
+    ScannerWorker, auto_assign_scanner_ports, conflicting_configured_lanes, port_identity,
+)
 
 
 MOMENT = "2026-01-02 09:30:01"
@@ -131,6 +133,7 @@ class BarcodeReplacementTests(TestCase):
         opened = []
         scanned = []
         states = []
+        frames = []
         received = Event()
 
         class FakeConnection:
@@ -152,7 +155,7 @@ class BarcodeReplacementTests(TestCase):
             received.set()
 
         worker = ScannerWorker("B", "COM8", scan, lambda *fields: states.append(fields), retry_seconds=0.1,
-                               serial_factory=factory)
+                               serial_factory=factory, frame_callback=lambda *args: frames.append(args))
         worker.start()
         try:
             self.assertTrue(received.wait(2))
@@ -165,6 +168,41 @@ class BarcodeReplacementTests(TestCase):
         retry, = [state for state in states if state[1] == "retrying"]
         self.assertEqual("port_access_denied", app.scanner_failure_reason(retry[3]))
         self.assertEqual("closed", opened[-1])
+        self.assertEqual(1, len(frames))
+        self.assertEqual(("B", "COM8"), frames[0][:2])
+        self.assertEqual((len(LANE_B) + 3, False), frames[0][3:])
+
+    def test_usb_location_change_keeps_known_com_or_unique_remaining_reader(self):
+        def port(device, location):
+            return SimpleNamespace(device=device, location=location, serial_number="", vid=0x26F1, pid=0xD001)
+
+        known = {"A": port_identity(port("COM7", "1-1")), "B": port_identity(port("COM8", "1-2"))}
+        configured = {"A": "COM7", "B": "COM8"}
+        self.assertEqual(configured, auto_assign_scanner_ports(
+            configured, known, [port("COM7", "1-3"), port("COM8", "1-2")]))
+        self.assertEqual({"A": "COM9", "B": "COM8"}, auto_assign_scanner_ports(
+            configured, known, [port("COM9", "1-3"), port("COM8", "1-2")]))
+        self.assertEqual({"B": "COM8"}, auto_assign_scanner_ports(
+            configured, known, [port("COM9", "1-3"), port("COM10", "1-4"), port("COM8", "1-2")]))
+        self.assertEqual({}, auto_assign_scanner_ports(
+            configured, known, [port("COM9", "1-3"), port("COM10", "1-4")]))
+
+    def test_missing_unique_serial_is_not_replaced_by_matching_location(self):
+        def port(device, location, serial_number):
+            return SimpleNamespace(device=device, location=location, serial_number=serial_number,
+                                   vid=0x26F1, pid=0xD001)
+
+        identity = {"A": port_identity(port("COM7", "1-1", "SYNTH01")),
+                    "B": port_identity(port("COM8", "1-2", "SYNTH02"))}
+        configured = {"A": "COM7", "B": "COM8"}
+        self.assertEqual({"B": "COM8"}, auto_assign_scanner_ports(
+            configured, identity, [port("COM7", "1-1", "OTHER"), port("COM8", "1-2", "SYNTH02")]))
+        self.assertEqual({"A": "COM12", "B": "COM8"}, auto_assign_scanner_ports(
+            configured, identity, [port("COM12", "1-3", "SYNTH01"), port("COM8", "1-2", "SYNTH02")]))
+        visible = [port("COM7", "1-3", "OTHER"), port("COM8", "1-2", "SYNTH01")]
+        assigned = auto_assign_scanner_ports(configured, identity, visible)
+        self.assertEqual({"A": "COM8"}, assigned)
+        self.assertEqual({"A", "B"}, conflicting_configured_lanes(configured, identity, visible, assigned))
 
     def test_startup_group_prompt_closes_when_activation_is_revoked(self):
         window = Mock()

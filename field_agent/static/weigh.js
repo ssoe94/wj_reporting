@@ -102,6 +102,29 @@
     submitManual: ['수동 기록', '手动记录'],
     retryScan: ['같은 입력 다시 보내기', '重试同一次输入'],
     scanReady: ['입력을 기록했습니다.', '已记录输入。'],
+    scannerLanes: ['스캐너 레인', '扫描通道'],
+    scannerReassign: ['레인 재지정', '重新分配通道'],
+    scannerReassignHelp: ['다른 레인에 연결된 포트는 그 레인에서 먼저 해제하세요.', '如端口已分配给其他通道，请先在该通道解除分配。'],
+    scannerLane: ['레인', '通道'],
+    scannerPort: ['포트', '端口'],
+    scannerApply: ['지정 저장', '保存分配'],
+    scannerChoose: ['포트를 선택하세요', '请选择端口'],
+    scannerDefault: ['설치 설정 사용', '使用安装设置'],
+    scannerUnassign: ['이 레인 해제', '取消分配此通道'],
+    scanner_open: ['연결됨', '已连接'],
+    scanner_waiting: ['연결 대기', '等待连接'],
+    scanner_connecting: ['연결 중', '连接中'],
+    scanner_retrying: ['재연결 대기', '等待重连'],
+    scanner_paused: ['미사용', '未使用'],
+    scanner_stopped: ['중지됨', '已停止'],
+    scanner_not_found: ['대상 장치 없음', '未找到设备'],
+    lane_selection_required: ['레인 지정 필요', '需要分配通道'],
+    port_in_use: ['포트 사용 중', '端口占用中'],
+    scannerLastReceive: ['마지막 수신', '最近接收'],
+    scannerFirstByte: ['첫 바이트 수신', '已收到首字节'],
+    scannerAwaitingByte: ['첫 바이트 대기', '等待首字节'],
+    scannerNoConnection: ['첫 바이트 · —', '首字节 · —'],
+    confirmScannerLane: ['라벨이 지나가지 않을 때 레인 지정을 저장하세요. 스캐너가 잠시 다시 연결됩니다.', '请在没有标签经过时保存通道分配。扫描器将短暂重连。'],
     labelSettings: ['라벨 템플릿 · 미리보기', '标签模板与预览'],
     templateSelect: ['승인 템플릿', '已批准模板'],
     applyTemplate: ['템플릿 적용', '应用模板'],
@@ -162,10 +185,14 @@
     const scanner = byId('weigh-scan-input');
     const scannerFocus = byId('weigh-focus');
     const manual = byId('weigh-manual');
+    const scannerLane = byId('weigh-scanner-lane');
+    const scannerChoice = byId('weigh-scanner-choice');
+    const scannerApply = byId('weigh-scanner-apply');
     const template = byId('weigh-template');
     const templateApply = byId('weigh-template-apply');
     const sound = byId('weigh-sound');
-    let data, language, connection, productSignature, uncertainRow, notice;
+    let data, language, connection, productSignature, uncertainRow, notice, noticeTarget;
+    let scannerStatesSignature, scannerChoicesSignature, scannerRevision;
     let appliedLabelSignature, labelDisplaySignature, jobSignature, pendingScan;
     let showOlderJobs = false;
     let pressedAt = [];
@@ -383,7 +410,10 @@
         });
         template.value = selected || '';
         if (changed) {
-          if (appliedLabelSignature && dirty && !busy && notice !== 'success') notice = 'templateConflict';
+          if (appliedLabelSignature && dirty && !busy && notice !== 'success') {
+            notice = 'templateConflict';
+            noticeTarget = 'weigh-notice';
+          }
           setDraft();
         }
         appliedLabelSignature = signature;
@@ -504,6 +534,59 @@
       write('weigh-scanner-focus', t(key)).dataset.level = focused ? 'ok' : 'check';
     }
 
+    function updateScannerLanes() {
+      const status = data?.scanner_lanes;
+      const lanes = status?.lanes || {};
+      const entries = Object.entries(lanes);
+      byId('weigh-scanner-lanes').hidden = !entries.length;
+      byId('weigh-scanner-setup').hidden = !status?.reassignable;
+      const signature = JSON.stringify([language, entries.map(function ([lane, item]) {
+        return [lane, item.state, item.port, item.port_open, item.reason, item.last_receive_at, item.first_byte_received];
+      })]);
+      if (scannerStatesSignature !== signature) {
+        const container = byId('weigh-scanner-states');
+        container.replaceChildren();
+        for (const [lane, item] of entries) {
+          const group = document.createElement('div');
+          const key = document.createElement('dt');
+          const details = document.createElement('dd');
+          const connection = document.createElement('span');
+          const recent = document.createElement('small');
+          const firstByte = document.createElement('small');
+          key.textContent = lane;
+          connection.textContent = [t('scanner_' + item.state), item.port || '—', t(item.reason)].filter(Boolean).join(' · ');
+          recent.textContent = t('scannerLastReceive') + ' · ' + (item.last_receive_at ? timestamp(item.last_receive_at) : '—');
+          firstByte.textContent = t(item.port_open
+            ? (item.first_byte_received ? 'scannerFirstByte' : 'scannerAwaitingByte') : 'scannerNoConnection');
+          details.append(connection, recent, firstByte);
+          group.append(key, details);
+          container.appendChild(group);
+        }
+        scannerStatesSignature = signature;
+      }
+      const currentLane = scannerLane.value;
+      const eligible = entries.filter(function ([_, item]) { return item.enabled; }).map(function ([lane]) { return lane; });
+      if (JSON.stringify(eligible) !== JSON.stringify(Array.from(scannerLane.options, option => option.value))) {
+        scannerLane.replaceChildren(...eligible.map(lane => new Option(lane, lane)));
+        if (eligible.includes(currentLane)) scannerLane.value = currentLane;
+      }
+      const item = lanes[scannerLane.value];
+      const choices = item?.choices || [];
+      const nextSignature = JSON.stringify([language, scannerLane.value, status?.revision, choices]);
+      if (nextSignature !== scannerChoicesSignature) {
+        const prior = scannerRevision === status?.revision ? scannerChoice.value : '';
+        scannerChoice.replaceChildren(
+          new Option(t('scannerChoose'), ''),
+          ...choices.map(port => new Option(port.port, port.id)),
+          new Option(t('scannerDefault'), 'default'),
+          new Option(t('scannerUnassign'), 'unassigned'),
+        );
+        scannerChoice.value = Array.from(scannerChoice.options).some(option => option.value === prior) ? prior : '';
+        scannerChoicesSignature = nextSignature;
+      }
+      scannerRevision = status?.revision;
+    }
+
     function fastWedge(barcode) {
       if (pressedAt.length !== barcode.length || pressedAt.length < 8) return false;
       const first = pressedAt[0];
@@ -533,6 +616,7 @@
           scanner.value = '';
           pendingScan = null;
           notice = 'scanReady';
+          noticeTarget = 'weigh-notice';
         }
       } finally {
         submittingScan = false;
@@ -582,13 +666,20 @@
       scannerFocus.disabled = !available;
       manual.disabled = !available || !scanner.value.trim();
       write('weigh-manual', t(pendingScan?.barcode === scanner.value.trim() ? 'retryScan' : 'submitManual'));
+      const canReassign = available && data.scanner_lanes?.reassignable && scannerLane.options.length;
+      scannerLane.disabled = !canReassign;
+      scannerChoice.disabled = !canReassign;
+      scannerApply.disabled = !canReassign || !scannerLane.value || !scannerChoice.value;
       scannerStatus();
     }
 
     function updateNotice() {
-      const element = write('weigh-notice', t(notice));
-      element.hidden = !notice;
-      element.dataset.kind = notice === 'success' ? 'success' : 'error';
+      for (const target of ['weigh-notice', 'weigh-scanner-notice']) {
+        const message = target === (noticeTarget || 'weigh-notice') ? notice : '';
+        const element = write(target, t(message));
+        element.hidden = !message;
+        element.dataset.kind = message === 'success' ? 'success' : 'error';
+      }
     }
 
     function render(next, lang, status) {
@@ -612,6 +703,7 @@
       updateMeasurements();
       updateQueue();
       updateReread();
+      updateScannerLanes();
       updateSerial();
       updateJobs();
       updateLabelSettings();
@@ -628,6 +720,7 @@
       if (busy) return false;
       busy = true;
       notice = null;
+      noticeTarget = name === 'scanner_lane' ? 'weigh-scanner-notice' : 'weigh-notice';
       updateControls();
       updateNotice();
       try {
@@ -683,6 +776,16 @@
       updateJobs();
     });
     scannerFocus.addEventListener('click', function () { scanner.focus(); });
+    scannerLane.addEventListener('change', function () {
+      scannerChoice.value = '';
+      updateScannerLanes();
+      updateControls();
+    });
+    scannerChoice.addEventListener('change', updateControls);
+    scannerApply.addEventListener('click', function () {
+      action('scanner_lane', {lane: scannerLane.value, choice: scannerChoice.value, revision: scannerRevision},
+             scannerApply, 'confirmScannerLane');
+    });
     scanner.addEventListener('focus', scannerStatus);
     scanner.addEventListener('blur', function () {
       pressedAt = [];

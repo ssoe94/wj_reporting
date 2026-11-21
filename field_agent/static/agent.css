@@ -131,6 +131,15 @@ dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .weigh-scan-form { display: grid; gap: .27rem; margin-top: .55rem; padding-top: .48rem; border-top: 1px solid #e2e8ee; }
 .weigh-scan-form .badge { justify-self: start; font-weight: 650; }
 .weigh-scan-form .weigh-actions { margin-top: 0; }
+.weigh-scanner-states { display: grid; grid-template-columns: repeat(auto-fit,minmax(9rem,1fr)); gap: .4rem; margin: .2rem 0; }
+.weigh-scanner-states > div { display: grid; grid-template-columns: auto minmax(0,1fr); column-gap: .35rem; padding: .34rem .45rem; background: #f2f5f8; border-radius: .36rem; }
+.weigh-scanner-states dt { font-weight: 700; }
+.weigh-scanner-states dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.weigh-scanner-states small { display: block; }
+.weigh-scanner-setup { margin-top: .45rem; }
+.weigh-scanner-controls { display: flex; flex-wrap: wrap; gap: .4rem .55rem; align-items: end; }
+.weigh-scanner-controls label { display: grid; gap: .18rem; }
+.weigh-scanner-controls select { min-height: 2.3rem; }
 .weigh #weigh-focus-help { font-size: .94rem; line-height: 1.45; }
 .weigh :is(.weigh-actions, .weigh-product) button { padding-inline: .58rem; }
 .weigh-template-fields { display: flex; flex-wrap: wrap; gap: .45rem .8rem; }

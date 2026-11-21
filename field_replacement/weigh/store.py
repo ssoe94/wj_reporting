@@ -38,7 +38,9 @@ def _variants_hash(frames, cells):
 
 
 class CompactWeighStore(WeighStore):
-    schema = tuple(_compact(statement) for statement in CORE_SCHEMA) + handoff.SCHEMA
+    schema = tuple(_compact(statement) for statement in CORE_SCHEMA) + handoff.SCHEMA + (
+        "CREATE INDEX IF NOT EXISTS compact_weigh_attempts_submitted ON weigh_attempts(row_id) WHERE outcome='submitted'",
+    )
 
     def __init__(self, ledger, settings, **kwargs):
         self.cutover = getattr(settings, "cutover", None)
@@ -243,6 +245,24 @@ class CompactWeighStore(WeighStore):
                     SELECT scan_id FROM label_confirmations WHERE barcode=?
                     UNION ALL SELECT scan_id FROM external_confirmations WHERE barcode=?
                 ) ORDER BY scan_id LIMIT 1""", (barcode, barcode)).fetchone()
+
+    def _reread_details(self, conn, data):
+        if data["label_origin"] != "local" or not data["job_id"]:
+            return {}
+        attempts = conn.execute("""SELECT a.finished_at FROM weigh_jobs j
+            JOIN weigh_attempts a USING(row_id)
+            WHERE j.job_id=? AND j.barcode=? AND j.state='submitted' AND a.outcome='submitted'
+            LIMIT 2""", (data["job_id"], data["barcode"])).fetchall()
+        if len(attempts) != 1:
+            return {}
+        try:
+            delay = event_time(data["time"]) - event_time(attempts[0]["finished_at"])
+        except ValueError:
+            return {}
+        if delay.days < 0:
+            return {}
+        delay_ms = (delay.days * 86400 + delay.seconds) * 1000 + delay.microseconds // 1000
+        return {"print_to_first_ok_ms": delay_ms}
 
     def payload_proof(self, job_id):
         """Demonstrate re-rendering without writing files or sending to a printer."""

@@ -611,6 +611,10 @@ class WeighStore:
         return conn.execute("SELECT scan_seq FROM weigh_confirmations WHERE mode=? AND barcode=?",
                             (self.settings.mode, barcode)).fetchone()
 
+    def _reread_details(self, conn, data):
+        """Optional local-only response metadata; the production judgment stands."""
+        return {}
+
     def reread(self, barcode, device, *, source="serial", request_id=None, moment=None):
         if not isinstance(barcode, str) or len(barcode) > 512 or device not in DEVICES or source not in SOURCES:
             raise ValueError("Invalid scan evidence")
@@ -661,6 +665,8 @@ class WeighStore:
                              device=device, part_no=data["part_no"] or None, status_raw=data["status"], detail=detail,
                              ref={"job_id": data["job_id"]} if data["job_id"] else {})
             data["seq"] = seq
+            if data["status"] == "ok":
+                data.update(self._reread_details(conn, data))
             conn.execute("INSERT INTO weigh_scans VALUES(?,?,?,?,?)", (request_id, seq, identity, barcode, _json(data)))
             if data["status"] == "ok":
                 conn.execute("INSERT INTO weigh_confirmations VALUES(?,?,?)", (self.settings.mode, code, seq))

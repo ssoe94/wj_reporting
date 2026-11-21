@@ -1,9 +1,14 @@
+import json
+from pathlib import Path
 from queue import Empty, Queue
+from tempfile import TemporaryDirectory
 import threading
 import time
 from types import SimpleNamespace
 import unittest
 
+from field_agent.ledger import Ledger
+from field_agent.local_ui import _valid_weigh_action, _weigh_status
 from field_agent.weigh.scanner_io import FrameDecoder, ScannerService, detect_scanner_ports, port_identity, resolve_scanner_ports
 
 
@@ -147,6 +152,50 @@ class PortResolutionTests(unittest.TestCase):
         config = {"ports": {"A": "COM5"}, "identities": {"A": {"serial_number": "SAME"}}}
         self.assertEqual(resolve_scanner_ports(config, [port("COM5", serial_number="SAME"), port("COM6", serial_number="SAME")])["A"], "")
 
+    def test_moved_location_recovers_only_after_exact_b_and_wireless(self):
+        config = {
+            "auto_detect": True, "reserved_ports": ["COM9"],
+            "ports": {"A": "COM5", "B": "COM6", "W": "COM11"},
+            "identities": {
+                "A": port_identity(port("COM5", location="old")),
+                "B": port_identity(port("COM6", location="fixed")),
+            },
+        }
+        available = [
+            port("COM7", location="new"), port("COM6", location="fixed"),
+            port("COM11", 0x0483, 0x0115), port("COM9", location="reserved"),
+        ]
+        self.assertEqual(resolve_scanner_ports(config, available), {"A": "COM7", "B": "COM6", "W": "COM11"})
+        # Reordering enumeration changes neither the exact match nor recovery.
+        self.assertEqual(resolve_scanner_ports(config, available[::-1]), {"A": "COM7", "B": "COM6", "W": "COM11"})
+        config["auto_detect"] = False
+        self.assertEqual(resolve_scanner_ports(config, available)["A"], "")
+
+    def test_moved_same_com_can_recover_but_cannot_decide_two_identical_lanes(self):
+        original = {"A": port_identity(port("COM5", location="old-a"))}
+        config = {"auto_detect": True, "ports": {"A": "COM5", "B": "COM6"}, "identities": original}
+        moved_a = port("COM5", location="new-a")
+        self.assertEqual(resolve_scanner_ports(config, [moved_a]), {"A": "COM5", "B": "", "W": ""})
+        config["identities"]["B"] = port_identity(port("COM6", location="old-b"))
+        self.assertEqual(resolve_scanner_ports(config, [moved_a]), {"A": "", "B": "", "W": ""})
+        moved_b = port("COM6", location="new-b")
+        self.assertEqual(resolve_scanner_ports(config, [moved_a, moved_b]), {"A": "", "B": "", "W": ""})
+
+    def test_serial_match_wins_over_other_lane_location(self):
+        config = {"auto_detect": True, "identities": {
+            "A": port_identity(port("COM5", serial_number="SERIAL")),
+            "B": port_identity(port("COM6", location="fixed")),
+        }}
+        moved = port("COM8", serial_number="SERIAL", location="fixed")
+        self.assertEqual(resolve_scanner_ports(config, [moved]), {"A": "COM8", "B": "", "W": ""})
+
+    def test_wireless_never_autodetected_or_com_bound_to_fixed_lane(self):
+        wireless = port("COM5", 0x0483, 0x0115, serial_number="RECEIVER")
+        config = {"auto_detect": True, "ports": {"A": "COM5"}, "wireless_enabled": False}
+        self.assertEqual(resolve_scanner_ports(config, [wireless]), {"A": "", "B": "", "W": ""})
+        config["wireless_enabled"] = True
+        self.assertEqual(resolve_scanner_ports(config, [wireless]), {"A": "", "B": "", "W": "COM5"})
+
 
 class ScannerServiceTests(unittest.TestCase):
     def setUp(self):
@@ -188,10 +237,12 @@ class ScannerServiceTests(unittest.TestCase):
 
     def test_raw_receive_separate_from_complete_scan_and_tk_drain(self):
         handle = self.open()
+        self.assertFalse(self.service.snapshots()["A"]["first_byte_received"])
         handle.input.put(b"TST100")
         until(lambda: self.service.snapshots()["A"]["bytes_received"] == 6)
         snapshot = self.service.snapshots()["A"]
         self.assertIsNotNone(snapshot["last_receive_at"])
+        self.assertTrue(snapshot["first_byte_received"])
         self.assertFalse(snapshot["verified_scan"])
         handle.input.put(b"00001SYN69E0001\r\n")
         until(lambda: self.service.snapshots()["A"]["scan_count"] == 1)
@@ -233,6 +284,7 @@ class ScannerServiceTests(unittest.TestCase):
         until(lambda: len(self.handles) == 2 and self.service.snapshots()["A"]["port_open"])
         snapshot = self.service.snapshots()["A"]
         self.assertFalse(snapshot["verified_scan"])
+        self.assertFalse(snapshot["first_byte_received"])
         self.assertEqual(snapshot["scan_count"], 1)
         self.assertIsNotNone(snapshot["last_scan_at"])
 
@@ -271,6 +323,71 @@ class ScannerServiceTests(unittest.TestCase):
         self.service.start()
         until(lambda: self.service.snapshots()["A"]["message"] == "lane_selection_required")
         self.assertEqual(self.calls, [])
+
+    def test_operator_binding_persists_and_audits_after_owned_close(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        ledger = Ledger(Path(directory.name) / "ledger.sqlite3", "TST-STATION")
+        self.addCleanup(ledger.close)
+        self.ports.append(port("COM6", serial_number="SECOND", location="test"))
+        self.service.enable_reassignment(ledger, mode="test")
+        old = self.open()
+        start = self.service.lane_status()
+        choice = next(item["id"] for item in start["lanes"]["A"]["choices"] if item["port"] == "COM6")
+        self.assertTrue(_valid_weigh_action("scanner_lane", {"lane": "A", "choice": choice, "revision": start["revision"]}))
+        self.service.reassign("A", choice, start["revision"])
+        until(lambda: self.service.snapshots()["A"]["port"] == "COM6" and self.service.snapshots()["A"]["port_open"])
+        self.assertTrue(old.closed)
+        self.assertEqual(old.read_thread, old.close_thread)
+        self.assertFalse(self.service.snapshots()["A"]["first_byte_received"])
+        with self.assertRaises(ValueError):
+            self.service.reassign("A", "default", start["revision"])
+        with ledger.read() as conn:
+            payload = json.loads(conn.execute("SELECT payload FROM events").fetchone()["payload"])
+        self.assertEqual(payload["reason"], "weigh_scanner_lane_reassigned")
+        self.assertEqual(payload["detail"], {
+            "action": "scanner_lane", "old_port": "COM5", "new_port": "COM6", "selection": "manual",
+        })
+        self.assertNotIn("SECOND", json.dumps(payload))
+        public = _weigh_status({"scanner_lanes": self.service.lane_status()})["scanner_lanes"]
+        self.assertEqual(public["lanes"]["A"]["assignment"], "manual")
+        self.assertNotIn("SECOND", json.dumps(public))
+        restored = ScannerService({"ports": {"A": "COM5"}}, port_provider=lambda: list(self.ports))
+        restored.enable_reassignment(ledger, mode="test")
+        self.assertEqual(restored.lane_status()["lanes"]["A"]["configured_port"], "COM6")
+
+    def test_binding_revalidates_identity_and_checks_existing_lane(self):
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        ledger = Ledger(Path(directory.name) / "ledger.sqlite3", "TST-STATION")
+        self.addCleanup(ledger.close)
+        self.ports.append(port("COM6", serial_number="SECOND"))
+        self.service.enable_reassignment(ledger, mode="test")
+        self.service.configure({"ports": {"A": "COM5", "B": "COM6"}})
+        self.open()
+        start = self.service.lane_status()
+        choice = next(item["id"] for item in start["lanes"]["A"]["choices"] if item["port"] == "COM6")
+        with self.assertRaises(ValueError):
+            self.service.reassign("A", choice, start["revision"])
+        # COM6 later belongs to a different physical reader.
+        self.ports[-1] = port("COM6", serial_number="THIRD")
+        with self.assertRaises(ValueError):
+            self.service.reassign("A", choice, start["revision"])
+        with ledger.read() as conn:
+            self.assertEqual(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], 0)
+
+    def test_configured_no_read_is_received_without_scan_or_parse_failure(self):
+        self.service.configure({"ports": {"A": "COM5"}, "no_read_patterns": ["NO READ"]})
+        handle = self.open()
+        handle.input.put(b"NO READ\r")
+        until(lambda: self.service.snapshots()["A"]["frames_received"] == 1)
+        snapshot = self.service.snapshots()["A"]
+        self.assertTrue(snapshot["first_byte_received"])
+        self.assertEqual(snapshot["scan_count"], 0)
+        self.assertEqual(snapshot["error_count"], 0)
+        self.assertFalse(snapshot["verified_scan"])
+        event, = [event for event in self.service.drain_events() if event["type"] == "no_read"]
+        self.assertNotIn("barcode", event)
 
 
 if __name__ == "__main__":

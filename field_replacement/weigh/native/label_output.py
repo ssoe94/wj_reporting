@@ -94,6 +94,9 @@ def render_tspl_row_parts(part, barcode, config=None, *, label_mode="auto"):
     and rendering setting, so saved rows never need a current catalog to render.
     """
     config = config or {}
+    from .scan_layout import scan_layout
+    if scan_layout(config):
+        raise LabelOutputError("LABEL_LAYOUT_UNSUPPORTED", "Barcode trial settings require native ZPL scan-v2")
     spec = get_label_output_spec(part, config)
     try:
         max_width = float(config.get("max_print_width_mm", 106))

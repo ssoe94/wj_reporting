@@ -13,6 +13,7 @@ from .label_templates import small_single, vertical_row
 from .printer_reference.zpl import mm_to_dots, apply_offsets, clean_zpl_field
 from .print_offsets import OFFSET_KEYS, normalize_offset, offset_dots
 from .label_elements import apply_elements, adjustments_for
+from .scan_layout import scan_layout, render_scan_layout
 
 VERSION = 'reference-zpl-300-v1'
 
@@ -88,13 +89,17 @@ def render_zpl_row_parts(part, barcode, config=None, *, label_mode='auto'):
         raise LabelOutputError('LABEL_LAYOUT_INVALID', 'Invalid barcode width trial')
     fields = apply_elements(reference_fields(part, barcode, config, spec), part, spec, config)
     revision = config.get('small_label_revision_by_model', {}).get(str(part.size), 'reference')
+    options = scan_layout(config)
+    if options and (spec.columns != 3 or revision != 'scan-v2'):
+        raise LabelOutputError('LABEL_LAYOUT_UNSUPPORTED', 'Barcode trial settings require three-column scan-v2')
     # v2's footer reaches the readable bottom edge. Move this design's origin
     # 40 dots across the stock so the commissioned X=-3 mm does not crop it.
     # This is a fixed, versioned design origin, not a silent clamp of UI offsets.
     design_origin_x = 40 if revision == 'scan-v2' and spec.columns == 3 else 0
-    cells = []
+    cells, offsets = [], []
     for column in range(spec.columns):
         offset = mm_to_dots(column * (30 + spec.column_gap_mm)) if spec.columns == 3 else column * (591 + mm_to_dots(spec.column_gap_mm))
+        offsets.append(offset)
         if spec.columns == 3:
             body = '\n'.join(rotate_field(f, offset, mm_to_dots(30)) for f in fields)
         elif spec.columns == 2 and column == 1:
@@ -104,13 +109,18 @@ def render_zpl_row_parts(part, barcode, config=None, *, label_mode='auto'):
             body = '\n'.join(apply_elements(both[len(fields):], part, spec, config, column_offset=offset))
         else:
             body = '\n'.join(fields)
-        if percent != 100:
+        if percent != 100 and not options:
             from .barcode_graphic import widen_field
             axis_start = offset if spec.columns == 2 else 0
             axis_length = 591 if spec.columns == 2 else spec.height_dots if spec.columns == 3 else spec.width_dots
             body = '\n'.join(widen_field(field, barcode, percent, axis_start, axis_length)
                              for field in re.findall(r'\^FO.*?\^FS', body, re.S))
         cells.append(apply_offsets(body, dx + design_origin_x, dy) + '\n')
+    if options:
+        spec = replace(spec, height_dots=mm_to_dots(options.label_feed_length_mm),
+                       media_height_mm=options.label_feed_length_mm,
+                       label_width_mm=options.label_feed_length_mm)
+        cells = render_scan_layout(cells, barcode, percent, options, offsets, shift_x, shift_y, spec.height_dots)
     preamble = '\n'.join(['^XA', f'~SD{darkness}', '^MD0', f'^PR{speed}', '^MTT',
         '^MMP' if mode == 'peel' else '^MMT', '^PON', '^FWN', '^CI28',
         f'^PW{spec.width_dots}', f'^LL{spec.height_dots}', '^LH0,0',
@@ -124,6 +134,8 @@ def render_zpl_row_parts(part, barcode, config=None, *, label_mode='auto'):
         layout['small_label_revision'] = revision
     if design_origin_x:
         layout['design_origin_x_dots'] = design_origin_x
+    if options:
+        layout['scan_layout'] = asdict(options)
     elements = adjustments_for(part, spec, config)
     if elements:
         layout['label_elements'] = elements

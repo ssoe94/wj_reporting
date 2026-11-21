@@ -17,6 +17,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $prefix = 'C:\WJ'
 $root = Join-Path $prefix ('FieldReplacement-' + $Slot)
+$releaseVersion = '0.3.1'
 $app = if ($Slot -eq 'imm10') { 'barcode' } else { 'weigh_label' }
 $shortcutName = 'WJ Production ' + $Slot + '.lnk'
 $marker = '.wj-field-replacement.json'
@@ -313,6 +314,9 @@ if ($Action -eq 'install') {
         if ([IO.File]::ReadAllText((Join-Path $stage 'APP.txt'),$encoding).Trim() -cne $app) {
             throw 'ZIP contains the other workstation application.'
         }
+        if ([IO.File]::ReadAllText((Join-Path $stage 'VERSION.txt'),$encoding).Trim() -cne $releaseVersion) {
+            throw 'ZIP version does not match this release installer.'
+        }
         $data = Join-Path $stage 'data'
         [void][IO.Directory]::CreateDirectory($data)
         Set-ReplacementDirectoryAcl $data $operator.Sid $true
@@ -339,7 +343,7 @@ if ($Action -eq 'install') {
         if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage,$true) }
         if ($moved -and -not $published) { [IO.Directory]::Delete($root,$true) }
     }
-    @{ action='install'; installed=$true; started=$false; activated=$false; slot=$Slot; verifiedPayloadFiles=$verified } |
+    @{ action='install'; installed=$true; started=$false; activated=$false; slot=$Slot; version=$releaseVersion; verifiedPayloadFiles=$verified } |
         ConvertTo-Json -Depth 5
     return
 }
@@ -355,9 +359,10 @@ if ($config.app -cne $app) { throw 'Replacement application identity differs.' }
 
 if ($Action -eq 'verify') {
     $verified = Test-Payload $root
+    $installedVersion = [IO.File]::ReadAllText((Join-Path $root 'VERSION.txt'),$encoding).Trim()
     if ($SelfTest) { Test-Runtime }
     @{
-        action='verify'; slot=$Slot; verifiedPayloadFiles=$verified; shortcutMatches=(Test-Shortcut $shortcut)
+        action='verify'; slot=$Slot; version=$installedVersion; verifiedPayloadFiles=$verified; shortcutMatches=(Test-Shortcut $shortcut)
         activated=[IO.File]::Exists($active); legacy=@(Get-LegacyProcesses); replacement=@(Get-PythonProcesses $root)
         recentLogs=@(Get-ChildItem -LiteralPath (Join-Path $data 'logs') -ErrorAction SilentlyContinue -Filter '*.jsonl' -File |
             Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
@@ -370,6 +375,9 @@ if ($Action -eq 'activate') {
     Assert-OldOwnersStopped
     if ([IO.File]::Exists($active) -or @(Get-PythonProcesses $root).Count) { throw 'Existing activation or runtime.' }
     [void](Test-Payload $root)
+    if ([IO.File]::ReadAllText((Join-Path $root 'VERSION.txt'),$encoding).Trim() -cne $releaseVersion) {
+        throw 'Use the activation script for the installed release.'
+    }
     Test-Runtime
     if ($app -eq 'barcode') {
         $backup = Join-Path (New-BackupRoot $id) ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N'))

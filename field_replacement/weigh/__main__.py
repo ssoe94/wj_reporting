@@ -21,6 +21,7 @@ from field_pilot.diagnostics import write_json
 from .. import VERSION
 from ..common import check_legacy_stopped, read_settings, session
 from . import handoff
+from .attempts import ScannerAttempts, apply_scanner_attempt_settings
 from .prepare import prepare_config
 from .render import load
 from .store import CompactWeighStore
@@ -93,13 +94,17 @@ def _open_approved(data, runtime):
 
 def _operate(data, runtime):
     settings = _open_approved(data, runtime)
-    scale, printer, scanner, signal = make_devices(settings)
+    scanner_config = apply_scanner_attempt_settings(data, settings.devices.get("scanner", {}))
+    scale, printer, scanner, signal = make_devices(settings, scanner_config=scanner_config)
+    scanner.enable_reassignment(runtime.ledger, mode=settings.mode)
+    attempts = ScannerAttempts(runtime.log)
     devices = (_Scale(scale, runtime), _Printer(printer, runtime), scanner, signal)
 
     def changed(*, state_changed, activity):
         runtime.uploader.wake(state_changed=state_changed)
 
-    app = WeighApp(runtime.ledger, settings, devices, changed, store_factory=CompactWeighStore)
+    app = WeighApp(runtime.ledger, settings, devices, changed, store_factory=CompactWeighStore,
+                   scanner_attempt=attempts.record)
     runtime.issuer_heartbeat = lambda: issuer_policy.heartbeat(runtime.ledger)
     prefs = LanguagePreferences(data)
     if not prefs.persisted:
@@ -141,6 +146,7 @@ def _operate(data, runtime):
             "version": VERSION, "station_id": runtime.ledger.station_id,
             "state": runtime.state, "storage_fault": failed, "language": prefs.get(),
             "queue": weigh["queue"], "devices": additions,
+            "scanner_attempts_not_logged": attempts.not_logged,
             "heartbeat": runtime.uploader.heartbeat_error or (
                 "accepted" if runtime.uploader.clock_offset_seconds is not None else "waiting_or_unconfigured"
             ),

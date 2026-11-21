@@ -46,12 +46,16 @@ def widen_field(field, barcode, percent, axis_start, axis_length):
     quiet = (20 * percent + 99) // 100
     if start - quiet < axis_start or start + width + quiet > axis_start + axis_length:
         raise LabelOutputError('LABEL_CONTENT_OVERFLOW', 'Expanded barcode and quiet zones exceed this label')
+    x, y = (start, y) if orientation == 'N' else (x, start)
+    return graphic_field(x, y, orientation, height, bits)
+
+
+def graphic_field(x, y, orientation, height, bits):
+    """Pack the scan-axis bits as an uncompressed ZPL graphic."""
     if orientation == 'N':
-        x = start
         row = packed_row(bits)
         data, row_bytes = row * height, len(row)
     else:
-        y = start
         black, white = packed_row('1' * height), packed_row('0' * height)
         data = b''.join(black if bit == '1' else white for bit in bits)
         row_bytes = len(black)

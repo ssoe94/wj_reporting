@@ -19,13 +19,13 @@ from .scale_stability import RangeStability
 from .store import WeighStore
 
 
-def make_devices(settings, fake=False):
+def make_devices(settings, fake=False, *, scanner_config=None):
     if fake:
         return FakeScale(), FakePrinter(), FakeScanner(), SignalWorker(device=VirtualSignal())
     devices = settings.devices
     scale_config = devices.get("scale", {})
     printer_config = devices.get("printer", {})
-    scanner_config = dict(devices.get("scanner", {}))
+    scanner_config = dict(devices.get("scanner", {}) if scanner_config is None else scanner_config)
     light_config = devices.get("signal", {})
     scale = SerialScale(scale_config.get("port"), scale_config.get("baudrate", 9600))
     signal_port = light_config.get("light_serial_port") if light_config.get("light_mode") == "k50l_serial" else None
@@ -46,10 +46,11 @@ def make_devices(settings, fake=False):
 
 class WeighApp:
     def __init__(self, ledger, settings, devices, changed, *, clock=timestamp, tick=monotonic,
-                 store_factory=WeighStore):
+                 store_factory=WeighStore, scanner_attempt=None):
         self.settings = settings
         self.scale, self.printer, self.scanner, self.signal = devices
         self.changed, self.clock, self.tick = changed, clock, tick
+        self.scanner_attempt = scanner_attempt
         self.store = store_factory(ledger, settings, clock=clock)
         self.lock = RLock()
         self.print_wake = Event()
@@ -188,6 +189,13 @@ class WeighApp:
                         raise ValueError("Invalid browser input source")
                     return self.reread(data["barcode"], "KEYBOARD", source=data["source"],
                                        request_id=data["request_id"])
+                if action == "scanner_lane" and set(data) == {"lane", "choice", "revision"}:
+                    reassign = getattr(self.scanner, "reassign", None)
+                    if reassign is None:
+                        raise ValueError("Scanner lane selection is unavailable")
+                    result = reassign(data["lane"], data["choice"], data["revision"])
+                    self._notify(state_changed=True, activity=False)
+                    return result
                 if action == "product" and set(data) == {"part_no"}:
                     if self.store.select(data["part_no"]):
                         self.gate.reset()
@@ -336,17 +344,17 @@ class WeighApp:
                     else:
                         event = buffered.pop(0)
                         kind = event["type"]
-                        lane = event["lane"]
-                        if kind == "scan":
-                            pending = (event["barcode"], lane, uuid4().hex, event["received_at"])
-                        elif kind == "frame_error":
-                            pending = ("[FRAME:" + str(event.get("raw_hex", ""))[:480] + "]",
-                                       lane, uuid4().hex, event["received_at"])
+                        if kind in ("scan", "frame_error"):
+                            pending = (event, uuid4().hex)
+                        elif kind == "no_read" and self.scanner_attempt is not None:
+                            self.scanner_attempt(event, uuid4().hex)
                     snapshots = self.scanner.snapshots()
                     with self.lock:
-                        old = {key: (info.get("port_open"), bool(info.get("last_scan_at"))) for key, info in self._scanner_state.items()}
+                        old = {key: (info.get("port_open"), bool(info.get("last_receive_at") or info.get("last_scan_at")))
+                               for key, info in self._scanner_state.items()}
                         self._scanner_state = snapshots
-                        new = {key: (info.get("port_open"), bool(info.get("last_scan_at"))) for key, info in snapshots.items()}
+                        new = {key: (info.get("port_open"), bool(info.get("last_receive_at") or info.get("last_scan_at")))
+                               for key, info in snapshots.items()}
                         if new != old:
                             self._notify(state_changed=True, activity=False)
                 if pending is not None:
@@ -356,17 +364,27 @@ class WeighApp:
                             scanner_held = True
                         stop.wait(0.25)
                         continue
-                    barcode, lane, request_id, moment = pending
+                    event, request_id = pending
+                    barcode = (event["barcode"] if event["type"] == "scan"
+                               else "[FRAME:" + str(event.get("raw_hex", ""))[:480] + "]")
                     try:
-                        self.reread(barcode, lane, request_id=request_id, moment=moment)
+                        result = self.reread(barcode, event["lane"], request_id=request_id,
+                                             moment=event["received_at"])
                     except sqlite3.Error:
                         continue
                     pending = None
+                    if self.scanner_attempt is not None:
+                        self.scanner_attempt(event, request_id, result)
                     if scanner_held:
                         self.scanner.start()
                         scanner_held = False
         finally:
             self.scanner.stop(timeout=2)
+            if pending is not None and self.scanner_attempt is not None:
+                event, request_id = pending
+                # A result may have reached the ledger even if refreshing the
+                # local view failed before the consumer got its confirmation.
+                self.scanner_attempt(event, request_id, {"status": "commit_unconfirmed"})
 
     def snapshot(self):
         with self.lock:
@@ -380,6 +398,7 @@ class WeighApp:
             state = dict(self.state)
             if self.storage_error:
                 state.update(paused=True, pause_reason="storage_error")
+            lane_status = getattr(self.scanner, "lane_status", None)
             return {
                 "products": [{"part_no": part, "name": item.name} for part, item in self.settings.products.items()],
                 "part_no": self.store.product.profile.part_no, "mode": self.settings.mode,
@@ -387,6 +406,7 @@ class WeighApp:
                 "empty": fresh and self._empty, "storage_error": self.storage_error, "queue": state,
                 "last_result": self.last_result, "last_reread": self.last_reread,
                 "labels": self.store.label_options(), "jobs": self.jobs, "serial": self.serial,
+                "scanner_lanes": lane_status() if lane_status is not None else {},
             }
 
     def health(self):
@@ -398,7 +418,7 @@ class WeighApp:
                 {"app": "weigh_label", "device": "printer", "state": self._printer_state, "last_input_at": self._printer_input},
             ]
             for lane, info in self._scanner_state.items():
-                last = info.get("last_scan_at")
+                last = info.get("last_receive_at") or info.get("last_scan_at")
                 devices.append({"app": "weigh_label", "device": lane,
                                 "state": "connected" if info.get("port_open") else "disconnected",
                                 "last_input_at": timestamp(event_time(last)) if last else None})
