@@ -54,6 +54,7 @@
     issuerTransferAction: ['관리자에게 이전 주체의 마지막 예약 번호 확인을 요청하세요.', '请联系管理员确认上一发号主体的最后预留号码。'],
     serial_floor_required: ['시리얼 시작 기준 미확정 · 라벨 발급 중지', '流水号起始基准未确认 · 已停止发放标签'],
     serial_source_unavailable: ['기존 발급 기록을 읽을 수 없습니다', '无法读取旧程序的发放记录'],
+    cutover_evidence_invalid: ['전환 근거 확인 필요 · 라벨 발급 중지', '请核对切换记录 · 已停止发放标签'],
     serialChecking: ['첫 발급 전에 기존 발급기록을 자동 확인합니다.', '首次发放前将自动核查旧程序的发放记录。'],
     serialAction: ['관리자에게 기존 발급 기록 연결 또는 미발급 확인을 요청하세요. 확인 전에는 이 PART의 라벨을 발급할 수 없습니다.', '请联系管理员接入旧发放记录或确认从未发放。确认前不能为此料号发放标签。'],
     serial_exhausted: ['라벨 번호 범위 소진', '标签序号已用完'],
@@ -431,7 +432,7 @@
       const status = serial.status || queue().pause_reason;
       const phase = byId('weigh-serial-block');
       const checking = status === 'lookup_pending';
-      const blocked = ['serial_floor_required', 'serial_source_unavailable', 'issuer_not_allowed', 'issuer_transfer_required'].includes(status);
+      const blocked = ['serial_floor_required', 'serial_source_unavailable', 'cutover_evidence_invalid', 'issuer_not_allowed', 'issuer_transfer_required'].includes(status);
       phase.hidden = !blocked && !checking;
       phase.dataset.level = checking ? 'check' : 'ng';
       phase.firstElementChild.textContent = t(checking ? 'serialChecking' : status);
@@ -557,7 +558,7 @@
       const locked = state.uncertain > 0 || state.dispatching > 0;
       const hasPending = locked || state.waiting > 0;
       select.disabled = select.disabled || hasPending;
-      const missingFloor = ['serial_floor_required', 'issuer_not_allowed', 'issuer_transfer_required'].includes(data?.serial?.status);
+      const missingFloor = ['serial_floor_required', 'cutover_evidence_invalid', 'issuer_not_allowed', 'issuer_transfer_required'].includes(data?.serial?.status);
       pause.hidden = Boolean(state.paused);
       pause.disabled = !available || state.paused;
       resume.hidden = !state.paused || locked;

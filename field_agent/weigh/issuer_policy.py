@@ -172,14 +172,14 @@ def transfer_floor(conn, assignment_id, calendar):
     return row[0], None
 
 
-def apply(ledger, policy, *, clock=timestamp):
+def apply(ledger, policy, *, clock=timestamp, weigh_schema=None):
     from .store import SCHEMA as WEIGH_SCHEMA
 
     if policy["station_id"] != ledger.station_id:
         raise ValueError("Issuer policy belongs to a different station")
     digest = hash_json(policy)
     with ledger.transaction() as conn:
-        for statement in WEIGH_SCHEMA:
+        for statement in WEIGH_SCHEMA if weigh_schema is None else weigh_schema:
             conn.execute(statement)
         install(conn)
         previous = current(conn)

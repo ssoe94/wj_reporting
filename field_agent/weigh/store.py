@@ -111,10 +111,12 @@ def _number(value):
 
 
 class WeighStore:
+    schema = SCHEMA
+
     def __init__(self, ledger, settings, clock=timestamp):
         self.ledger, self.settings, self.clock = ledger, settings, clock
         with ledger.transaction() as conn:
-            for statement in SCHEMA:
+            for statement in self.schema:
                 conn.execute(statement)
             serial_authority.install(conn)
             issuer_policy.install(conn)
@@ -355,7 +357,8 @@ class WeighStore:
             row = self._form_row(conn, self._prefix(jobs))
             if row is None:
                 return None
-            if _sha(row["payload"]) != row["payload_sha"]:
+            payload = self._dispatch_payload(conn, row)
+            if payload is None or _sha(payload) != row["payload_sha"]:
                 self._pause(conn, "payload_corrupt")
                 return None
             attempt = _id("attempt-")
@@ -364,7 +367,11 @@ class WeighStore:
             self._set_delivery(conn, row["row_id"], "dispatching")
             if row["peel"]:
                 conn.execute("INSERT INTO weigh_peel(id,row_id) VALUES(1,?)", (row["row_id"],))
-            return dict(row), attempt
+            return dict(row, payload=payload), attempt
+
+    @staticmethod
+    def _dispatch_payload(conn, row):
+        return row["payload"]
 
     @staticmethod
     def _set_delivery(conn, row_id, state):
@@ -600,6 +607,10 @@ class WeighStore:
             LEFT JOIN weigh_rows USING(row_id) LEFT JOIN weigh_reconciliations USING(row_id)
             WHERE barcode=?""", (barcode,)).fetchone()
 
+    def _first_confirmation(self, conn, barcode):
+        return conn.execute("SELECT scan_seq FROM weigh_confirmations WHERE mode=? AND barcode=?",
+                            (self.settings.mode, barcode)).fetchone()
+
     def reread(self, barcode, device, *, source="serial", request_id=None, moment=None):
         if not isinstance(barcode, str) or len(barcode) > 512 or device not in DEVICES or source not in SOURCES:
             raise ValueError("Invalid scan evidence")
@@ -621,14 +632,14 @@ class WeighStore:
                 return dict(original, seq=saved["seq"])
             moment = timestamp(event_time(moment)) if moment is not None else self.clock()
             match = None
+            first = None
             try:
                 if CODE.fullmatch(code):
                     match = self._lookup(conn, code)
+                    first = self._first_confirmation(conn, code)
             except (sqlite3.Error, OSError, ValueError, TypeError):
                 data = {"status": "ledger_error", "label_origin": "unknown", "part_no": "", "job_id": None}
             else:
-                first = conn.execute("SELECT scan_seq FROM weigh_confirmations WHERE mode=? AND barcode=?",
-                                     (self.settings.mode, code)).fetchone()
                 data = classify(code, job=match, first=first[0] if first else None, product=product,
                                 all_products=self.settings.products, codes=self.settings.code, slot=slot, source=source,
                                 calendar_date=event_time(moment).date())

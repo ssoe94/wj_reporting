@@ -45,11 +45,12 @@ def make_devices(settings, fake=False):
 
 
 class WeighApp:
-    def __init__(self, ledger, settings, devices, changed, *, clock=timestamp, tick=monotonic):
+    def __init__(self, ledger, settings, devices, changed, *, clock=timestamp, tick=monotonic,
+                 store_factory=WeighStore):
         self.settings = settings
         self.scale, self.printer, self.scanner, self.signal = devices
         self.changed, self.clock, self.tick = changed, clock, tick
-        self.store = WeighStore(ledger, settings, clock=clock)
+        self.store = store_factory(ledger, settings, clock=clock)
         self.lock = RLock()
         self.print_wake = Event()
         self.decoder = FrameDecoder()
