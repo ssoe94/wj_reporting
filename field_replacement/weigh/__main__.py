@@ -247,6 +247,8 @@ def _operate(data, runtime):
 
 
 def _offline(data, job=None, part=None, reason=None):
+    from .live_settings import load_active
+
     with station_lock(data):
         station = read_settings(data, "weigh_label")
         settings = load(data)
@@ -263,6 +265,7 @@ def _offline(data, job=None, part=None, reason=None):
                 store.legacy_print_db, store.legacy_scan_db = settings.cutover_print_db, settings.cutover_scan_db
                 return store.payload_proof(job)
             check_legacy_stopped("weigh_label")
+            settings = load_active(ledger, settings)
             day = issuer_policy.confirm_transfer(ledger, settings, part, reason, local_admin_actor(data))
             return {"transfer_confirmed": True, "print_date": day}
 

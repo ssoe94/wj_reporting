@@ -19,6 +19,8 @@ from field_agent.weigh.serials import make_barcode
 from field_pilot.diagnostics import write_json
 
 from field_replacement.weigh import handoff
+from field_replacement.weigh.__main__ import _offline
+from field_replacement.weigh.live_settings import LiveSettings, load_active
 from field_replacement.weigh.render import ApprovedSettings, render
 from field_replacement.weigh.store import CompactWeighStore
 
@@ -243,6 +245,62 @@ class HandoffTests(unittest.TestCase):
             db.execute("INSERT INTO print_queue VALUES('legacy-job','dispatching')")
         with self.assertRaisesRegex(ValueError, "Resolve old"):
             self.import_floor()
+
+    def test_new_catalog_grant_checks_historical_namespace_at_cutover(self):
+        part = "TST10000002"
+        requested = policy(revision=2)
+        requested["grants"].append({"namespace": "SYN", "part_no": part, "assignment_id": 2, "transfer": None})
+        write_json(self.policy, requested)
+        mismatched = make_barcode(part, 4, {"site_code": "S", "vendor_code": "ZZ"}, event_time(NOW).date())
+        with closing(sqlite3.connect(self.print)) as db, db:
+            db.execute("INSERT INTO jobs VALUES('new-grant',?,?,'75',1,4,4,'submitted',?)",
+                       (DAY, part, json.dumps([mismatched])))
+        with self.assertRaisesRegex(ValueError, "original barcode namespace"):
+            self.import_floor()
+
+    def test_offline_transfer_confirms_granted_calibration_from_local_revision(self):
+        part = "TST10000002"
+        station = {"station_id": STATION, "legacy_root": str(self.old)}
+
+        def sealed(ledger):
+            settings = ApprovedSettings(config(), self.data)
+            settings.cutover, settings.cutover_print_db, settings.cutover_scan_db = handoff.validated_sources(
+                self.data, station, settings, ledger,
+            )
+            return settings
+
+        self.import_floor()
+        with closing(Ledger(self.data / "field-events.sqlite3", STATION)) as ledger:
+            app = WeighApp(ledger, sealed(ledger), (FakeScale(), FakePrinter(), FakeScanner(), None),
+                           lambda **_: None, clock=lambda: NOW, store_factory=CompactWeighStore)
+            settings = LiveSettings(app).apply(
+                lambda raw: raw["products"].append(dict(raw["products"][0], part_no=part)), reason="catalog",
+            )
+            self.assertNotIn(part, settings.products)
+
+        approved = policy(revision=2)
+        approved["grants"].append({
+            "namespace": "SYN", "part_no": part, "assignment_id": 2,
+            "transfer": {"previous_id": 3, "ceilings": [{"print_date": DAY, "serial_floor": 23}]},
+        })
+        write_json(self.policy, approved)
+        self.import_floor()
+        with closing(Ledger(self.data / "field-events.sqlite3", STATION)) as ledger:
+            settings = load_active(ledger, sealed(ledger))
+            self.assertIn(part, settings.products)
+            store = CompactWeighStore(ledger, settings, clock=lambda: NOW)
+            with ledger.read() as db:
+                self.assertEqual(store._reservation(db, part, NOW, 1), (None, issuer_policy.TRANSFER_REQUIRED))
+
+            confirm = issuer_policy.confirm_transfer
+            with (
+                patch("field_replacement.weigh.__main__.check_legacy_stopped"),
+                patch.object(issuer_policy, "confirm_transfer", side_effect=lambda *args: confirm(*args, clock=lambda: NOW)),
+            ):
+                result = _offline(self.data, part=part, reason="Synthetic transfer verification")
+            self.assertEqual(result, {"transfer_confirmed": True, "print_date": DAY})
+            with ledger.read() as db:
+                self.assertEqual(store._reservation(db, part, NOW, 1), (24, None))
 
     def test_carry_resumes_after_original_commit_and_proves_backup(self):
         self.import_floor()

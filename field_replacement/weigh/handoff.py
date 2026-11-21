@@ -118,8 +118,12 @@ def assert_legacy_idle(conn):
         raise ValueError("Resolve old label, print or peel work before cutover")
 
 
-def _check_namespace(conn, settings):
-    for part in settings.products:
+def _check_namespace(conn, settings, policy):
+    namespace = issuer_policy.namespace(settings)
+    for grant in policy["grants"]:
+        if grant["namespace"] != namespace:
+            continue
+        part = grant["part_no"]
         job = conn.execute("""SELECT print_date, first_serial, last_serial, barcodes_json FROM jobs
             WHERE part_no=? ORDER BY print_date DESC,last_serial DESC LIMIT 1""", (part,)).fetchone()
         if job is None:
@@ -202,7 +206,7 @@ def import_floor(data, legacy_root, print_db, scan_db, policy_path):
         with idle_source(old_print, seconds=12.0) as conn:
             assert_legacy_idle(conn)
             floors = source_floors(conn)
-            _check_namespace(conn, settings)
+            _check_namespace(conn, settings, policy)
         with idle_source(old_scan) as conn:
             for table in ("label_confirmations", "external_confirmations"):
                 conn.execute(f"SELECT scan_id,barcode FROM {table} LIMIT 1").fetchone()
