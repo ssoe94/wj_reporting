@@ -63,7 +63,8 @@ class Window:
         style = ttk.Style(root)
         style.configure("Vision.Title.TLabel", font=("Microsoft YaHei UI", 16, "bold"))
         style.configure("Vision.Text.TLabel", font=("Microsoft YaHei UI", 10))
-        body = ttk.Frame(root, padding=18)
+        padding = 18
+        body = ttk.Frame(root, padding=padding)
         body.pack(fill="both", expand=True)
         top = ttk.Frame(body)
         top.pack(fill="x")
@@ -77,7 +78,14 @@ class Window:
             label = ttk.Label(body, style="Vision.Text.TLabel", padding=(0, 5), wraplength=500)
             label.pack(fill="x")
             self.rows[field] = label
+        body.bind("<Configure>", lambda event: self.wrap_rows(event.width - 2 * padding - 4))
         self.render()
+
+    def wrap_rows(self, width):
+        length = max(32, width)
+        for label in self.rows.values():
+            if int(label.cget("wraplength")) != length:
+                label.configure(wraplength=length)
 
     def change(self, language):
         self.prefs.set(language)
