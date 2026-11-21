@@ -195,12 +195,13 @@ def _discontinuities(previous, current, checkpoint, observed):
 class LegacyBarcodeCollector:
     """Call poll and close from one worker thread, with a 5–10 second poll period."""
 
-    def __init__(self, ledger, path):
+    def __init__(self, ledger, path, *, start_at_end=False):
         self.ledger = ledger
         self.path = Path(os.path.abspath(path))
         if self.path.resolve() == ledger.path:
             raise ValueError("The legacy source must differ from the field ledger")
         self._source_path = sha256(os.fsencode(os.path.normcase(self.path))).hexdigest()
+        self._start_at_end = start_at_end
         # Keeping SQLite's Win32 handle between polls prevents the old program's
         # Path.unlink() reset. Its read snapshots must release the handle promptly.
         self._keep_open = os.name != "nt"
@@ -279,6 +280,10 @@ class LegacyBarcodeCollector:
         first, last = source.execute(
             "SELECT (SELECT MIN(id) FROM barcodes), (SELECT MAX(id) FROM barcodes)"
         ).fetchone()
+        if self._start_at_end and saved is None and inherited is None:
+            # A rollout observes rows committed after its first successful read.
+            # The prior log stays in the legacy DB; no historical transfer.
+            checkpoint = EMPTY._replace(cursor=last or 0)
         before = source.execute(
             f"SELECT {SOURCE_FIELDS} FROM barcodes WHERE id = ?", (checkpoint.cursor,),
         ).fetchone() if checkpoint.cursor else None

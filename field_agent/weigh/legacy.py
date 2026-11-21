@@ -394,13 +394,14 @@ class _Observation:
 
 
 class _Source:
-    def __init__(self, ledger, kind, path):
+    def __init__(self, ledger, kind, path, *, start_at_end=False):
         self.ledger = ledger
         self.kind = kind
         self.path = Path(os.path.abspath(path))
         if self.path.resolve() == ledger.path:
             raise ValueError("Legacy source cannot be the field ledger")
         self.key = _hash(kind, os.path.normcase(str(self.path)))
+        self.start_at_end = start_at_end
         self.connection = None
         self.file_id = None
         self.version = None
@@ -460,6 +461,8 @@ class _Source:
         id_column = stream.key.split(".", 1)[1]
         extrema = _source_row(source, f"SELECT (SELECT MIN({id_column}) FROM {stream.table}),"
                               f"(SELECT MAX({id_column}) FROM {stream.table})")
+        if self.start_at_end and prior is None:
+            cursor = extrema[1] or 0
         anchor = _source_row(source, stream.query + f" WHERE {stream.key}=?", (cursor,)) if cursor else None
         observed = stream.fingerprint(anchor)
         causes = []
@@ -630,10 +633,14 @@ class _SourceChanged(Exception):
 class WeighLegacyCollector:
     """Call poll and close on one worker; source changes never rewrite an event."""
 
-    def __init__(self, ledger, scans_path, production_path):
-        if Path(scans_path).resolve() == Path(production_path).resolve():
+    def __init__(self, ledger, scans_path, production_path, *, start_at_end=False):
+        if production_path is not None and Path(scans_path).resolve() == Path(production_path).resolve():
             raise ValueError("Legacy scans and production must be separate databases")
-        self.sources = (_Source(ledger, "scans", scans_path), _Source(ledger, "prints", production_path))
+        self.sources = (_Source(ledger, "scans", scans_path, start_at_end=start_at_end),)
+        if production_path is not None:
+            if start_at_end:
+                raise ValueError("Live-tail collection is supported for scans only")
+            self.sources += (_Source(ledger, "prints", production_path),)
         with ledger.transaction() as local:
             for ddl in SCHEMA:
                 local.execute(ddl)

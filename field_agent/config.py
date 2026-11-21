@@ -149,7 +149,7 @@ def station_lock(root, *, existing_only=False):
         yield
 
 
-def configure(root, import_path, *, language=None):
+def configure(root, import_path, *, language=None, expected_station=None):
     root = Path(root)
     if language is not None:
         _validate_language(language)
@@ -161,6 +161,8 @@ def configure(root, import_path, *, language=None):
             config = _validate(source["server"], source["station_id"], source["token"])
         except (ValueError, TypeError) as exc:
             raise ValueError("Invalid connection JSON") from exc
+        if expected_station is not None and config.station_id != expected_station:
+            raise ValueError("Connection station ID does not match the local installation")
 
         try:
             previous = _stored_config(root)
