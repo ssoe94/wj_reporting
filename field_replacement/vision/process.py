@@ -96,7 +96,7 @@ class WindowsProbe:
                 raise ctypes.WinError(ctypes.get_last_error())
             while True:
                 if entry.exe.casefold() in _OWNERS:
-                    found.append((entry.pid, entry.exe.casefold()))
+                    found.append((entry.pid, entry.exe.casefold(), entry.threads))
                 if not self.next(handle, ctypes.byref(entry)):
                     if ctypes.get_last_error() != 18:  # End of process snapshot.
                         raise ctypes.WinError(ctypes.get_last_error())
@@ -140,7 +140,7 @@ class WindowsProbe:
         if len(owners) != 1 or owners[0][1] != LEGACY_EXE:
             self.previous = None
             return {"state": "ambiguous"}
-        pid = owners[0][0]
+        pid, _, thread_count = owners[0]
         handle = self.open(_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return {"state": "unknown"}
@@ -150,7 +150,7 @@ class WindowsProbe:
                 return {"state": "unknown"}
             mem, handles = _Memory(), wintypes.DWORD()
             mem.size = ctypes.sizeof(mem)
-            rss = mem.rss if self.memory(handle, ctypes.byref(mem), mem.size) else None
+            has_memory = self.memory(handle, ctypes.byref(mem), mem.size)
             handle_count = handles.value if self.handles(handle, ctypes.byref(handles)) else None
             created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
             birth = cpu = None
@@ -162,7 +162,8 @@ class WindowsProbe:
                         cpu = round(min(100, max(0, (ticks - prior_ticks) / 100000 / (at - prior_at) / self.cpu_count)), 2)
                 self.previous = (pid, birth, ticks, at)
         return {"state": self._window(pid), "pid": pid, "birth": birth, "cpu_pct": cpu,
-                "rss_bytes": rss, "handles": handle_count}
+                "rss_bytes": mem.rss if has_memory else None, "private_bytes": mem.private if has_memory else None,
+                "handles": handle_count, "threads": thread_count}
 
 
 def _start_exact(exe, expected, vacant):

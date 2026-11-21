@@ -28,6 +28,23 @@ namespace WjVision
             if (language != "ko" && language != "zh")
                 throw new InvalidDataException("Select language ko or zh.");
         }
+        public int CameraChannel
+        {
+            get
+            {
+                string selected = Required("cameraChannel");
+                if (selected == "1") return 1;
+                if (selected == "2") return 2;
+                throw new InvalidDataException("Select inspection camera channel 1 or 2.");
+            }
+        }
+
+        public string Optional(string key, string fallback)
+        {
+            string value;
+            return values.TryGetValue(key, out value) ? value : fallback;
+        }
+
         public string Required(string key)
         {
             string value;
@@ -44,10 +61,16 @@ namespace WjVision
         {
             try
             {
+                if (args.Length == 1 && args[0] == "--protocol-selftest")
+                {
+                    ProtocolChecks.Run();
+                    return 0;
+                }
                 if (Environment.OSVersion.Platform != PlatformID.Win32NT)
                     throw new PlatformNotSupportedException("Windows and installed vendor runtimes are required.");
-                if (args.Length != 2 || (args[0] != "--replay" && args[0] != "--camera-trial"))
-                    throw new InvalidDataException("Use --replay <settings-file> or --camera-trial <settings-file>.");
+                if (args.Length != 2 || (args[0] != "--replay" && args[0] != "--camera-trial" &&
+                    args[0] != "--plc-trial"))
+                    throw new InvalidDataException("Use --replay, --camera-trial or --plc-trial with a settings file.");
 
                 string[] references = File.ReadAllLines(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "sdk-paths.txt"));
                 if (references.Length != 2 || !Directory.Exists(references[0]) || !Directory.Exists(references[1]))
@@ -66,7 +89,12 @@ namespace WjVision
                     return Assembly.LoadFrom(candidate);
                 };
                 TrialSettings settings = new TrialSettings(args[1]);
-                bool camera = args[0] == "--camera-trial";
+                bool camera = args[0] != "--replay";
+                bool plcLive = args[0] == "--plc-trial";
+                string plcMode = settings.Optional("plcMode", "off");
+                if ((plcLive && plcMode != "gpio-live") ||
+                    (!plcLive && plcMode != "off" && (camera || plcMode != "shadow")))
+                    throw new InvalidDataException("PLC mode and requested trial do not agree.");
                 using (Mutex owner = new Mutex(false, "Global\\WJ.Vision.Prototype"))
                 {
                     bool acquired;
@@ -78,7 +106,7 @@ namespace WjVision
                         if (camera) MvsCamera.RequireSlvStopped();
                         Application.EnableVisualStyles();
                         Application.SetCompatibleTextRenderingDefault(false);
-                        using (TrialWindow window = new TrialWindow(settings, camera))
+                        using (TrialWindow window = new TrialWindow(settings, camera, plcMode))
                         {
                             Application.Run(window);
                             return window.AllMatched ? 0 : 1;
@@ -99,6 +127,7 @@ namespace WjVision
     {
         private readonly TrialSettings settings;
         private readonly bool live, zh;
+        private readonly string plcMode;
         private readonly PictureBox current = new PictureBox();
         private readonly PictureBox lastNg = new PictureBox();
         private readonly Label status = new Label();
@@ -113,10 +142,11 @@ namespace WjVision
 
         public bool AllMatched { get { return matched; } }
 
-        public TrialWindow(TrialSettings settings, bool live)
+        public TrialWindow(TrialSettings settings, bool live, string plcMode)
         {
             this.settings = settings;
             this.live = live;
+            this.plcMode = plcMode;
             zh = settings.Required("language") == "zh";
             Text = "WJ Vision";
             ClientSize = new Size(880, 620);
@@ -192,9 +222,10 @@ namespace WjVision
             {
                 if (live && settings.Required("imageType") != "mono8")
                     throw new InvalidDataException("The MVS camera trial requires Mono8. RGB24 is replay-only.");
+                PlcResult plc = plcMode == "off" ? null : PlcResult.FromSettings(settings);
                 VppInspection inspection = new VppInspection(settings);
-                if (live) RunCamera(inspection);
-                else RunReplay(inspection);
+                if (live) RunCamera(inspection, plc);
+                else RunReplay(inspection, plc);
             }
             catch (Exception error)
             {
@@ -203,7 +234,7 @@ namespace WjVision
             }
         }
 
-        private void RunReplay(VppInspection inspection)
+        private void RunReplay(VppInspection inspection, PlcResult plc)
         {
             string manifest = settings.Required("replayManifest");
             if (!Path.IsPathRooted(manifest) || new FileInfo(manifest).Length > 4 * 1024 * 1024)
@@ -214,6 +245,7 @@ namespace WjVision
             int rowNumber = 0;
             using (FileStream file = File.Open(report, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
             using (StreamWriter writer = new StreamWriter(file))
+            using (TextWriter shadow = OpenShadow(plc))
             {
                 writer.WriteLine("row\texpected\tactual");
                 foreach (string row in File.ReadLines(manifest))
@@ -241,39 +273,91 @@ namespace WjVision
                         string actual = inspection.Inspect(frame);
                         if (actual != fields[1]) ++differences;
                         writer.WriteLine("{0}\t{1}\t{2}", rowNumber, fields[1], actual);
+                        if (shadow != null) plc.WriteShadow(shadow, rowNumber, actual);
                         Record(frame, actual, Label("재생 중", "正在回放") + " " + (rowNumber - 1));
                     }
                 }
                 matched = rowNumber > 1 && differences == 0 && ok > 0 && ng > 0;
                 writer.WriteLine("#complete\t" + (matched ? "match" : "pending"));
+                if (shadow != null) shadow.WriteLine("#complete\t" + (matched ? "match" : "pending"));
             }
             string summary = String.Format("OK {0}  NG {1}  {2} {3}", ok, ng, Label("불일치", "不一致"), differences);
             Publish(null, null, Label("재생 종료", "回放完成") + "   " + summary +
                 (matched ? "" : Label("   판정 검증 보류", "   判定验证待定")));
         }
 
-        private void RunCamera(VppInspection inspection)
+        private TextWriter OpenShadow(PlcResult plc)
         {
-            using (MvsCamera camera = new MvsCamera(settings))
+            if (plc == null) return null;
+            string path = settings.Required("shadowResult");
+            if (!Path.IsPathRooted(path) || Path.GetExtension(path) != ".tsv")
+                throw new InvalidDataException("Choose an absolute new .tsv shadow result.");
+            TextWriter writer = new StreamWriter(File.Open(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
+            try
             {
-                Publish(null, null, Label("연결됨 • PLC 출력 차단", "已连接 • PLC输出禁用"));
+                writer.WriteLine("row\tcamera\tverdict\tline\tinvert\thold_ms\trestore");
+                return writer;
+            }
+            catch
+            {
+                writer.Dispose();
+                throw;
+            }
+        }
+
+        private void RunCamera(VppInspection inspection, PlcResult plc)
+        {
+            MvsCamera camera = new MvsCamera(settings, plc != null);
+            Exception fault = null;
+            try
+            {
+                string active = plc == null
+                    ? Label("카메라 시험 • PLC 출력 차단", "相机试验 • PLC输出禁用")
+                    : Label("격리된 NG 출력 시험", "隔离的NG输出试验");
+                Publish(null, null, active);
                 Stopwatch clock = Stopwatch.StartNew();
+                RisingInput input = new RisingInput();
                 long lastFrame = 0;
                 while (!stopping && clock.Elapsed < TimeSpan.FromMinutes(5))
                 {
+                    if (plc != null)
+                    {
+                        if (!input.Observe(camera.ReadInspectionInput())) { Thread.Sleep(100); continue; }
+                        camera.ClearFrames();
+                        // Discard the frame that may have been exposing when the input changed.
+                        using (Bitmap transition = camera.NextFrame())
+                        {
+                            if (transition == null)
+                                throw new IOException("No transition frame after the inspection input edge.");
+                        }
+                    }
+
                     using (Bitmap frame = camera.NextFrame())
                     {
                         if (frame == null)
                         {
-                            if (clock.ElapsedMilliseconds - lastFrame > 10000)
-                                throw new InvalidOperationException("No recent trigger frame within ten seconds.");
+                            if (plc != null || clock.ElapsedMilliseconds - lastFrame > 10000)
+                                throw new IOException("No inspection frame within the trial window.");
                             continue;
                         }
+                        if (stopping) break;
                         MvsCamera.RequireSlvStopped();
                         lastFrame = clock.ElapsedMilliseconds;
-                        Record(frame, inspection.Inspect(frame), Label("카메라 시험 • PLC 출력 차단", "相机试验 • PLC输出禁用"));
+                        string verdict = inspection.Inspect(frame);
+                        if (stopping) break;
+                        if (plc != null) plc.Send(camera, verdict, MvsCamera.RequireSlvStopped, Thread.Sleep);
+                        Record(frame, verdict, active);
                     }
                 }
+            }
+            catch (Exception error)
+            {
+                fault = error;
+                throw;
+            }
+            finally
+            {
+                MvsCamera.Release(camera, fault);
             }
             matched = ok + ng > 0;
             Publish(null, null, Label("카메라 시험 종료 • 장치 해제", "相机试验结束 • 设备已释放"));

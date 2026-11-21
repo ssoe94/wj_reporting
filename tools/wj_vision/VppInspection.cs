@@ -10,7 +10,9 @@ namespace WjVision
     internal sealed class VppInspection
     {
         private readonly CogToolBlock block;
-        private readonly string input, output, ok, ng;
+        private const string ImageInput = "CalibImage";
+        private const string VerdictOutput = "OUTdata";
+        private readonly string ok;
         private readonly bool color;
 
         public VppInspection(TrialSettings settings)
@@ -33,18 +35,24 @@ namespace WjVision
             if (block == null)
                 throw new InvalidDataException("This trial requires a standalone CogToolBlock VPP.");
 
-            input = settings.Required("imageInput");
-            output = settings.Required("verdictOutput");
             ok = settings.Required("okValue");
-            ng = settings.Required("ngValue");
             string pixelType = settings.Required("imageType");
-            if (ok == ng || (pixelType != "mono8" && pixelType != "rgb24"))
-                throw new InvalidDataException("Review the image and exact verdict terminal values.");
+            if (ok == "NG" || (pixelType != "mono8" && pixelType != "rgb24"))
+                throw new InvalidDataException("Verify the image type and exact passing token in replay.");
             color = pixelType == "rgb24";
             Type supplied = color ? typeof(CogImage24PlanarColor) : typeof(CogImage8Grey);
-            if (!block.Inputs[input].ValueType.IsAssignableFrom(supplied) ||
-                block.Outputs[output].ValueType != typeof(string))
-                throw new InvalidDataException("The configured VPP terminal types differ from this trial adapter.");
+            if (!block.Inputs[ImageInput].ValueType.IsAssignableFrom(supplied) ||
+                block.Outputs[VerdictOutput].ValueType != typeof(string))
+                throw new InvalidDataException("The VPP does not expose the inspection image and string verdict terminals.");
+
+            if (settings.CameraChannel == 1)
+            {
+                bool holeCheck;
+                if (!Boolean.TryParse(settings.Required("holeCheck"), out holeCheck) ||
+                    block.Inputs["HoleCheck"].ValueType != typeof(bool))
+                    throw new InvalidDataException("Verify the first inspection recipe's HoleCheck input.");
+                block.Inputs["HoleCheck"].Value = holeCheck;
+            }
         }
 
         public string Inspect(Bitmap frame)
@@ -52,17 +60,19 @@ namespace WjVision
             ICogImage image = color
                 ? (ICogImage)new CogImage24PlanarColor(frame)
                 : new CogImage8Grey(frame);
-            block.Inputs[input].Value = image;
+            block.Inputs[ImageInput].Value = image;
             block.Run();
-            CogToolResultConstants state = block.RunStatus.Result;
-            if (state != CogToolResultConstants.Accept && state != CogToolResultConstants.Reject)
-                throw new InvalidDataException("VPP run did not produce a confirmed decision.");
-            string verdict = block.Outputs[output].Value as string;
+            CogToolResultConstants status = block.RunStatus.Result;
+            if (status == CogToolResultConstants.Error)
+                throw new InvalidDataException("The tool run failed without a verified inspection decision.");
+            if (status != CogToolResultConstants.Accept)
+                return "NG";
+            string verdict = block.Outputs[VerdictOutput].Value as string;
+            if (String.Equals(verdict, "NG", StringComparison.Ordinal))
+                return "NG";
             if (String.Equals(verdict, ok, StringComparison.Ordinal))
                 return "OK";
-            if (String.Equals(verdict, ng, StringComparison.Ordinal))
-                return "NG";
-            throw new InvalidDataException("Unmapped VPP decision. Trial stopped.");
+            throw new InvalidDataException("Unexpected OUTdata on an accepted run. Review the matching recipe.");
         }
     }
 }

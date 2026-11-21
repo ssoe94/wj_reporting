@@ -26,11 +26,11 @@ foreach ($dll in $required) {
 if (Test-Path -LiteralPath $OutputDir) { throw 'Choose a new trial output directory.' }
 $dir = (New-Item -ItemType Directory -Path $OutputDir).FullName
 $exe = Join-Path $dir 'WJ-Vision.exe'
-$sources = @('Program.cs','MvsCamera.cs','VppInspection.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
+$sources = @('Program.cs','MvsCamera.cs','VppInspection.cs','PlcResult.cs','ProtocolChecks.cs') | ForEach-Object { Join-Path $PSScriptRoot $_ }
 $refs = @('System.dll','System.Core.dll','System.Drawing.dll','System.Windows.Forms.dll') + $required
 $options = @('/nologo','/codepage:65001','/langversion:5','/target:winexe',('/platform:' + $Architecture),('/out:' + $exe))
 $referenceArgs = @($refs | ForEach-Object { '/reference:' + $_ })
 & $csc @options @referenceArgs @sources
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Prototype compilation failed. Do not start either trial mode.' }
 [IO.File]::WriteAllLines((Join-Path $dir 'sdk-paths.txt'), @($cognex,$mvs))
-Write-Output 'WJ-Vision.exe compiled. Installed SDK assemblies remain in place. PLC output is disabled.'
+Write-Output 'WJ-Vision.exe compiled. Installed SDK assemblies remain in place. PLC output defaults to off.'

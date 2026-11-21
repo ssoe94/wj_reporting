@@ -31,6 +31,9 @@ MOMENT = datetime(2026, 1, 2, 9, tzinfo=SHANGHAI)
 OK = "2026-01-02 09:00:00 141---执行|相机一运算结果为：OK"
 NG = "2026-01-02 09:00:01 142---执行|相机二运算结果为：NG"
 REPEAT = "2026-01-02 09:00:02 142---错误|线路状态获取失败"
+SEND_NG = "2026-01-02 09:00:03 150---执行|相机二发送NG信号：50"
+SEND_OK = "2026-01-02 09:00:04 145---执行|发送OK信号,时间为：12，线号为：1"
+INDEX_ERROR = "2026-01-02 09:00:05 001---InvalidArgument=“500”的值对于“index”无效。"
 
 
 class FakeProbe:
@@ -41,7 +44,8 @@ class FakeProbe:
 
     def sample(self):
         self.samples += 1
-        return {"state": self.state, "pid": 7, "birth": 9, "rss_bytes": 8192, "cpu_pct": 0.10, "handles": 12}
+        return {"state": self.state, "pid": 7, "birth": 9, "rss_bytes": 8192, "private_bytes": 4096,
+                "cpu_pct": 0.10, "handles": 12, "threads": 3}
 
     def vacant(self):
         return self.state == "absent" and self.can_launch
@@ -151,6 +155,30 @@ class CompanionTests(unittest.TestCase):
             self.assertEqual(collector.poll()["accepted"], 1)
             self.assertEqual(self.read_events(ledger)[0]["result"], "ok")
 
+    def test_native_send_and_index_evidence_use_existing_cursor_without_emitting_extra_cycles(self):
+        db = self.data / "vision-events.sqlite3"
+        with closing(Ledger(db, STATION)) as ledger:
+            collector = Records(ledger, self.logs, clock=lambda: MOMENT)
+            collector.poll()
+            self.append_log((OK + "\n").encode("gb18030"))
+            self.assertEqual(collector.poll()["accepted"], 1)
+            # Persist the 0.3.3 state shape at the same byte boundary.
+            old = {key: value for key, value in collector.state.items() if key not in {"signals", "timeline"}}
+            with ledger.transaction() as conn:
+                conn.execute("UPDATE companion_record_state SET data=? WHERE id=1", (json.dumps(old),))
+        with closing(Ledger(db, STATION)) as ledger:
+            observer = Records(ledger, self.logs, clock=lambda: MOMENT)
+            self.assertEqual(observer.poll()["accepted"], 0)
+            self.append_log((SEND_NG + "\n" + SEND_OK + "\n" + INDEX_ERROR + "\n").encode("gb18030"))
+            observed = observer.poll()
+            self.assertEqual(observed["accepted"], 0)
+            self.assertEqual(observed["signals"], {"reported_ng_camera_2": 1, "reported_ok_without_camera": 1})
+            self.assertEqual(observed["quality"], {"invalid_argument_index": 1})
+            self.assertEqual(observed["timeline"]["reported_ng_camera_2"], "2026-01-02T09:00:03.150+08:00")
+            self.assertEqual(observed["timeline"]["invalid_argument_index"], "2026-01-02T09:00:05.001+08:00")
+            self.assertEqual(len(self.read_events(ledger)), 1)
+            self.assertEqual(observer.poll()["activity"], {})
+
     def test_repeat_is_summarized_and_real_v1_has_only_normalized_records(self):
         start = datetime.now(SHANGHAI)
         day = start.date().isoformat()
@@ -184,6 +212,11 @@ class CompanionTests(unittest.TestCase):
         rows = [json.loads(row) for file in (self.data / "logs").glob("*.jsonl") for row in file.read_text().splitlines()]
         self.assertEqual([row["counts"] for row in rows if row["event"] == "slv_log_summary"],
                          [{"line_status_fetch_failed": 9}])
+        summary, = (row for row in rows if row["event"] == "slv_log_summary")
+        self.assertEqual(summary["activity"], {"calculation_ok_camera_1": 1, "calculation_ng_camera_2": 1})
+        sample, = (row for row in rows if row["event"] == "slv_process_sample")
+        self.assertEqual((sample["threads"], sample["private_bytes"]), (3, 4096))
+        self.assertEqual(wire["events"][0]["agent_version"], "0.3.3a")
         self.assertNotIn("线路状态获取失败", json.dumps(rows, ensure_ascii=False))
         write_json(self.data / "stop.request", {})
         before = self.probe.samples

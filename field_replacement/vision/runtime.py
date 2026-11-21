@@ -16,7 +16,7 @@ from field_agent.transport import Transport
 from field_agent.uploader import Uploader
 from field_pilot.diagnostics import Diagnostics, LoggedTransport, write_json
 
-from .. import VERSION
+from . import VERSION
 from .process import RestartGate
 from .records import APP, Records
 from .retention import review
@@ -60,6 +60,7 @@ class Vision:
         self.process = {"state": "unknown", "restart": "disabled"}
         self.health = dict(_EMPTY_RESOURCES)
         self.quality = Counter()
+        self.activity = Counter()
         self.unreadable = False
         self.last_state = "unknown"
         self.next_summary = self.clock() + SUMMARY_SECONDS
@@ -125,6 +126,7 @@ class Vision:
                 "app": APP, "type": "device.state", "mode": "unknown", "device": "slv_window",
                 "reason": reason, "result": result, "occurred_at": timestamp(), "agent_version": VERSION,
                 "detail": {"working_set_bytes": sample.get("rss_bytes"), "handles": sample.get("handles"),
+                           "private_bytes": sample.get("private_bytes"), "threads": sample.get("threads"),
                            "cpu_pct": None if sample.get("cpu_pct") is None else str(sample["cpu_pct"])},
             })
         return True
@@ -155,6 +157,7 @@ class Vision:
             try:
                 observed = self.collector.poll()
                 activity = activity or bool(observed["accepted"])
+                self.activity.update(observed.pop("activity"))
                 self.quality.update(observed.pop("quality"))
                 self.quality["unreadable_files"] += observed["unreadable_files"]
                 self.unreadable = False
@@ -167,10 +170,14 @@ class Vision:
             observed = self.source
         at = self.clock()
         if at >= self.next_summary:
-            if any(self.quality.values()):
+            if any(self.quality.values()) or self.activity:
                 self.log.record("program", "slv_log_summary", period_seconds=SUMMARY_SECONDS,
-                                counts=dict(+self.quality))
+                                counts=dict(+self.quality), activity=dict(self.activity),
+                                record_timeline=observed.get("timeline", {}), last_result_at=observed.get("last_result_at"))
+            if "pid" in sample:
+                self.log.record("device", "slv_process_sample", **{k: v for k, v in sample.items() if k != "birth"})
             self.quality.clear()
+            self.activity.clear()
             self.next_summary = at + SUMMARY_SECONDS
         retention = self.retention
         if at >= self.next_review:

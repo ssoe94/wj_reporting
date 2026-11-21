@@ -10,6 +10,7 @@ import tarfile
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from . import VERSION
+from .vision import VERSION as VISION_VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
 SITE = "python/Lib/site-packages"
@@ -129,7 +130,8 @@ def code_members(app, module):
         yield from source_tree("field_agent/weigh", {".py"})
         yield from source_tree("field_agent/static", {".js", ".css", ".html"})
     yield "APP.txt", (app + "\r\n").encode("ascii")
-    yield "VERSION.txt", (VERSION + "\r\n").encode("ascii")
+    bundle_version = VISION_VERSION if app == "barcode" else VERSION
+    yield "VERSION.txt", (bundle_version + "\r\n").encode("ascii")
     yield "start.cmd", (
         "@echo off\r\ncd /d \"%~dp0\"\r\n"
         f"python\\python.exe -I -B -m field_replacement.{module} "

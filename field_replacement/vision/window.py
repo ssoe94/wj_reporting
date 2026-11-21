@@ -11,7 +11,8 @@ _TEXT = {
         "title": "WJ 비전 동반 모니터", "process": "SLV 창 상태", "responsive": "응답 정상",
         "unresponsive": "응답 재확인 중", "hung": "응답 없음", "absent": "SLV 실행 중 아님",
         "unknown": "확인 불가", "ambiguous": "장비 소유 프로그램 확인 필요",
-        "camera": "카메라 계산 결과", "last": "마지막 기록", "cpu": "CPU", "rss": "작업 메모리", "handles": "핸들",
+        "camera": "카메라 계산 결과", "last": "마지막 판정", "cpu": "CPU", "rss": "작업 메모리", "handles": "핸들",
+        "private": "전용 메모리", "threads": "스레드", "reported": "신호 송신 기록", "recent_send": "마지막",
         "diagnostic": "NG 유형 · 구경 / 편차 / 미기록", "upload": "중앙 전송", "offline": "연결 미등록",
         "waiting": "연결 및 전송 대기", "acknowledged": "연결 확인", "fault": "전송 확인 필요",
         "pending": "대기", "retention": "원본 보관 검토", "files": "로그 / OK 이미지 / NG 이미지",
@@ -26,7 +27,8 @@ _TEXT = {
         "title": "WJ 视觉伴随监控", "process": "SLV 窗口状态", "responsive": "响应正常",
         "unresponsive": "正在复查响应", "hung": "无响应", "absent": "SLV 未运行",
         "unknown": "无法确认", "ambiguous": "请确认设备占用程序",
-        "camera": "相机运算记录", "last": "最近记录", "cpu": "CPU", "rss": "工作内存", "handles": "句柄",
+        "camera": "相机运算记录", "last": "最近判定", "cpu": "CPU", "rss": "工作内存", "handles": "句柄",
+        "private": "专用内存", "threads": "线程", "reported": "信号发送日志", "recent_send": "最近",
         "diagnostic": "NG 类型 · 孔径 / 孔偏 / 未记录", "upload": "上报状态", "offline": "未登记连接",
         "waiting": "等待连接上报", "acknowledged": "连接已确认", "fault": "请检查上报",
         "pending": "待传", "retention": "原始文件保留检查", "files": "日志 / OK 图片 / NG 图片",
@@ -70,7 +72,8 @@ class Window:
         for code, name in (("ko", "한국어"), ("zh", "简体中文")):
             ttk.Button(top, text=name, width=8, command=lambda value=code: self.change(value)).pack(side="right")
         self.rows = {}
-        for field in ("process", "measure", "camera", "diagnostic", "last", "upload", "retention", "restart", "pressure"):
+        for field in ("process", "measure", "camera", "diagnostic", "last", "signals", "upload",
+                      "retention", "restart", "pressure"):
             label = ttk.Label(body, style="Vision.Text.TLabel", padding=(0, 5), wraplength=500)
             label.pack(fill="x")
             self.rows[field] = label
@@ -87,18 +90,26 @@ class Window:
         lang, status = _TEXT[self.language], self.vision.report()
         proc, source, policy = (status[name] for name in ("process", "source", "retention"))
         counts = source.get("counts", {})
+        signals, timeline = source.get("signals", {}), source.get("timeline", {})
+        ok = sum(value for key, value in signals.items() if key.startswith("reported_ok_"))
+        ng = sum(value for key, value in signals.items() if key.startswith("reported_ng_"))
+        last_send = max((at for key, at in timeline.items() if key.startswith("reported_")), default=None)
         self.root.title(lang["title"])
         self.title.configure(text=lang["title"])
         data = {
             "process": f"{lang['process']}   {lang[proc['state']]}",
             "measure": f"{lang['cpu']} {_value(proc.get('cpu_pct'), percent=True)} · "
                        f"{lang['rss']} {_value(proc.get('rss_bytes'), mib=True)} · "
-                       f"{lang['handles']} {_value(proc.get('handles'))}",
+                       f"{lang['private']} {_value(proc.get('private_bytes'), mib=True)} · "
+                       f"{lang['handles']} {_value(proc.get('handles'))} · "
+                       f"{lang['threads']} {_value(proc.get('threads'))}",
             "camera": f"{lang['camera']}   OK {_value(counts.get('ok', 0))}   NG {_value(counts.get('ng', 0))}",
             "diagnostic": f"{lang['diagnostic']}   " + " / ".join(
                 _value(counts.get("ng_" + kind, 0)) for kind in ("diameter", "offset", "unreported")
             ),
             "last": f"{lang['last']}   {_value(source.get('last_result_at', None))}",
+            "signals": f"{lang['reported']}   OK {_value(ok)}   NG {_value(ng)} · "
+                       f"{lang['recent_send']} {_value(last_send)}",
             "upload": f"{lang['upload']}   {lang[status['network']]} · "
                       f"{lang['pending']} {_value(status['outbox'].get('pending_count'))}",
             "retention": f"{lang['retention']} ({lang['files']})   " + " / ".join(

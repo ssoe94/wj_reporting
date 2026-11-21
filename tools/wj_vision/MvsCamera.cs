@@ -8,7 +8,7 @@ using MvCamCtrl.NET;
 
 namespace WjVision
 {
-    internal sealed class MvsCamera : IDisposable
+    internal sealed class MvsCamera : IDisposable, IResultLine
     {
         private const int MaxFrameBytes = 32 * 1024 * 1024;
         private const int NoFrame = unchecked((int)0x80000007);
@@ -19,11 +19,17 @@ namespace WjVision
 
         internal static void RequireSlvStopped()
         {
-            Process[] running = Process.GetProcessesByName("SLV_Standard");
+            Process[] running = Process.GetProcesses();
             try
             {
-                if (running.Length != 0)
-                    throw new InvalidOperationException("Close the vendor process first.");
+                foreach (Process process in running)
+                {
+                    string name;
+                    try { name = process.ProcessName; }
+                    catch (InvalidOperationException) { continue; } // Exited during enumeration.
+                    if (name.StartsWith("SLV_Standard", StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("Close the vendor process first.");
+                }
             }
             finally
             {
@@ -31,7 +37,7 @@ namespace WjVision
             }
         }
 
-        public MvsCamera(TrialSettings settings)
+        public MvsCamera(TrialSettings settings, bool plcTrial)
         {
             RequireSlvStopped();
             camera = new MyCamera();
@@ -48,6 +54,18 @@ namespace WjVision
                 if (mode.nCurValue.ToString(System.Globalization.CultureInfo.InvariantCulture) !=
                     settings.Required("verifiedTriggerMode"))
                     throw new InvalidDataException("Camera trigger mode differs from trial baseline.");
+                if (plcTrial)
+                {
+                    MyCamera.MVCC_ENUMVALUE acquisition = new MyCamera.MVCC_ENUMVALUE();
+                    Check(camera.MV_CC_GetEnumValue_NET("AcquisitionMode", ref acquisition), "MVS acquisition mode");
+                    if (mode.nCurValue != 0 || acquisition.nCurValue != 2)
+                        throw new InvalidDataException("The NG output trial requires verified continuous acquisition.");
+                    SelectResultLine();
+                    VerifyEnumNode(settings, "LineMode", "verifiedLineMode");
+                    VerifyEnumNode(settings, "LineSource", "verifiedLineSource");
+                    if (ReadInversion())
+                        throw new InvalidDataException("NG line is not in the measured idle state.");
+                }
                 if (mode.nCurValue != 0)
                 {
                     MyCamera.MVCC_ENUMVALUE source = new MyCamera.MVCC_ENUMVALUE();
@@ -60,11 +78,30 @@ namespace WjVision
                 Check(camera.MV_CC_StartGrabbing_NET(), "MVS start");
                 grabbing = true;
             }
-            catch
+            catch (Exception error)
             {
-                Dispose();
+                Release(this, error);
                 throw;
             }
+        }
+
+        internal static void Release(MvsCamera camera, Exception earlier)
+        {
+            try { camera.Dispose(); }
+            catch (Exception cleanup)
+            {
+                if (earlier == null) throw;
+                throw new IOException(earlier.Message + " Camera release also failed. Keep equipment stopped.",
+                    new AggregateException(earlier, cleanup));
+            }
+        }
+
+        private void VerifyEnumNode(TrialSettings settings, string node, string setting)
+        {
+            MyCamera.MVCC_ENUMVALUE value = new MyCamera.MVCC_ENUMVALUE();
+            Check(camera.MV_CC_GetEnumValue_NET(node, ref value), "MVS verify " + node);
+            if (value.nCurValue.ToString(System.Globalization.CultureInfo.InvariantCulture) != settings.Required(setting))
+                throw new InvalidDataException("Camera " + node + " differs from the measured output baseline.");
         }
 
         private static MyCamera.MV_CC_DEVICE_INFO Select(string serial)
@@ -99,6 +136,36 @@ namespace WjVision
             if (matches != 1)
                 throw new InvalidOperationException("The selected camera must match exactly one enumerated device.");
             return selected;
+        }
+
+        public bool ReadInspectionInput()
+        {
+            Check(camera.MV_CC_SetEnumValue_NET("LineSelector", 0), "MVS select inspection input");
+            bool value = false;
+            Check(camera.MV_CC_GetBoolValue_NET("LineStatus", ref value), "MVS inspection input");
+            return value;
+        }
+
+        public void ClearFrames()
+        {
+            Check(camera.MV_CC_ClearImageBuffer_NET(), "MVS clear queued frames");
+        }
+
+        public void SelectResultLine()
+        {
+            Check(camera.MV_CC_SetEnumValue_NET("LineSelector", 1), "MVS select NG result line");
+        }
+
+        public bool ReadInversion()
+        {
+            bool value = false;
+            Check(camera.MV_CC_GetBoolValue_NET("LineInverter", ref value), "MVS read NG line");
+            return value;
+        }
+
+        public void SetInversion(bool inverted)
+        {
+            Check(camera.MV_CC_SetBoolValue_NET("LineInverter", inverted), "MVS set NG line");
         }
 
         public Bitmap NextFrame()

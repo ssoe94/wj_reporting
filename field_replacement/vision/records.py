@@ -1,6 +1,7 @@
 """Tail complete native log lines without exporting raw vendor text or images."""
 
 from collections import Counter
+from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 import json
@@ -12,7 +13,7 @@ from field_agent.protocol import SHANGHAI, timestamp
 from field_pilot.vision_observer import _anchor, _files, _open_read
 
 from .settings import local_info
-from .. import VERSION
+from . import VERSION
 
 
 APP = "vision_backcover"
@@ -21,13 +22,24 @@ LINE_BYTES = 4096
 _TIMED = re.compile(r"(\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})\s+(\d{1,3})---(.*)")
 _CAMERA = {"一": "1", "二": "2", "1": "1", "2": "2"}
 _RESULT = re.compile(r"(?:执行\|)相机([一二12])运算结果为[：:](OK|NG)(?:[，,；; ](孔径不良|孔偏不良))?")
+_CAMERA_SEND = re.compile(r"执行\|相机([一二12])发送(OK|NG)信号(?:[：:]\d{1,12}(?:\.\d{1,6})?)?")
+_SEND_WITHOUT_CAMERA = re.compile(r"执行\|发送OK信号[,，]时间为[：:]\d{1,12}([.]\d{1,6})?[,，]线号为[：:]\d{1,3}")
+_TRIGGER = re.compile(r"执行\|相机([一二12])接收到拍照信号[！!]?$")
+_COMPLETE = re.compile(r"执行\|相机([一二12])(?:VPP)?运行完成")
 _INDEX = re.compile(r'InvalidArgument=“[-0-9]+”的值对于“index”无效。')
 _DEFECT = {"孔径不良": "diameter", "孔偏不良": "offset", None: "unreported"}
+_LOG_ERRORS = {"line_status_fetch_failed", "invalid_argument_index"}
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS companion_record_state (
     id INTEGER PRIMARY KEY CHECK (id=1), data TEXT NOT NULL
 )
 """
+
+
+@dataclass(frozen=True)
+class Observation:
+    name: str
+    at: str
 
 
 def _decode(line):
@@ -50,9 +62,17 @@ def parse(line):
     except ValueError:
         return "invalid_time"
     if text.partition("|")[-1] == "线路状态获取失败" or text == "线路状态获取失败":
-        return "line_status_fetch_failed"
+        return Observation("line_status_fetch_failed", at)
     if _INDEX.fullmatch(text):
-        return "invalid_argument_index"
+        return Observation("invalid_argument_index", at)
+    if signal := _CAMERA_SEND.fullmatch(text):
+        return Observation(f"reported_{signal[2].lower()}_camera_{_CAMERA[signal[1]]}", at)
+    if _SEND_WITHOUT_CAMERA.fullmatch(text):
+        return Observation("reported_ok_without_camera", at)
+    if trigger := _TRIGGER.fullmatch(text):
+        return Observation(f"trigger_camera_{_CAMERA[trigger[1]]}", at)
+    if complete := _COMPLETE.fullmatch(text):
+        return Observation(f"completed_camera_{_CAMERA[complete[1]]}", at)
     found = _RESULT.fullmatch(text)
     if not found:
         return None
@@ -131,6 +151,8 @@ class Records:
         initial = self.state.get("source_key") != self.source_key
         files = {} if initial else dict(self.state["files"])
         counts, quality = Counter(self.state["counts"]), Counter()
+        timeline, signals = dict(self.state.get("timeline", {})), Counter(self.state.get("signals", {}))
+        activity = Counter()
         observed, last = [], self.state["last_result_at"]
         backlog = unreadable = 0
         earliest = self.clock().astimezone(SHANGHAI).date() - timedelta(days=1)
@@ -153,6 +175,15 @@ class Records:
                 parsed = parse(line)
                 if isinstance(parsed, str):
                     quality[parsed] += 1
+                elif isinstance(parsed, Observation):
+                    name = parsed.name
+                    timeline[name] = max(timeline.get(name, parsed.at), parsed.at)
+                    if name in _LOG_ERRORS:
+                        quality[name] += 1
+                    else:
+                        activity[name] += 1
+                        if name.startswith("reported_"):
+                            signals[name] += 1
                 elif isinstance(parsed, tuple):
                     at, camera, result, defect = parsed
                     # Log path and bytes are only used as opaque digest input.
@@ -167,9 +198,10 @@ class Records:
                         "ref": {"cycle_id": "SLV-" + key.hexdigest()}, "detail": detail,
                     })
                     counts[result] += 1
+                    activity[f"calculation_{result}_camera_{camera}"] += 1
                     last = max(last or at, at)
         next_state = {"source_key": self.source_key, "files": dict(sorted(files.items(), reverse=True)[:32]),
-                      "counts": dict(counts), "last_result_at": last}
+                      "counts": dict(counts), "last_result_at": last, "timeline": timeline, "signals": dict(signals)}
         if next_state != self.state:
             with self.ledger.transaction() as conn:
                 for event in observed:
@@ -178,5 +210,6 @@ class Records:
                               ON CONFLICT(id) DO UPDATE SET data=excluded.data""",
                              (json.dumps(next_state, separators=(",", ":")),))
             self.state = next_state
-        return {"accepted": len(observed), "quality": dict(quality), "unreadable_files": unreadable,
-                "backlog_bytes": backlog, "counts": self.state["counts"], "last_result_at": last}
+        return {"accepted": len(observed), "quality": dict(quality), "activity": dict(activity),
+                "unreadable_files": unreadable, "backlog_bytes": backlog, "counts": self.state["counts"],
+                "last_result_at": last, "timeline": timeline, "signals": dict(signals)}

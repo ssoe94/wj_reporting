@@ -22,8 +22,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $defaultPrefix = 'C:\WJ'
-$releaseVersion = '0.3.3'
 $app = if ($Slot -eq 'imm11') { 'weigh_label' } else { 'barcode' }
+$releaseVersion = if ($app -eq 'barcode') { '0.3.3a' } else { '0.3.3' }
 if ($Slot -eq 'barcode' -and $StationId -notmatch '^[A-Za-z0-9_-]{1,64}$') {
     throw 'Provide the station ID for this barcode installation.'
 }
@@ -286,7 +286,7 @@ function Test-Runtime {
     Invoke-LocalPython @('-m','field_replacement.maintenance','selftest','--app',$app)
     if ($app -eq 'barcode') {
         Invoke-LocalPython @('-m','field_replacement.barcode','--selftest')
-        if ($releaseVersion -eq '0.3.3' -and [IO.File]::Exists((Join-Path $root 'start-vision.cmd'))) {
+        if ([IO.File]::Exists((Join-Path $root 'start-vision.cmd'))) {
             Invoke-LocalPython @('-m','field_replacement.vision','--selftest')
         }
     }
