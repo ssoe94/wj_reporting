@@ -438,12 +438,12 @@ class WeighStore:
                    action, mode=row["mode"], version=row["config_version"], device="printer",
                    ref={"row_id": row["row_id"]}, detail={"action": action})
 
-    def _base_product(self, part):
-        base = self.settings.products[part]
+    def _base_product(self, part, settings=None):
+        base = (settings or self.settings).products[part]
         return replace(base, version=issuer_policy.effective_version(base.version, self.issuer_sha256))
 
-    def _load_product(self, conn, part):
-        base = self._base_product(part)
+    def _load_product(self, conn, part, *, settings=None):
+        base = self._base_product(part, settings)
         previous = conn.execute("SELECT template_id,label_values FROM weigh_template_selection WHERE part_no=?", (part,)).fetchone()
         if previous:
             try:
@@ -688,16 +688,19 @@ class WeighStore:
                 conn.execute("INSERT INTO weigh_confirmations VALUES(?,?,?)", (self.settings.mode, code, seq))
             return data
 
+    def _partial_count(self, conn, waiting):
+        if not waiting or waiting[0]["row_id"] is not None:
+            return 0
+        count = len(self._prefix(waiting))
+        return count if count < waiting[0]["columns"] else 0
+
     def queue(self):
         with self.ledger.read() as conn:
             state = self._state(conn)
             waiting = self._waiting(conn)
             uncertain = self._unresolved(conn)
             gate = conn.execute("SELECT row_id FROM weigh_peel").fetchone()
-            partial = 0
-            if waiting and waiting[0]["row_id"] is None:
-                count = len(self._prefix(waiting))
-                partial = count if count < waiting[0]["columns"] else 0
+            partial = self._partial_count(conn, waiting)
             return {"waiting": self._active(conn, ("waiting",)), "dispatching": self._active(conn, ("dispatching",)),
                     "submitted": state["submitted"], "uncertain": uncertain["quantity"] if uncertain else 0,
                     "uncertain_quantity": uncertain["quantity"] if uncertain else 0,

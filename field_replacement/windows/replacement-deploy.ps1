@@ -19,7 +19,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $defaultPrefix = 'C:\WJ'
-$releaseVersion = '0.3.2'
+$releaseVersion = '0.3.2a'
 $app = if ($Slot -eq 'imm11') { 'weigh_label' } else { 'barcode' }
 if ($Slot -eq 'barcode' -and $StationId -notmatch '^[A-Za-z0-9_-]{1,64}$') {
     throw 'Provide the station ID for this barcode installation.'

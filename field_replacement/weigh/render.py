@@ -8,7 +8,7 @@ from pathlib import Path
 
 from field_agent.protocol import encode
 from field_agent.weigh.serials import make_barcode
-from field_agent.weigh.settings import Settings, hash_json
+from field_agent.weigh.settings import PART, Settings, hash_json
 from field_pilot.diagnostics import bounded_json, write_json
 
 from .native.label_output import get_label_output_spec, render_tspl_row_parts
@@ -65,7 +65,11 @@ class ApprovedSettings(Settings):
     """Preserve the real source renderer rather than approximating its ZPL."""
 
     def __init__(self, raw, data, *, fake=False):
+        if not isinstance(raw, dict):
+            raise ValueError("Invalid native weigh configuration")
+        self.raw_config = deepcopy(raw)
         raw = deepcopy(raw)
+        self.catalog = {}
         self.render_recipes = {}
         shared = raw.pop("render")
         if not isinstance(shared, dict) or set(shared) != {"language", "config"}:
@@ -74,17 +78,30 @@ class ApprovedSettings(Settings):
                 or len(encode(shared["config"])) > 24 * 1024):
             raise ValueError("Invalid native render configuration")
         codes = {key: raw[key] for key in ("site_code", "vendor_code")}
+        active = []
         for item in raw["products"]:
             if set(item).intersection({"templates", "template", "columns", "peel"}):
                 raise ValueError("Label columns, layout and peel are derived from approved source values")
             identity = item["part_no"]
+            enabled = item.pop("enabled", True)
+            profile_fields = {"unit_weight_g", "calibration_g", "calibrated_at"} & item.keys()
+            if (not isinstance(identity, str) or not PART.fullmatch(identity) or identity in self.catalog
+                    or type(enabled) is not bool or len(profile_fields) not in (0, 3)
+                    or not isinstance(item["name"], str) or not 1 <= len(item["name"]) <= 80
+                    or not item["name"].isprintable()):
+                raise ValueError("Invalid or duplicate PART")
             raw_part = item.pop("render_part")
             if set(raw_part).intersection({"size", "part_no"}):
                 raise ValueError("PART identity comes from the product definition")
             raw_part = dict(raw_part, size=item["model"], part_no=identity)
             part = _part(raw_part)
-            layout = get_label_output_spec(part, shared["config"])
             label_mode = item.pop("label_mode")
+            if label_mode not in ("device", "peel") or item.get("scanner", "ANY") not in ("A", "B", "ANY"):
+                raise ValueError("Invalid PART label mode or scanner")
+            self.catalog[identity] = {"part": part, "enabled": enabled, "calibrated": bool(profile_fields)}
+            if not enabled:
+                continue
+            layout = get_label_output_spec(part, shared["config"])
             recipe = {
                 "renderer": "weighing_laptop_current-v1", **shared,
                 "part": raw_part, "label_mode": label_mode,
@@ -93,6 +110,8 @@ class ApprovedSettings(Settings):
             if not 1 <= layout.columns == len(cells) <= 3:
                 raise ValueError("Approved layout has an unsupported column count")
             self.render_recipes[identity] = recipe
+            if not profile_fields:
+                continue
             item.update(columns=layout.columns, peel=label_mode == "peel")
             # E2 lists the approved layout in its preview. Only the imported
             # native renderer above is allowed to create the transport buffer.
@@ -101,6 +120,12 @@ class ApprovedSettings(Settings):
                                 if shared["language"] == "zpl" else
                                 {"language": "tspl", "prefix": "CLS\n", "suffix": "PRINT 1,1\n",
                                  "cells": ['BARCODE 10,10,"128",60,0,0,2,2,"{barcode}"\n'] * layout.columns})
+            active.append(item)
+        raw["products"] = active
+        if raw.get("selected_part") in self.catalog and not any(
+            item["part_no"] == raw["selected_part"] for item in active
+        ):
+            raw.pop("selected_part")
         if fake:
             raw["mode"] = "test"
         elif raw.get("mode") != "production":
@@ -119,6 +144,7 @@ class ApprovedSettings(Settings):
         self.config_digest = hash_json({
             "settings": raw, "render_recipes": self.render_recipes,
         })
+        self.base_config_digest = self.config_digest
 
     def recipe(self, digest):
         if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):

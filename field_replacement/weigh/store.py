@@ -13,6 +13,8 @@ from field_agent.weigh.store import QUEUE_LIMIT, SCHEMA as CORE_SCHEMA, WeighSto
 
 from .. import VERSION
 from . import handoff
+from .live_settings import SCHEMA as LIVE_SETTINGS_SCHEMA
+from .native.label_elements import SETTING as LABEL_ELEMENTS
 from .render import render
 
 
@@ -37,8 +39,13 @@ def _variants_hash(frames, cells):
     return signed.hexdigest()
 
 
+_TUNING_FIELDS = frozenset(("zpl_darkness", "tspl_density", "barcode_width_by_model",
+                            "print_offset_x_mm", "print_offset_y_mm", "small_label_revision_by_model",
+                            LABEL_ELEMENTS))
+
+
 class CompactWeighStore(WeighStore):
-    schema = tuple(_compact(statement) for statement in CORE_SCHEMA) + handoff.SCHEMA + (
+    schema = tuple(_compact(statement) for statement in CORE_SCHEMA) + handoff.SCHEMA + LIVE_SETTINGS_SCHEMA + (
         "CREATE INDEX IF NOT EXISTS compact_weigh_attempts_submitted ON weigh_attempts(row_id) WHERE outcome='submitted'",
     )
 
@@ -101,12 +108,30 @@ class CompactWeighStore(WeighStore):
         return {"part_no": self.product.profile.part_no, "day": calendar.isoformat(),
                 "date_code": get_date_code(calendar), "status": blocked or "established"}
 
+    def _recipe(self, conn, recipe_id):
+        try:
+            row = conn.execute(
+                "SELECT content FROM compact_settings_recipes WHERE digest=?", (recipe_id,)
+            ).fetchone()
+        except sqlite3.OperationalError as exc:
+            # Older carry/render-check ledgers may not yet have the additive
+            # table because the operator has not launched the newer app.
+            if str(exc) != "no such table: compact_settings_recipes":
+                raise
+            row = None
+        if row is None:
+            return self.settings.recipe(recipe_id)
+        recipe = json.loads(row["content"])
+        if hash_json(recipe) != recipe_id or recipe.get("renderer") != "weighing_laptop_current-v1":
+            raise ValueError("Saved label recipe does not match its digest")
+        return recipe
+
     def _reserve(self, conn, cycle_id, product, moment, quantity, first):
         calendar = event_time(moment).date()
         day, part = calendar.isoformat(), product.profile.part_no
         assignment = issuer_policy.grant(conn, self.issuer_namespace, part)
         recipe_id = hash_json(self.settings.render_recipes[part])
-        recipe = self.settings.recipe(recipe_id)
+        recipe = self._recipe(conn, recipe_id)
         # All chosen values are checked before writing the independent guard.
         # If the second commit fails, the next attempt skips this sequence range.
         labels = []
@@ -135,12 +160,12 @@ class CompactWeighStore(WeighStore):
             ON CONFLICT(print_date,part_no) DO UPDATE SET last_serial=excluded.last_serial""",
                      (day, part, first + quantity - 1))
 
-    def _render_row(self, jobs):
+    def _render_row(self, conn, jobs):
         if not jobs:
             raise ValueError("Missing physical row members")
         reference = None
         output = []
-        recipe = self.settings.recipe(jobs[0]["recipe_id"])
+        recipe = self._recipe(conn, jobs[0]["recipe_id"])
         for position, job in enumerate(jobs):
             if job["recipe_id"] != jobs[0]["recipe_id"]:
                 raise ValueError("Physical row recipe mismatch")
@@ -163,16 +188,43 @@ class CompactWeighStore(WeighStore):
                 return compatible[:position]
         return compatible
 
+    def _tuning_boundary(self, conn, waiting, count):
+        """Mirror the source's partial-drain rule at a live tuning or label edit."""
+        if not 0 < count < len(waiting):
+            return False
+        first, following = waiting[0], waiting[count]
+        common = ("part_no", "model", "print_date", "route", "mode", "peel", "columns")
+        if (following["row_id"] is not None or count >= first["columns"]
+                or first["recipe_id"] == following["recipe_id"]
+                or any(first[key] != following[key] for key in common)
+                or following["serial"] != waiting[count - 1]["serial"] + 1):
+            return False
+        try:
+            before, after = (self._recipe(conn, job["recipe_id"]) for job in (first, following))
+            normalized = [{**recipe, "config": {key: val for key, val in recipe["config"].items()
+                                               if key not in _TUNING_FIELDS}}
+                          for recipe in (before, after)]
+            return normalized[0] == normalized[1]
+        except (OSError, TypeError, ValueError, KeyError):
+            return False
+
+    def _partial_count(self, conn, waiting):
+        count = super()._partial_count(conn, waiting)
+        return 0 if count and self._tuning_boundary(conn, waiting, count) else count
+
     def _form_row(self, conn, jobs, *, flush=False):
         first = jobs[0]
         if first["row_id"]:
             return self._row(conn, first["row_id"])
+        tuning_boundary = False
         if not flush and len(jobs) < first["columns"]:
-            return None
+            tuning_boundary = self._tuning_boundary(conn, self._waiting(conn), len(jobs))
+            if not tuning_boundary:
+                return None
         if flush and len(jobs) == first["columns"]:
             raise ValueError("Only an incomplete row can be flushed")
         try:
-            payload = self._render_row(jobs)
+            payload = self._render_row(conn, jobs)
         except (OSError, TypeError, IndexError, KeyError, ValueError):
             self._pause(conn, "payload_corrupt")
             return None
@@ -182,11 +234,14 @@ class CompactWeighStore(WeighStore):
                       first["peel"], _digest(payload)))
         conn.executemany("UPDATE weigh_jobs SET row_id=? WHERE job_id=?", [(row_id, job["job_id"]) for job in jobs])
         row = self._row(conn, row_id)
-        if flush:
+        if flush or tuning_boundary:
             detail = {"row_id": row_id, "quantity": row["quantity"], "columns": row["columns"],
-                      "job_ids": [job["job_id"] for job in jobs], "action": "operator_flush"}
-            self._emit(conn, "queue.partial_flush", "partial_flush_approved", version=row["config_version"],
+                      "job_ids": [job["job_id"] for job in jobs],
+                      "action": "tuning_boundary" if tuning_boundary else "operator_flush"}
+            reason = "print_tuning_boundary" if tuning_boundary else "partial_flush_approved"
+            self._emit(conn, "queue.partial_flush", reason, version=row["config_version"],
                        mode=row["mode"], ref={"row_id": row_id}, detail=detail)
+        if flush:
             self._emit(conn, "operator.action", "weigh_partial_flush_confirmed", version=row["config_version"],
                        mode=row["mode"], ref={"row_id": row_id}, detail=detail)
         return row
@@ -197,7 +252,7 @@ class CompactWeighStore(WeighStore):
             jobs = conn.execute("SELECT * FROM weigh_jobs WHERE row_id=? ORDER BY sequence", (row["row_id"],)).fetchall()
             if len(jobs) != row["quantity"]:
                 raise ValueError("Physical row member count differs")
-            return self._render_row(jobs)
+            return self._render_row(conn, jobs)
         except (OSError, TypeError, IndexError, KeyError, ValueError):
             return None
 
@@ -275,5 +330,5 @@ class CompactWeighStore(WeighStore):
                 if payload is None or _digest(payload) != row["payload_sha"]:
                     raise ValueError("Saved row cannot be reproduced")
             else:
-                payload = self._render_row([job])
+                payload = self._render_row(conn, [job])
         return {"bytes": len(payload), "sha256": _digest(payload), "print_sent": False}

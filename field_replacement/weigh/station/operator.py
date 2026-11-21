@@ -4,20 +4,23 @@ import csv
 from decimal import Decimal
 from pathlib import Path
 import sqlite3
+from threading import Thread
 from time import monotonic
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from tkinter import font as tkfont
-from types import SimpleNamespace
 from uuid import uuid4
 
 from field_agent.protocol import SHANGHAI, event_time
 from field_agent.weigh.reread import expected_lane
 from field_agent.weigh.rules import CalibrationSession
+from field_agent.weigh.serial_authority import local_admin_actor
+from field_pilot.diagnostics import write_json
 
 from .i18n import FONTS, KO_KEYS, LANGUAGES, part_display, translate
-from .drafts import draft_profile, draft_tuning
-from .label_preview import draw_label_preview
+from .device_controls import change_devices, legacy_values
+from .print_tuning import PrintTuning
+from ..native.print_offsets import normalize_offset
 from .scan_i18n import text as scan_text
 from .station_ui import INK, MUTED, build_operator_ui
 
@@ -32,22 +35,20 @@ def show_time(value, full=False):
     return event_time(value).astimezone(SHANGHAI).strftime('%Y-%m-%d %H:%M:%S' if full else '%H:%M:%S')
 
 
-class OperatorWindow:
+class OperatorWindow(PrintTuning):
     """The device threads and durable queue remain owned by WeighApp."""
 
-    def __init__(self, window, app, prefs, snapshot, action, stop):
+    def __init__(self, window, app, prefs, snapshot, action, stop, manager, owners):
         self.window, self.app, self.prefs = window, app, prefs
         self.snapshot, self.action, self.stop = snapshot, action, stop
+        self.manager, self.owners = manager, owners
         self.language = 'zh-CN' if prefs.get() == 'zh' else 'ko'
-        self.recipes = app.settings.render_recipes
-        self.parts = []
-        for recipe in self.recipes.values():
-            self.parts.append(SimpleNamespace(**recipe['part']))
+        self._catalog()
         self.preview_mode = False
         self.message = self.trans('select_part')
         self.active_part = None
         self.scanner_preferences = {'ports': {}, **app.settings.devices.get('scanner', {})}
-        self.scan_store = SimpleNamespace(station_id=app.store.ledger.station_id)
+        self.scan_store = app.store.ledger
         self.scan_key_times = []
         self.scan_rows = []
         self.latest = {}
@@ -59,6 +60,10 @@ class OperatorWindow:
         self.last_scan_seq = (app.last_reread or {}).get('seq')
         self.change_after_flush = False
         self.calibration_part = self.calibration = None
+        self.device_dialog = self.part_dialog = None
+        self.auto_setup_busy = False
+        self.test_thread = None
+        self.test_report = None
         self.pending_request = None
         self.maintenance = None
         self.initial_port = app.settings.devices.get('scale', {}).get('port', '')
@@ -153,7 +158,11 @@ class OperatorWindow:
         return self.part_options[i] if 0 <= i < len(getattr(self, 'part_options', [])) else None
 
     def _select_product(self, part_no):
-        part = next(part for part in self.parts if part.part_no == part_no)
+        part = next((part for part in self.parts if part.part_no == part_no), None)
+        if part is None:
+            part = next(iter(self.parts), None)
+        if part is None:
+            return
         self.model_var.set(part.size)
         self.model_changed()
         self.part_box.current(self.part_options.index(part))
@@ -173,6 +182,7 @@ class OperatorWindow:
     def part_selected(self):
         part = self.selected_part()
         if (self.active_part is None and part is not None
+                and part.part_no in self.app.settings.products
                 and not self._act('product', {'part_no': part.part_no})):
             self._select_product(self.app.store.product.profile.part_no)
 
@@ -188,7 +198,12 @@ class OperatorWindow:
         return True
 
     def start_work(self):
+        if self.auto_setup_busy or self.device_dialog or self.part_dialog or self.calibration_part:
+            return
         part = self.selected_part()
+        if part and part.part_no not in self.app.settings.products:
+            self.begin_operator_calibration()
+            return
         if part and self._act('product', {'part_no': part.part_no}):
             self.active_part = part
             self.app.set_operator_active(True)
@@ -208,6 +223,42 @@ class OperatorWindow:
     def locked(self):
         queue = self.latest.get('queue', {})
         return any(queue.get(key) for key in ('waiting', 'dispatching', 'uncertain'))
+
+    @property
+    def print_busy(self):
+        return bool(self.app.snapshot()['queue']['dispatching'])
+
+    def has_pending_batch(self):
+        data = self.app.snapshot()
+        return bool(data.get('storage_error') or data['queue']['uncertain'])
+
+    @property
+    def settings(self):
+        return legacy_values(self.manager.raw(), self.language)
+
+    def _catalog(self):
+        self.recipes = self.app.settings.render_recipes
+        self.parts = [row['part'] for row in self.app.settings.catalog.values() if row['enabled']]
+
+    def _refresh_catalog(self):
+        previous = self.active_part or self.selected_part()
+        self._catalog()
+        self.model_box.configure(values=tuple(dict.fromkeys(part.size for part in self.parts)))
+        active = next((part for part in self.parts if previous and part.part_no == previous.part_no), None)
+        if self.active_part:
+            self.active_part = active
+        self._select_product(active.part_no if active else self.app.store.product.profile.part_no)
+        self.render()
+
+    def render(self):
+        self.display_signature = None
+        self.update_view(self.snapshot())
+
+    def _rearm(self):
+        self.app.set_operator_active(self.active_part is not None and
+            self.active_part.part_no in self.app.settings.products and
+            not (self.device_dialog or self.part_dialog or self.auto_setup_busy or self.calibration_part))
+        self.render()
 
     def toggle_operator_pause(self):
         if self.calibration_part is not None:
@@ -259,7 +310,7 @@ class OperatorWindow:
 
     def begin_operator_calibration(self):
         part = self.active_part or self.selected_part()
-        if not part or self.locked():
+        if not part or self.locked() or self.device_dialog or self.part_dialog or self.auto_setup_busy:
             return
         self.app.set_operator_active(False)
         self.calibration_part, self.calibration = part, None
@@ -278,37 +329,70 @@ class OperatorWindow:
         part = self.calibration_part
         try:
             if self.calibration is None:
-                if not state['empty']:
-                    raise ValueError('Wait for an empty scale')
                 self.calibration = CalibrationSession(part.size, part.part_no, weight)
             else:
                 self.calibration.record(self.calibration.next_quantity, weight)
                 if self.calibration.next_quantity is None:
                     profile = self.calibration.finish()
-                    path = draft_profile(self.app.settings.data, profile)
+                    def apply_profile(raw):
+                        entry = next(item for item in raw['products'] if item['part_no'] == part.part_no)
+                        entry.update(unit_weight_g=str(profile.unit_weight_g),
+                                     calibration_g=[str(value) for value in profile.calibration_g],
+                                     calibrated_at=profile.calibrated_at)
+
+                    self.manager.apply(apply_profile, reason='calibration')
                     self.calibration_part = self.calibration = None
-                    self._select_model()
-                    self._draft_saved(path)
-        except (ValueError, OSError):
+                    if part.part_no not in self.app.settings.products:
+                        self._select_model()
+                        self._refresh_catalog()
+                        messagebox.showinfo(self.trans('operator_register_weight'),
+                            self.tr('중량 등록을 저장했습니다. 생산 발급에는 해당 품번의 발급 지정이 필요합니다.',
+                                    '重量标定已保存。生产发号需要分配此料号的发号权限。'), parent=self.window)
+                    elif self._act('product', {'part_no': part.part_no}):
+                        self._refresh_catalog()
+                        self._rearm()
+                    else:
+                        self._select_model()
+        except (ValueError, OSError, RuntimeError, sqlite3.Error):
             if self.calibration is not None and self.calibration.next_quantity is None:
                 self.calibration = None
             messagebox.showwarning(self.trans('operator_register_weight'),
-                self.tr('빈 저울, 수량 및 중량 일관성을 확인하세요. 적용된 설정은 그대로입니다.',
-                        '请确认空秤、数量和称重一致性。已应用的设置保持不变。'), parent=self.window)
+                self.tr('빈 저울, 수량 및 중량 일관성을 확인하세요.',
+                        '请确认空秤、数量和称重一致性。'), parent=self.window)
         self.display_signature = None
 
     recalibrate = begin_operator_calibration
     apply_demo = begin_operator_calibration
 
-    def _draft_saved(self, path):
-        messagebox.showinfo(self.trans('operator_device_section'),
-            self.tr('검토용 설정을 저장했습니다. 유지보수 담당자가 승인 후 적용합니다.',
-                    '已保存待审核设置。维护人员批准后可应用。') + '\nsetting-drafts/' + path.name,
-            parent=self.window)
-
     def open_hardware_settings(self):
-        self._approved_settings()
-        self.open_maintenance()
+        if self.device_dialog or self.part_dialog or self.locked() or self.auto_setup_busy or self.calibration_part:
+            return
+        from .device_settings_ui import open_device_settings
+
+        def protected_seed(_value):
+            raise ValueError(self.tr('시리얼 상한은 발급 등록부에서 관리합니다.', '流水号上限由发号登记管理。'))
+
+        self.app.set_operator_active(False)
+        try:
+            dialog = open_device_settings(self.window, self.settings, self.language, self._change_devices,
+                                          protected_seed, part_label=self.app.store.product.profile.part_no)
+            self.device_dialog = dialog
+            dialog.grab_set()
+            dialog.bind('<Destroy>', lambda event: self._dialog_closed(event, dialog, 'device_dialog'), add='+')
+        except Exception:
+            self._rearm()
+            raise
+
+    def _dialog_closed(self, event, dialog, name):
+        if event.widget is dialog:
+            setattr(self, name, None)
+            if not self.stop.is_set():
+                self._rearm()
+
+    def _change_devices(self, values):
+        self.owners.change(self.manager, lambda raw: change_devices(raw, values))
+        self.port_var.set(self.app.settings.devices.get('scale', {}).get('port', ''))
+        self._refresh_catalog()
 
     def open_maintenance(self):
         if self.maintenance is not None and self.maintenance.winfo_exists():
@@ -373,64 +457,147 @@ class OperatorWindow:
         refresh()
 
     def auto_connect_all_devices(self):
-        self.auto_connect_status.configure(text=self.tr('자동 재연결 상태 확인', '查看自动重连状态'))
-        self.operator_notebook.select(self.scanning_page)
+        if self.device_dialog or self.part_dialog or self.auto_setup_busy or self.calibration_part or self.has_pending_batch():
+            return
+        with self.app.lock:
+            queue = self.app.snapshot()['queue']
+            if queue['dispatching']:
+                self.auto_connect_status.configure(text=self.trans('device_auto_wait_idle'))
+                return
+            self.app.set_operator_active(False)
+            if (queue['waiting'] or queue['peel_wait']) and not queue['paused']:
+                if not self._act('pause'):
+                    self._rearm()
+                    return
+        try:
+            self.owners.stop()
+        except RuntimeError:
+            self.auto_connect_status.configure(text=self.trans('device_auto_handles_busy'))
+            return
+        self.auto_setup_busy = True
+        self.active_part = None
+        self.test_report = None
+        self.auto_connect_status.configure(text=self.trans('device_auto_busy'))
+        self.render()
+        from .automatic_devices import connect_and_test
+
+        def run():
+            try:
+                self.test_report = connect_and_test(self.app.settings.data / 'logs',
+                                                    command_language='zpl', stop=self.stop)
+            except Exception:
+                self.test_report = {'ready': False, 'steps': [], 'handles_released': False}
+
+        self.test_thread = Thread(target=run, daemon=True, name='equipment-auto-setup')
+        self.test_thread.start()
+        self.window.after(150, self._poll_test)
+
+    def _poll_test(self):
+        if self.stop.is_set():
+            return
+        if self.test_report is None:
+            self.window.after(150, self._poll_test)
+            return
+        report = self.test_report
+        ready = report.get('ready', False)
+        try:
+            if not report.get('handles_released'):
+                self.stop.set()
+                return
+            queue = self.app.snapshot()['queue']
+            if ready and not any(queue[key] for key in ('waiting', 'dispatching', 'uncertain', 'peel_wait')):
+                values = {**report.get('settings_updates', {}), 'scale_port': report['scale_port']}
+                self._change_devices(values)
+            else:
+                self.owners.install(self.owners.factory(self.app.settings))
+        except (OSError, ValueError, RuntimeError, sqlite3.Error):
+            ready = False
+            try:
+                self.owners.resume_if_needed()
+            except (OSError, ValueError, RuntimeError, sqlite3.Error):
+                self.stop.set()
+        finally:
+            self.auto_setup_busy = False
+            # Preserve test evidence without copying USB path, serial or raw frames.
+            write_json(self.app.settings.data / 'logs' / 'autoconnect_latest.json', {
+                'tested_at': report.get('tested_at'), 'ready': ready,
+                'steps': [{key: row.get(key) for key in ('device', 'status', 'code')}
+                          for row in report.get('steps', ())],
+            })
+            self.auto_connect_status.configure(text=self.trans('device_auto_ready' if ready else 'device_auto_failed'))
+            self._rearm()
+
+    def finish_test(self):
+        if self.test_thread and self.test_thread.is_alive():
+            self.test_thread.join(5)
+            if self.test_thread.is_alive():
+                raise RuntimeError('The equipment test has not released its hardware handles')
 
     def open_print_tuning(self):
-        part = self.active_part or self.selected_part()
-        if part is None or self.locked():
+        if self.auto_setup_busy or self.calibration_part or self.has_pending_batch() or self.print_busy:
             return
-        self._select_model()
-        recipe = self.recipes[part.part_no]['config']
-        labels = (
-            self.tr('인쇄 농도', '打印浓度'), self.tr('바코드 너비 (%)', '条码宽度 (%)'),
-            self.tr('가로 X (mm)', '横向 X (mm)'), self.tr('세로 Y (mm)', '纵向 Y (mm)'),
-        )
-        dialog = tk.Toplevel(self.window)
-        dialog.title(self.tr('인쇄 조절', '打印调整'))
-        dialog.transient(self.window)
-        dialog.grab_set()
-        body = ttk.Frame(dialog, padding=20)
-        body.pack(fill='both', expand=True)
-        configured = (recipe.get('zpl_darkness', 6), recipe.get('barcode_width_by_model', {}).get(part.size, 100),
-                      recipe.get('print_offset_x_mm', '0'), recipe.get('print_offset_y_mm', '0'))
-        inputs = [tk.StringVar(value=str(value)) for value in configured]
-        for row, (caption, value) in enumerate(zip(labels, inputs)):
-            ttk.Label(body, text=caption).grid(row=row, column=0, sticky='w', pady=5)
-            if row == 1:
-                widget = ttk.Combobox(body, values=('100', '120'), state='readonly', textvariable=value, width=8)
-            else:
-                widget = ttk.Spinbox(body, from_=0 if row == 0 else -10, to=30 if row == 0 else 10,
-                                     increment=1 if row == 0 else 0.1, textvariable=value, width=9)
-            widget.grid(row=row, column=1, padx=(12, 0), sticky='e')
+        if self.device_dialog is None and self.part_dialog is None:
+            self.app.set_operator_active(False)
+        super().open_print_tuning()
 
-        def save():
-            try:
-                path = draft_tuning(self.app.settings.data, part.size, int(inputs[0].get()), int(inputs[1].get()),
-                                    (inputs[2].get(), inputs[3].get()))
-            except (OSError, ValueError):
-                self._error()
-                return
-            dialog.destroy()
-            self._draft_saved(path)
-
-        ttk.Button(body, text=self.trans('operator_part_manager'), command=self.open_part_manager).grid(
-            row=4, column=0, sticky='w', pady=(12, 0))
-        ttk.Button(body, text=self.tr('검토용 저장', '保存待审核设置'), command=save).grid(
-            row=4, column=1, sticky='e', pady=(12, 0))
-
-    def open_part_manager(self):
+    def apply_print_tuning(self, density, width_percent, offset_x_mm, offset_y_mm):
+        if type(density) is not int or not 0 <= density <= 30 or width_percent not in (100, 120):
+            raise ValueError(self.tuning_text('invalid', maximum=30))
         part = self.active_part or self.selected_part()
         if part is None:
+            raise ValueError(self.trans('select_part_first'))
+        try:
+            offsets = tuple(map(normalize_offset, (offset_x_mm, offset_y_mm)))
+        except ValueError as exc:
+            raise ValueError(self.tuning_text('offset_invalid')) from exc
+
+        def change(raw):
+            tuning = raw['render']['config']
+            tuning.update(zpl_darkness=density, print_offset_x_mm=offsets[0], print_offset_y_mm=offsets[1])
+            tuning.setdefault('barcode_width_by_model', {})[part.size] = width_percent
+
+        try:
+            self.manager.apply(change, reason='tuning')
+        except (ValueError, OSError, RuntimeError, sqlite3.Error) as exc:
+            raise ValueError(self.tuning_text('busy') if self.print_busy or self.has_pending_batch()
+                             else self.tuning_text('overflow')) from exc
+        self._refresh_catalog()
+
+    def open_label_layout(self):
+        if self.auto_setup_busy or self.calibration_part or self.has_pending_batch() or self.print_busy:
             return
-        dialog = tk.Toplevel(self.window)
-        dialog.title(self.trans('operator_part_manager'))
-        ttk.Label(dialog, text=part.part_no, padding=8).pack(anchor='w')
-        canvas = tk.Canvas(dialog, width=540, height=220, background='white', highlightthickness=0)
-        canvas.pack(fill='both', expand=True)
-        data = self.recipes[part.part_no]['part']
-        canvas.bind('<Configure>', lambda _: draw_label_preview(canvas, data, self.language))
-        ttk.Label(dialog, text=self.tr('승인 설정 보기', '查看已批准的设置'), padding=8).pack(anchor='w')
+        from .label_editor import LabelEditor
+
+        self.app.set_operator_active(False)
+        try:
+            LabelEditor(self, self.manager, on_close=self._layout_closed)
+        except Exception:
+            self._rearm()
+            raise
+
+    def _layout_closed(self):
+        if not self.stop.is_set():
+            self._refresh_catalog()
+            self._rearm()
+
+    def open_part_manager(self):
+        if self.device_dialog or self.part_dialog or self.locked() or self.auto_setup_busy or self.calibration_part:
+            return
+        from .part_catalog import PartCatalog
+        from .part_manager_ui import open_part_manager, request_part_password
+        from .part_pin import can_manage_parts
+
+        self.app.set_operator_active(False)
+        try:
+            local_admin_actor(self.app.settings.data)
+        except (OSError, ValueError):
+            if not request_part_password(self.window, self.language,
+                    lambda pin: can_manage_parts(self.app.settings.data, pin)):
+                self._rearm()
+                return
+        dialog = open_part_manager(self.window, PartCatalog(self.manager), self.language, self._refresh_catalog)
+        self.part_dialog = dialog
+        dialog.bind('<Destroy>', lambda event: self._dialog_closed(event, dialog, 'part_dialog'), add='+')
 
     def _source_selected(self):
         self._approved_settings()
@@ -627,7 +794,7 @@ class OperatorWindow:
             widget.configure(state='disabled' if calibrating or self.locked() else 'normal')
         for widget in (self.model_box, self.part_box):
             widget.configure(state='disabled' if self.locked() else 'readonly')
-        self.start_button.configure(state='disabled' if self.locked() or danger else 'normal')
+        self.start_button.configure(state='disabled' if self.locked() or danger or self.auto_setup_busy else 'normal')
         if danger:
             self.production_alert_label.configure(text=self.trans('operator_review_hint'))
             self.production_alert_label.grid()

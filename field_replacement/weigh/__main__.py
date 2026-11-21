@@ -96,17 +96,27 @@ def _open_approved(data, runtime):
 
 def _operate(data, runtime):
     import tkinter as tk
+    from .live_settings import LiveSettings, load_active
+    from .station.device_controls import DeviceOwners
     from .station.operator import OperatorWindow
     from .station.records import OperatorRecords
 
     preparing_since = monotonic()
-    settings = _open_approved(data, runtime)
-    scanner_config = apply_scanner_attempt_settings(data, settings.devices.get("scanner", {}))
-    scale, printer, scanner, signal = make_devices(settings, scanner_config=scanner_config,
-                                                   printer_preflight_timeout=2.0)
-    scanner.enable_reassignment(runtime.ledger, mode=settings.mode)
+    settings = load_active(runtime.ledger, _open_approved(data, runtime))
+
+    def make_owners(setting):
+        scanner_config = apply_scanner_attempt_settings(data, setting.devices.get("scanner", {}))
+        scale, printer, scanner, signal = make_devices(setting, scanner_config=scanner_config,
+                                                       printer_preflight_timeout=2.0)
+        try:
+            scanner.enable_reassignment(runtime.ledger, mode=setting.mode)
+        except Exception:
+            signal.close()
+            raise
+        return _Scale(scale, runtime), _Printer(printer, runtime), scanner, signal
+
     attempts = ScannerAttempts(runtime.log)
-    devices = (_Scale(scale, runtime), _Printer(printer, runtime), scanner, signal)
+    devices = make_owners(settings)
 
     def changed(*, state_changed, activity):
         runtime.uploader.wake(state_changed=state_changed)
@@ -114,6 +124,9 @@ def _operate(data, runtime):
     app = WeighApp(runtime.ledger, settings, devices, changed, store_factory=CompactWeighStore,
                    scanner_attempt=attempts.record)
     app.set_operator_active(False)
+    manager = LiveSettings(app)
+    owners = DeviceOwners(app, runtime.stop, lambda exc: runtime.log.fault("program", "weigh_worker_failed", exc),
+                          make_owners)
     records = OperatorRecords(app.store, lambda exc: runtime.log.fault("program", "operator_history_unavailable", exc))
     runtime.issuer_heartbeat = lambda: issuer_policy.heartbeat(runtime.ledger)
     prefs = LanguagePreferences(data)
@@ -201,7 +214,7 @@ def _operate(data, runtime):
             window.quit()
 
         window.report_callback_exception = callback_failed
-        OperatorWindow(window, app, prefs, snapshot, action, runtime.stop)
+        operator = OperatorWindow(window, app, prefs, snapshot, action, runtime.stop, manager, owners)
         ui.start()
 
         def run_status(stop):
@@ -210,16 +223,20 @@ def _operate(data, runtime):
                 update_status()
 
         startup_runtime_ms = round((monotonic() - preparing_since) * 1000)
-        for target in (app.run_scale, app.run_printer, app.run_scanner, run_status):
+        for target in (run_status,):
             thread = Thread(target=loop, args=(target,), name=target.__name__, daemon=True)
             thread.start()
             threads.append(thread)
+        owners.start()
         window.deiconify()
         window.mainloop()
     finally:
         runtime.stop.set()
         app.print_wake.set()
         ui.stop()
+        if window is not None and "operator" in locals():
+            operator.finish_test()
+        owners.stop()
         if window is not None:
             window.destroy()
         for thread in threads:
@@ -272,7 +289,7 @@ def main(argv=None):
         argv.insert(0, "run")
     parser = argparse.ArgumentParser()
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("run", "import-floor", "carry-forward", "confirm-transfer", "render-check"):
+    for name in ("run", "import-floor", "carry-forward", "confirm-transfer", "render-check", "configure-part-pin"):
         item = commands.add_parser(name)
         item.add_argument("--data-dir", type=Path, required=True)
         if name in ("import-floor", "carry-forward"):
@@ -312,6 +329,10 @@ def main(argv=None):
             result = _offline(args.data_dir, part=args.part_no, reason=args.reason)
         elif args.command == "render-check":
             result = _offline(args.data_dir, job=args.job_id)
+        elif args.command == "configure-part-pin":
+            from .station.part_pin import configure_pin
+            read_settings(args.data_dir, "weigh_label")
+            result = configure_pin(args.data_dir)
         else:
             with session(args.data_dir, "weigh_label", initialize=prepare_storage) as runtime:
                 _operate(args.data_dir, runtime)

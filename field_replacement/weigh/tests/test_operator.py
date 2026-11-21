@@ -1,14 +1,7 @@
-"""Operator start boundaries and staged maintenance stay out of the live configuration."""
+"""Operator start boundaries and keyboard-lane provenance."""
 
-from pathlib import Path
-from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
-
-from field_agent.protocol import encode
-from field_agent.weigh.rules import CalibrationSession
-from field_pilot.diagnostics import bounded_json
-from field_replacement.weigh.station.drafts import draft_profile, draft_tuning
 
 from field_replacement.weigh.tests import test_compact
 
@@ -53,20 +46,3 @@ class OperatorTests(unittest.TestCase):
         self.assertEqual((accepted['status'], accepted['device']), ('ok', 'KEYBOARD'))
         with self.assertRaises(ValueError):
             fixture.app.reread(barcode, 'W', keyboard_slot='A')
-
-    def test_approved_json_is_preserved_by_calibration_and_tuning_drafts(self):
-        with TemporaryDirectory() as directory:
-            data = Path(directory)
-            source = data / 'weigh.json'
-            original = encode(test_compact.config(model='75'))
-            source.write_bytes(original)
-            calibration = CalibrationSession('75', test_compact.PART, 0)
-            for quantity in range(1, 6):
-                calibration.record(quantity, quantity * 30)
-            profile = calibration.finish()
-            configured = bounded_json(draft_profile(data, profile))
-            self.assertEqual(configured['products'][0]['unit_weight_g'], '30')
-            tuned = bounded_json(draft_tuning(data, '75', 8, 100, ('0.3', '-0.4')))
-            self.assertEqual(tuned['render']['config']['zpl_darkness'], 8)
-            self.assertEqual(tuned['render']['config']['print_offset_y_mm'], '-0.4')
-            self.assertEqual(source.read_bytes(), original)
