@@ -123,7 +123,8 @@ class Runtime:
                 transport = LoggedTransport(transport_factory(connection.server, connection.token), self.log)
         except (ValueError, OSError, KeyError) as exc:
             self.log.fault("network", "connection_invalid", exc)
-        self.uploader = Uploader(self.ledger, transport, self.heartbeat)
+        self.uploader = Uploader(self.ledger, transport, self.heartbeat,
+                                 idle_interval=5 if settings["app"] == "weigh_label" else 1)
         self.sender = None
         self.guard = None
 
@@ -210,7 +211,7 @@ class Runtime:
 
 
 @contextmanager
-def session(data, app):
+def session(data, app, *, initialize=None):
     data = Path(data).resolve()
     settings = read_settings(data, app)
     with station_lock(data):
@@ -218,6 +219,8 @@ def session(data, app):
         check_legacy_stopped(app)
         runtime = Runtime(data, settings, activation)
         try:
+            if initialize is not None:
+                initialize(runtime)
             runtime.start()
             yield runtime
         except Exception as exc:

@@ -5,6 +5,8 @@ param(
     [Parameter(Mandatory=$true)][string]$StationId,
     [Parameter(Mandatory=$true)][string]$OperatorSid,
     [Parameter(Mandatory=$true)][string]$LegacyRoot,
+    [string]$ScannerPortA,
+    [string]$ScannerPortB,
     [string]$OperatorDesktop,
     [ValidateSet('ko','zh')][string]$Language='zh'
 )

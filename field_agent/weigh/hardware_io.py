@@ -301,8 +301,19 @@ def _list_usbprint_interface_paths():
     return sorted(set(paths), key=str.casefold)
 
 
-def _read_usbprint_ieee1284_id(path):
+def _preflight_remaining(deadline):
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise HardwareError("PREFLIGHT_TIMEOUT", "iDPRT preflight budget expired; no print data was sent")
+    return remaining
+
+
+def _read_usbprint_ieee1284_id(path, *, deadline=None):
     """Read the USB printer identity; this command cannot create a print job."""
+    if deadline is not None:
+        _preflight_remaining(deadline)
+        with _WindowsUsbPrinterDevice(path) as device:
+            return device.ieee1284_id(_preflight_remaining(deadline))
     api, handle = _usb_kernel(), None
     handle = api.CreateFileW(path, 0xC0000000, 3, None, 3, 0, None)
     if handle in (None, _INVALID_HANDLE_VALUE):
@@ -368,18 +379,26 @@ def _idprt_identity(path, raw):
     }
 
 
-def list_idprt_usb_printers():
+def list_idprt_usb_printers(*, deadline=None, device_path=None):
     """Return verified 300 dpi iF43T interfaces operating in TSPL or ZPL."""
     rows = []
     for path in _list_usbprint_interface_paths():
+        if device_path and path.casefold() != device_path.casefold():
+            continue
         try:
-            row = _idprt_identity(path, _read_usbprint_ieee1284_id(path))
-        except HardwareError:
+            raw = (_read_usbprint_ieee1284_id(path) if deadline is None
+                   else _read_usbprint_ieee1284_id(path, deadline=deadline))
+            row = _idprt_identity(path, raw)
+        except HardwareError as error:
+            if error.code == "PREFLIGHT_TIMEOUT":
+                raise
             # An inaccessible or unrelated USB printer does not make another
             # compatible, readable iF4 disappear from discovery.
             continue
         if row is not None:
             rows.append(row)
+    if deadline is not None:
+        _preflight_remaining(deadline)
     return sorted(rows, key=lambda row: (row["label"].casefold(), row["path"].casefold()))
 
 
@@ -395,7 +414,7 @@ class _WindowsUsbPrinterDevice:
             self.handle = None
             raise _win_error("Open iDPRT USB interface")
 
-    def _transfer(self, data=None, size=4096, timeout=5.0, timeout_is_empty=False):
+    def _overlapped(self, operation, timeout, *, timeout_is_empty=False):
         if self.handle is None:
             raise HardwareError("PRINTER_CLOSED", "iDPRT USB interface is closed")
         timeout_ms = max(1, min(60000, int(float(timeout) * 1000)))
@@ -403,18 +422,13 @@ class _WindowsUsbPrinterDevice:
         if not event:
             raise _win_error("Create iDPRT USB I/O event")
         overlap, count = _Overlapped(hEvent=event), wintypes.DWORD()
-        buffer = ctypes.create_string_buffer(size if data is None else data)
-        operation = self.api.ReadFile if data is None else self.api.WriteFile
-        length = size if data is None else len(data)
         try:
             ctypes.set_last_error(0)
-            complete = operation(
-                self.handle, buffer, length, ctypes.byref(count), ctypes.byref(overlap),
-            )
+            complete = operation(ctypes.byref(count), ctypes.byref(overlap))
             if not complete:
                 error = ctypes.get_last_error()
                 if error != _ERROR_IO_PENDING:
-                    raise _win_error("Read iDPRT USB" if data is None else "Write iDPRT USB")
+                    raise _win_error("Start iDPRT USB I/O")
                 wait = self.api.WaitForSingleObject(event, timeout_ms)
                 if wait == _WAIT_TIMEOUT:
                     # Cancel this exact operation and reap it before the stack
@@ -423,8 +437,8 @@ class _WindowsUsbPrinterDevice:
                     self.api.GetOverlappedResult(
                         self.handle, ctypes.byref(overlap), ctypes.byref(count), True,
                     )
-                    if data is None and timeout_is_empty:
-                        return b""
+                    if timeout_is_empty:
+                        return None
                     raise HardwareError("USB_TIMEOUT", "iDPRT USB operation timed out; no retry was made")
                 if wait != _WAIT_OBJECT_0:
                     error = _win_error("Wait for iDPRT USB operation")
@@ -439,16 +453,32 @@ class _WindowsUsbPrinterDevice:
                 if not self.api.GetOverlappedResult(
                         self.handle, ctypes.byref(overlap), ctypes.byref(count), False):
                     raise _win_error("Complete iDPRT USB operation")
-            if data is not None:
-                if count.value != len(data):
-                    raise HardwareError(
-                        "PARTIAL_WRITE",
-                        f"iDPRT USB accepted {count.value} of {len(data)} bytes; no retry was made",
-                    )
-                return count.value
-            return bytes(buffer.raw[:count.value])
+            return count.value
         finally:
             self.api.CloseHandle(event)
+
+    def _transfer(self, data=None, size=4096, timeout=5.0, timeout_is_empty=False):
+        buffer = ctypes.create_string_buffer(size if data is None else data)
+        operation = self.api.ReadFile if data is None else self.api.WriteFile
+        length = size if data is None else len(data)
+        count = self._overlapped(
+            lambda written, pending: operation(self.handle, buffer, length, written, pending), timeout,
+            timeout_is_empty=data is None and timeout_is_empty,
+        )
+        if data is None:
+            return bytes(buffer.raw[:count or 0])
+        if count != length:
+            raise HardwareError("PARTIAL_WRITE", f"iDPRT USB accepted {count} of {length} bytes; no retry was made")
+        return count
+
+    def ieee1284_id(self, timeout):
+        buffer = ctypes.create_string_buffer(4094)
+        count = self._overlapped(
+            lambda written, pending: self.api.DeviceIoControl(
+                self.handle, _IOCTL_USBPRINT_GET_1284_ID, None, 0, buffer, len(buffer), written, pending,
+            ), timeout,
+        )
+        return bytes(buffer.raw[:count])
 
     def read(self, size=4096, timeout=5.0, timeout_is_empty=False):
         return self._transfer(size=size, timeout=timeout, timeout_is_empty=timeout_is_empty)
@@ -578,11 +608,14 @@ class IdprtUsbTransport:
     write is attempted exactly once. Callers must reconcile uncertain output;
     this transport never repeats print bytes after a timeout or partial write.
     """
-    def __init__(self, device_path=None, timeout=5.0, *, command_language="tspl"):
+    def __init__(self, device_path=None, timeout=5.0, *, command_language="tspl", preflight_timeout=None):
         self.device_path = device_path.strip() if isinstance(device_path, str) and device_path.strip() else None
         self.timeout = float(timeout)
         if not 0 < self.timeout <= 60:
             raise HardwareError("INVALID_TIMEOUT", "Timeout must be between 0 and 60 seconds")
+        self.preflight_timeout = None if preflight_timeout is None else float(preflight_timeout)
+        if self.preflight_timeout is not None and not 0 < self.preflight_timeout <= 60:
+            raise HardwareError("INVALID_TIMEOUT", "Preflight timeout must be between 0 and 60 seconds")
         if command_language not in ("tspl", "zpl", "auto"):
             raise HardwareError("INVALID_COMMAND_LANGUAGE", "iDPRT command language must be tspl, zpl, or auto")
         self.command_language = command_language
@@ -597,8 +630,9 @@ class IdprtUsbTransport:
             return "tspl"
         raise HardwareError("INVALID_COMMAND_LANGUAGE", "Cannot identify the print payload language")
 
-    def _select(self):
-        candidates = list_idprt_usb_printers()
+    def _select(self, deadline=None):
+        candidates = (list_idprt_usb_printers() if deadline is None
+                      else list_idprt_usb_printers(deadline=deadline, device_path=self.device_path))
         if self.device_path:
             matches = [row for row in candidates if row["path"].casefold() == self.device_path.casefold()]
             if len(matches) != 1:
@@ -610,17 +644,23 @@ class IdprtUsbTransport:
             raise HardwareError("IDPRT_SELECTION_REQUIRED", "Select exactly one iDPRT iF43T USB interface")
         return candidates[0]
 
-    def _drain_status(self, device):
+    def _preflight_deadline(self):
+        return None if self.preflight_timeout is None else time.monotonic() + self.preflight_timeout
+
+    def _remaining_timeout(self, deadline):
+        return self.timeout if deadline is None else min(self.timeout, _preflight_remaining(deadline))
+
+    def _drain_status(self, device, deadline=None):
         # Remove replies left by an earlier diagnostic. Each read is short and
         # bounded; empty reads are normal here.
         for _ in range(4):
-            if not device.read(4096, timeout=min(0.05, self.timeout), timeout_is_empty=True):
+            if not device.read(4096, timeout=min(0.05, self._remaining_timeout(deadline)), timeout_is_empty=True):
                 break
 
-    def _ready_status(self, device):
-        self._drain_status(device)
-        device.write(b"\x1b!?", timeout=self.timeout)
-        deadline = time.monotonic() + self.timeout
+    def _ready_status(self, device, deadline=None):
+        self._drain_status(device, deadline)
+        device.write(b"\x1b!?", timeout=self._remaining_timeout(deadline))
+        deadline = time.monotonic() + self._remaining_timeout(deadline)
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -629,10 +669,10 @@ class IdprtUsbTransport:
             if status:
                 return status
 
-    def _zpl_ready_status(self, device):
-        self._drain_status(device)
-        device.write(b"~HS\r\n", timeout=self.timeout)
-        deadline = time.monotonic() + self.timeout
+    def _zpl_ready_status(self, device, deadline=None):
+        self._drain_status(device, deadline)
+        device.write(b"~HS\r\n", timeout=self._remaining_timeout(deadline))
+        deadline = time.monotonic() + self._remaining_timeout(deadline)
         response = b""
         while time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
@@ -645,10 +685,10 @@ class IdprtUsbTransport:
                 return _parse_zpl_host_status(response)
         raise HardwareError("STATUS_TIMEOUT", "iDPRT ZPL status timed out; no print data was sent")
 
-    def _tspl_extended_status(self, device):
-        self._drain_status(device)
-        device.write(b"\x1b!S", timeout=self.timeout)
-        deadline = time.monotonic() + self.timeout
+    def _tspl_extended_status(self, device, deadline=None):
+        self._drain_status(device, deadline)
+        device.write(b"\x1b!S", timeout=self._remaining_timeout(deadline))
+        deadline = time.monotonic() + self._remaining_timeout(deadline)
         response = b""
         while time.monotonic() < deadline:
             remaining = deadline - time.monotonic()
@@ -672,20 +712,22 @@ class IdprtUsbTransport:
             if requested not in ("tspl", "zpl", "auto"):
                 raise HardwareError("INVALID_COMMAND_LANGUAGE", "Queue status requires tspl, zpl, or auto")
             with self._lock:
-                selected = self._select()
+                deadline = self._preflight_deadline()
+                selected = self._select(deadline)
                 active = _normalize_idprt_language(selected.get("command", ""))
                 language = active if requested == "auto" else requested
                 if language not in ("tspl", "zpl") or active != language:
                     raise HardwareError("LANGUAGE_MISMATCH", "iDPRT active language does not match the queue status query")
                 with _WindowsUsbPrinterDevice(selected["path"]) as device:
                     if language == "tspl":
-                        status = self._tspl_extended_status(device)
+                        status = self._tspl_extended_status(device, deadline)
                     else:
-                        status = self._zpl_ready_status(device)
+                        status = self._zpl_ready_status(device, deadline)
                         status = {**status, "label_waiting": bool(status["label_waiting"]),
                                   "activity": bool(status["busy"]), "warnings": [],
                                   "message": "ready" if status["ready"] else "not_ready",
                                   "physical_count_known": False}
+                self._remaining_timeout(deadline)
                 return {**status, "command_language": language}
         except BaseException as exc:
             exc.print_data_sent = False
@@ -699,7 +741,8 @@ class IdprtUsbTransport:
                 raise HardwareError("INVALID_PAYLOAD", "Print job is too large")
             language = self._payload_language(data)
             with self._lock:
-                selected = self._select()
+                deadline = self._preflight_deadline()
+                selected = self._select(deadline)
                 # Both languages are supported by the product family, but a
                 # command query did not prove automatic switching on this
                 # device. Require its fresh IEEE-1284 active-language report.
@@ -712,19 +755,20 @@ class IdprtUsbTransport:
                     )
                 with _WindowsUsbPrinterDevice(selected["path"]) as device:
                     if language == "tspl":
-                        status = self._ready_status(device)
+                        status = self._ready_status(device, deadline)
                         if status != b"\x00":
                             raise HardwareError(
                                 "PRINTER_NOT_READY",
                                 f"iDPRT status is 0x{status.hex().upper()}; no print data was sent",
                             )
                     else:
-                        status = self._zpl_ready_status(device)
+                        status = self._zpl_ready_status(device, deadline)
                         if not status["ready"]:
                             detail = ", ".join(status["errors"]) or "previous labels or formats remain"
                             raise HardwareError("PRINTER_NOT_READY", "iDPRT ZPL " + detail + "; no print data was sent")
                     # Mark before the call: even a timeout can follow a partial
                     # transfer. Never convert that uncertainty to a zero count.
+                    self._remaining_timeout(deadline)
                     print_attempted = True
                     device.write(data, timeout=self.timeout)
         except BaseException as exc:
@@ -732,14 +776,15 @@ class IdprtUsbTransport:
             raise
 
 
-def make_printer_transport(settings):
+def make_printer_transport(settings, *, preflight_timeout=None):
     mode = settings.get("printer_mode", "simulation")
     if mode == "tcp":
         return TcpPrinterTransport(settings.get("printer_host"), settings.get("printer_port", 9100))
     if mode == "windows_raw":
         return WindowsRawTransport(settings.get("windows_printer"))
     if mode == "idprt_usb":
-        return IdprtUsbTransport(settings.get("idprt_device_path"), command_language='zpl')
+        return IdprtUsbTransport(settings.get("idprt_device_path"), command_language='zpl',
+                                 preflight_timeout=preflight_timeout)
     if mode == "simulation":
         def disabled(data):
             raise HardwareError("SIMULATION_ONLY", "Use SimulatorPrinter for virtual labels")

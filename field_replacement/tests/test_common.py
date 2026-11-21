@@ -82,6 +82,17 @@ class ReplacementTests(unittest.TestCase):
         owner_import(self.data, source)
         self.assertEqual(load_connection(self.data).station_id, self.settings["station_id"])
 
+    def test_local_start_preparation_failure_prevents_background_workers(self):
+        self._activate()
+        with (patch("field_replacement.common.check_legacy_stopped"),
+              patch.object(Runtime, "start") as start):
+            def refuse(_runtime):
+                raise RuntimeError("simulated local check failure")
+
+            with self.assertRaises(RuntimeError), session(self.data, "barcode", initialize=refuse):
+                self.fail("Session opened before local checks passed")
+            start.assert_not_called()
+
     def test_runtime_emits_v1_events_and_only_observed_device_state(self):
         pilot = Runtime(self.data, self.settings, self.activation)
         try:

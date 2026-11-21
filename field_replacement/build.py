@@ -22,7 +22,7 @@ PINNED_WHEELS = {
 FPDF_NAME = "fpdf-1.7.2.tar.gz"
 FPDF_SHA = "125840783289e7d12552b1e86ab692c37322e7a65b96a99e0ea86cca041b6779"
 PYSERIAL = "pyserial-3.5-py2.py3-none-any.whl"
-SLOTS = {"imm10": ("barcode", "barcode"), "imm11": ("weigh_label", "weigh")}
+SLOTS = {"imm10": ("barcode", "barcode"), "imm11": ("weigh_label", "weigh"), "barcode": ("barcode", "barcode")}
 BASE_AGENT = (
     "__init__.py", "config.py", "ledger.py", "protocol.py", "resources.py", "transport.py", "uploader.py",
 )
@@ -101,6 +101,7 @@ def source_tree(package, valid_suffixes):
 def code_members(app, module):
     common = (
         "field_replacement/__init__.py", "field_replacement/common.py", "field_replacement/maintenance.py",
+        "field_replacement/archive.py", "field_agent/barcode_legacy.py",
         "field_pilot/__init__.py", "field_pilot/diagnostics.py",
         *(f"field_agent/{name}" for name in BASE_AGENT),
     )

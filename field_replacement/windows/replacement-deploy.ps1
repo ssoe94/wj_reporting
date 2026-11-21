@@ -2,10 +2,13 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory=$true)][ValidateSet('install','verify','activate','deactivate','carry','rollback')][string]$Action,
-    [Parameter(Mandatory=$true)][ValidateSet('imm10','imm11')][string]$Slot,
+    [Parameter(Mandatory=$true)][ValidateSet('imm10','imm11','barcode')][string]$Slot,
     [string]$PackageZip,
     [string]$PackageSha256,
     [string]$StationId,
+    [string]$InstallRoot,
+    [string]$ScannerPortA,
+    [string]$ScannerPortB,
     [string]$OperatorSid,
     [string]$OperatorDesktop,
     [ValidateSet('ko','zh')][string]$Language='zh',
@@ -15,11 +18,22 @@ param(
     [switch]$ApplyLegacySerial
 )
 $ErrorActionPreference = 'Stop'
-$prefix = 'C:\WJ'
-$root = Join-Path $prefix ('FieldReplacement-' + $Slot)
-$releaseVersion = '0.3.1'
-$app = if ($Slot -eq 'imm10') { 'barcode' } else { 'weigh_label' }
-$shortcutName = 'WJ Production ' + $Slot + '.lnk'
+$defaultPrefix = 'C:\WJ'
+$releaseVersion = '0.3.2'
+$app = if ($Slot -eq 'imm11') { 'weigh_label' } else { 'barcode' }
+if ($Slot -eq 'barcode' -and $StationId -notmatch '^[A-Za-z0-9_-]{1,64}$') {
+    throw 'Provide the station ID for this barcode installation.'
+}
+if ($Slot -ne 'barcode' -and $InstallRoot) { throw 'Use the generic barcode wrapper for a custom installation root.' }
+if ($PSBoundParameters.ContainsKey('ScannerPortA') -or $PSBoundParameters.ContainsKey('ScannerPortB')) {
+    if ($Action -ne 'install' -or $app -ne 'barcode' -or $ScannerPortA -notmatch '^COM[1-9][0-9]{0,3}$' -or
+        $ScannerPortB -notmatch '^COM[1-9][0-9]{0,3}$' -or $ScannerPortA -ieq $ScannerPortB) {
+        throw 'Supply two distinct Windows COM ports for a barcode installation.'
+    }
+}
+$instance = if ($Slot -eq 'barcode') { $StationId } else { $Slot }
+$requestedRoot = if ($InstallRoot) { $InstallRoot } else { Join-Path $defaultPrefix ('FieldReplacement-' + $instance) }
+$shortcutName = 'WJ Production ' + $instance + '.lnk'
 $marker = '.wj-field-replacement.json'
 $encoding = [Text.UTF8Encoding]::new($false)
 $systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
@@ -52,6 +66,20 @@ function Get-LocalPath([string]$Path, [bool]$MustExist=$true, [string]$Kind='any
         }
     }
     return $full
+}
+
+$root = Get-LocalPath $requestedRoot $false 'directory'
+$parent = [IO.Path]::GetDirectoryName($root)
+$prefix = if ($parent -ieq [IO.Path]::GetPathRoot($root)) { $parent } else {
+    Get-LocalPath $parent $false 'directory'
+}
+$leaf = [IO.Path]::GetFileName($root)
+if ([string]::IsNullOrWhiteSpace($leaf) -or $leaf.EndsWith(' ') -or $leaf.EndsWith('.') -or
+    $leaf.IndexOfAny([IO.Path]::GetInvalidFileNameChars()) -ge 0 -or
+    $leaf -match '^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)' -or
+    $leaf -eq 'FieldReplacement-rollback' -or $leaf -like 'FieldReplacement-backups-*' -or
+    $leaf -like 'FieldPilot-*') {
+    throw 'Choose a distinct local replacement folder name.'
 }
 
 function Get-Operator([string]$SidText, [string]$DesktopOverride) {
@@ -117,7 +145,7 @@ function Get-ExpectedHashes([string]$Top) {
         if ($relative -ieq 'SHA256SUMS' -or $hashes.ContainsKey($relative)) { throw 'Duplicate manifest file.' }
         $hashes.Add($relative,$sha.ToLowerInvariant())
     }
-    foreach ($mandatory in @('python\python.exe','python\Lib\site-packages\field_replacement\maintenance.py','python\Lib\site-packages\field_agent\__init__.py','start.cmd','stop.cmd')) {
+    foreach ($mandatory in @('APP.txt','VERSION.txt','python\python.exe','python\Lib\site-packages\field_replacement\maintenance.py','python\Lib\site-packages\field_agent\__init__.py','start.cmd','stop.cmd')) {
         if (-not $hashes.ContainsKey($mandatory)) { throw 'Required runtime file is not in manifest.' }
     }
     return ,$hashes
@@ -154,6 +182,9 @@ function Expand-Payload([IO.Stream]$Zip, [string]$Destination) {
             $total += $entry.Length
             if ($entry.Length -gt 64MB -or $total -gt 256MB) { throw 'ZIP exceeds extraction limit.' }
             $to = Join-Path $Destination $relative
+            if ($to.Length -ge 260 -or (Join-Path $root $relative).Length -ge 260) {
+                throw 'Use a shorter staging or installation path for this Windows runtime.'
+            }
             [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($to))
             $src = $entry.Open()
             $dst = $null
@@ -185,7 +216,8 @@ function Get-Installation {
     [void](Get-LocalPath $root $true 'directory')
     $id = Read-SmallJson (Join-Path $root $marker)
     if ($id.schema -ne 'wj.field-replacement.install.v1' -or $id.slot -ne $Slot -or
-        $id.installRoot -ine $root -or $id.packageSha256 -notmatch '^[a-f0-9]{64}$') {
+        $id.installRoot -ine $root -or $id.packageSha256 -notmatch '^[a-f0-9]{64}$' -or
+        ($Slot -eq 'barcode' -and $id.stationId -cne $StationId)) {
         throw 'Replacement install identity check failed.'
     }
     return $id
@@ -200,7 +232,7 @@ function Get-PythonProcesses([string]$Install) {
 }
 
 function Get-LegacyProcesses {
-    $names = if ($Slot -eq 'imm10') { @('BarcodeManager.exe') } else {
+    $names = if ($app -eq 'barcode') { @('BarcodeManager.exe') } else {
         @('Weight Label Station.exe','WeightLabelStation.exe','Weight_Label_Station.exe')
     }
     $query = ($names | ForEach-Object { "Name='$_'" }) -join ' OR '
@@ -210,8 +242,13 @@ function Get-LegacyProcesses {
 
 function Assert-OldOwnersStopped {
     if (@(Get-LegacyProcesses).Count) { throw 'Exit the legacy application before device handoff.' }
-    if (@(Get-PythonProcesses (Join-Path $prefix ('FieldPilot-' + $Slot))).Count) {
+    if (@(Get-PythonProcesses (Join-Path $defaultPrefix ('FieldPilot-' + $instance))).Count) {
         throw 'Stop the separate diagnostic pilot before production handoff.'
+    }
+    if ($app -eq 'barcode') {
+        $owners = @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -OperationTimeoutSec 6 |
+            Where-Object { $_.CommandLine -match '(?i)(?:^|\s)-m\s+field_replacement\.barcode(?:\s|$)' })
+        if ($owners.Count) { throw 'Stop the other barcode replacement before device handoff.' }
     }
 }
 
@@ -236,7 +273,7 @@ function Test-Runtime {
 }
 
 function New-BackupRoot($Identity) {
-    $backups = Get-LocalPath (Join-Path $prefix ('FieldReplacement-backups-' + $Slot)) $false 'directory'
+    $backups = Get-LocalPath (Join-Path $prefix ('FieldReplacement-backups-' + $instance)) $false 'directory'
     if (-not [IO.Directory]::Exists($backups)) {
         [void][IO.Directory]::CreateDirectory($backups)
         Set-ReplacementDirectoryAcl $backups ([Security.Principal.SecurityIdentifier]::new($Identity.operatorSid)) $false
@@ -277,7 +314,9 @@ if ($Action -eq 'install') {
     }
     $operator = Get-Operator $OperatorSid $OperatorDesktop
     $legacy = Get-LocalPath $LegacyRoot $true 'directory'
-    if ($legacy -ieq $prefix -or $legacy -like "$prefix\FieldReplacement-*" -or $legacy -like "$prefix\FieldPilot-*") {
+    if ($legacy -ieq $root -or (Test-Inside $legacy $root) -or (Test-Inside $root $legacy) -or
+        $legacy -ieq $defaultPrefix -or $legacy -like "$defaultPrefix\FieldReplacement-*" -or
+        $legacy -like "$defaultPrefix\FieldPilot-*") {
         throw 'Use the separate legacy installation.'
     }
     if ($app -eq 'barcode') {
@@ -288,7 +327,6 @@ if ($Action -eq 'install') {
         [void](Get-LocalPath (Join-Path $legacy 'production\scans.sqlite3') $true 'file')
     }
     $package = Get-LocalPath $PackageZip $true 'file'
-    [void](Get-LocalPath $prefix $false 'directory')
     [void](Get-LocalPath $root $false 'directory')
     $shortcut = Join-Path $operator.Desktop $shortcutName
     if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $shortcut)) {
@@ -322,9 +360,13 @@ if ($Action -eq 'install') {
         Set-ReplacementDirectoryAcl $data $operator.Sid $true
         $config = [ordered]@{ app=$app; station_id=$StationId; language=$Language; legacy_root=$legacy }
         [IO.File]::WriteAllText((Join-Path $stage 'replacement.json'),($config | ConvertTo-Json),$encoding)
+        if ($ScannerPortA) {
+            $ports = [ordered]@{ A=$ScannerPortA.ToUpperInvariant(); B=$ScannerPortB.ToUpperInvariant() }
+            [IO.File]::WriteAllText((Join-Path $data 'barcode-install-ports.json'),($ports | ConvertTo-Json),$encoding)
+        }
         $install = [ordered]@{
             schema='wj.field-replacement.install.v1'; slot=$Slot; installRoot=$root; desktop=$operator.Desktop
-            operatorSid=$OperatorSid; packageSha256=$PackageSha256.ToLowerInvariant()
+            operatorSid=$OperatorSid; packageSha256=$PackageSha256.ToLowerInvariant(); stationId=$StationId
         }
         [IO.File]::WriteAllText((Join-Path $stage $marker),($install | ConvertTo-Json),$encoding)
         [IO.Directory]::Move($stage,$root)
@@ -343,7 +385,8 @@ if ($Action -eq 'install') {
         if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage,$true) }
         if ($moved -and -not $published) { [IO.Directory]::Delete($root,$true) }
     }
-    @{ action='install'; installed=$true; started=$false; activated=$false; slot=$Slot; version=$releaseVersion; verifiedPayloadFiles=$verified } |
+    @{ action='install'; installed=$true; started=$false; activated=$false; slot=$Slot; stationId=$StationId
+       installRoot=$root; version=$releaseVersion; verifiedPayloadFiles=$verified; scannerPortsPending=[bool]$ScannerPortA } |
         ConvertTo-Json -Depth 5
     return
 }
@@ -355,14 +398,17 @@ $data = Get-LocalPath (Join-Path $root 'data') $true 'directory'
 $active = Get-LocalPath (Join-Path $root 'activation.json') $false 'file'
 $config = Read-SmallJson (Join-Path $root 'replacement.json')
 $legacy = Get-LocalPath $config.legacy_root $true 'directory'
-if ($config.app -cne $app) { throw 'Replacement application identity differs.' }
+if ($config.app -cne $app -or ($Slot -eq 'barcode' -and $config.station_id -cne $id.stationId)) {
+    throw 'Replacement application or station identity differs.'
+}
 
 if ($Action -eq 'verify') {
     $verified = Test-Payload $root
     $installedVersion = [IO.File]::ReadAllText((Join-Path $root 'VERSION.txt'),$encoding).Trim()
     if ($SelfTest) { Test-Runtime }
     @{
-        action='verify'; slot=$Slot; version=$installedVersion; verifiedPayloadFiles=$verified; shortcutMatches=(Test-Shortcut $shortcut)
+        action='verify'; slot=$Slot; stationId=$config.station_id; installRoot=$root; version=$installedVersion
+        verifiedPayloadFiles=$verified; shortcutMatches=(Test-Shortcut $shortcut)
         activated=[IO.File]::Exists($active); legacy=@(Get-LegacyProcesses); replacement=@(Get-PythonProcesses $root)
         recentLogs=@(Get-ChildItem -LiteralPath (Join-Path $data 'logs') -ErrorAction SilentlyContinue -Filter '*.jsonl' -File |
             Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
@@ -397,7 +443,7 @@ if ($Action -eq 'activate') {
         [IO.File]::WriteAllText($pending,($activation | ConvertTo-Json),$encoding)
         [IO.File]::Move($pending,$active)
     } finally { if ([IO.File]::Exists($pending)) { [IO.File]::Delete($pending) } }
-    @{action='activate'; activated=$true; started=$false; slot=$Slot; barcodeBackup=$backup} | ConvertTo-Json
+    @{action='activate'; activated=$true; started=$false; slot=$Slot; stationId=$config.station_id; barcodeBackup=$backup} | ConvertTo-Json
     return
 }
 
@@ -430,14 +476,14 @@ if ($app -eq 'barcode' -and [IO.File]::Exists((Join-Path $data 'field-events.sql
 }
 if ($app -eq 'weigh_label' -and [IO.File]::Exists((Join-Path $data 'weigh-cutover.json'))) {
     $printDb = Join-Path $legacy 'production\production.sqlite3'
-    $backups = Get-LocalPath (Join-Path $prefix ('FieldReplacement-backups-' + $Slot)) $true 'directory'
+    $backups = Get-LocalPath (Join-Path $prefix ('FieldReplacement-backups-' + $instance)) $true 'directory'
     Invoke-LocalPython @('-m','field_replacement.weigh','carry-forward','--data-dir',$data,
         '--legacy-print-db',$printDb,'--backup-dir',$backups,'--verify')
 }
 Assert-OldOwnersStopped
 $archive = Get-LocalPath (Join-Path $prefix 'FieldReplacement-rollback') $false 'directory'
 [void][IO.Directory]::CreateDirectory($archive)
-$quarantine = Join-Path $archive ($Slot + '-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N'))
+$quarantine = Join-Path $archive ($instance + '-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::Move($root,$quarantine)
 try {
     if ($hasShortcut) { [IO.File]::Move($shortcut,(Join-Path $quarantine $shortcutName)) }

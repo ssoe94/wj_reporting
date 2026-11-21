@@ -1,4 +1,4 @@
-"""Start the active imm10 scanner only after an explicit local cutover."""
+"""Start the barcode scanner only after an explicit local cutover."""
 
 import argparse
 from pathlib import Path
@@ -12,6 +12,7 @@ from field_replacement.common import check_legacy_stopped, read_settings, sessio
 
 from . import app
 from .bridge import pending_count
+from .install_ports import apply_pending_ports
 
 
 def selftest():
@@ -59,6 +60,10 @@ def main(argv=None):
                 if not group or runtime.stop.is_set():
                     return 0
                 runtime.mode = "production"
+                check_legacy_stopped("barcode")
+                ports = apply_pending_ports(runtime.data, app)
+                if ports is not None:
+                    runtime.log.record("program", "barcode_install_ports_applied", selected_ports=ports)
                 root = tk.Tk()
                 barcode = app.BarcodeApp(root, language, group)
                 root.mainloop()

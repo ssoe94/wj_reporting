@@ -155,5 +155,13 @@ class Ledger:
             raise OverflowError("Field event sequence exhausted")
         return seq
 
+    def passive_checkpoint(self):
+        """Checkpoint available WAL pages without waiting for active readers."""
+        conn = self._connect()
+        try:
+            return tuple(conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchone())
+        finally:
+            conn.close()
+
     def close(self):
         self._anchor.close()

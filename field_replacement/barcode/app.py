@@ -10,6 +10,7 @@ from collections import deque
 import csv
 from hashlib import sha256
 import os
+import re
 import sys
 import tempfile
 import uuid
@@ -29,12 +30,17 @@ from .scanner_service import (
 )
 from .process_lock import InterProcessFileLock
 from .bridge import BarcodeOutbox, enqueue_event, initialize_outbox
+from .part_registry import PartRegistry, rules_for
+from .part_registry_ui import open_registry, TOOL_TEXT
 from field_agent.config import LanguagePreferences
-from field_agent.protocol import SHANGHAI, timestamp
+from field_agent.protocol import SHANGHAI, event_time, timestamp
 from field_replacement import VERSION
 
 RUNTIME = None
 PREFERENCES = None
+PART_REGISTRY = None
+PART_REVISION = 0
+PART_OVERRIDES = {}
 CONFIG_SAVE_LOCK = threading.Lock()
 
 # Defaults contain no field parts, device identities, or deployed rules.
@@ -285,8 +291,26 @@ def _normalize_config(raw):
         "ports": ports,
         "barcode": barcode,
         "scanner": scanner,
-        "production": production
+        "production": production,
+        "lane_swap": _checked_lane_swap(raw.get("wj_replacement_lane_swap")),
     }
+
+def _checked_lane_swap(note):
+    if note is None:
+        return None
+    if not isinstance(note, dict) or set(note) != {"id", "at", "before", "after"}:
+        raise ValueError("Invalid saved scanner exchange")
+    if (not isinstance(note["id"], str) or not re.fullmatch(r"[a-f0-9]{32}", note["id"])
+            or not isinstance(note["at"], str)):
+        raise ValueError("Invalid saved scanner exchange")
+    for pair in (note["before"], note["after"]):
+        if (not isinstance(pair, dict) or set(pair) != {"A", "B"} or pair["A"] == pair["B"]
+                or any(not isinstance(port, str) or not re.fullmatch(r"COM[1-9][0-9]{0,3}", port) for port in pair.values())):
+            raise ValueError("Invalid saved scanner exchange")
+    if note["after"] != {"A": note["before"]["B"], "B": note["before"]["A"]}:
+        raise ValueError("Invalid saved scanner exchange")
+    event_time(note["at"])
+    return note
 
 def _write_config_atomic(config):
     descriptor, temp_name = tempfile.mkstemp(
@@ -335,6 +359,7 @@ def initialize(runtime):
     global RUNTIME, PREFERENCES, CONFIG_FILE, CONFIG_LOCK_FILE, CSV_DIR, DB_FILE
     global CONFIG, SCANNER_PORTS, BARCODE_LENGTH, RECENT_RECORDS_LIMIT, SIZE_GROUPS
     global SCANNER_CONFIG, PRODUCTION_CONFIG, BARCODE_RULES
+    global PART_REGISTRY, PART_REVISION, PART_OVERRIDES
     RUNTIME = runtime
     source = Path(runtime.settings["legacy_root"]).resolve(strict=True)
     CONFIG_FILE = source / "config.json"
@@ -354,7 +379,9 @@ def initialize(runtime):
     SIZE_GROUPS = CONFIG["barcode"]["size_groups"]
     SCANNER_CONFIG = CONFIG["scanner"]
     PRODUCTION_CONFIG = CONFIG["production"]
-    BARCODE_RULES = BarcodeRules(CONFIG["barcode"])
+    PART_REGISTRY = PartRegistry(Path(runtime.data))
+    PART_REVISION, PART_OVERRIDES = PART_REGISTRY.read()
+    BARCODE_RULES = rules_for(CONFIG["barcode"], PART_OVERRIDES)
     if (not SIZE_GROUPS or not BARCODE_RULES.prefixes or not BARCODE_RULES.site_vendor_codes
             or not BARCODE_RULES.part_rules):
         raise ValueError("Barcode rules are incomplete")
@@ -364,6 +391,10 @@ def initialize(runtime):
     if not PREFERENCES.persisted:
         PREFERENCES.set(runtime.settings["language"])
 
+def apply_part_revision(revision, overrides):
+    global PART_REVISION, PART_OVERRIDES, BARCODE_RULES
+    BARCODE_RULES = rules_for(CONFIG["barcode"], overrides)
+    PART_REVISION, PART_OVERRIDES = revision, overrides
 
 def save_field_parts(product_group, prefix, parts):
     """Persist the floor-entered A/B target parts and apply them immediately."""
@@ -375,7 +406,7 @@ def save_field_parts(product_group, prefix, parts):
     if updated is None:
         return False
     CONFIG = updated
-    BARCODE_RULES = BarcodeRules(CONFIG["barcode"])
+    BARCODE_RULES = rules_for(CONFIG["barcode"], PART_OVERRIDES)
     RUNTIME.log.record("program", "barcode_rule_changed")
     return True
 
@@ -406,7 +437,7 @@ def detect_and_assign_scanners():
     )
     return assigned, candidates
 
-def save_ports(ports, identities=None):
+def save_ports(ports, identities=None, *, lane_swap=None):
     global CONFIG, SCANNER_PORTS, SCANNER_CONFIG
     updated_ports = dict(CONFIG["ports"])
     updated_scanner = json.loads(json.dumps(CONFIG["scanner"]))
@@ -419,7 +450,10 @@ def save_ports(ports, identities=None):
                 # not currently visible. This prevents silent redirection to
                 # the other scanner's port.
                 updated_scanner["identities"][scanner] = dict(identities[scanner] or {})
-    updated_config = save_config_sections({"ports": updated_ports, "scanner": updated_scanner})
+    sections = {"ports": updated_ports, "scanner": updated_scanner}
+    if lane_swap is not None:
+        sections["wj_replacement_lane_swap"] = lane_swap
+    updated_config = save_config_sections(sections)
     if updated_config is None:
         return False
     CONFIG = updated_config
@@ -754,6 +788,7 @@ class BarcodeManager:
         self._group_counts_data_version = None
         self.conn = self._get_conn()
         self.create_table()
+        self.flush_lane_swap()
 
     def set_production_group(self, production_group):
         self.production_group = production_group
@@ -802,6 +837,11 @@ class BarcodeManager:
                 c.execute("ALTER TABLE barcodes ADD COLUMN product_size TEXT")
             if "product_group" not in columns:
                 c.execute("ALTER TABLE barcodes ADD COLUMN product_group TEXT")
+            if PART_REVISION:
+                # Managed part rules apply to future scans. Reopening the app
+                # must not reclassify decisions made before a rule was edited.
+                self.conn.commit()
+                return
             # Keep legacy reconciliation semantics without loading the entire
             # production history into Python memory at startup.
             reader = self.conn.execute(
@@ -859,7 +899,7 @@ class BarcodeManager:
             dup_total = c.fetchone()[0]
             # 최근 기록만 로드
             c.execute(
-                "SELECT time, scanner, barcode, status FROM barcodes ORDER BY id DESC LIMIT ?",
+                "SELECT time, scanner, barcode, status, product_size FROM barcodes ORDER BY id DESC LIMIT ?",
                 (RECENT_RECORDS_LIMIT,)
             )
             rows = c.fetchall()
@@ -874,8 +914,8 @@ class BarcodeManager:
             'A': deque(maxlen=RECENT_RECORDS_LIMIT),
             'B': deque(maxlen=RECENT_RECORDS_LIMIT)
         }
-        for time, scanner, barcode, status in reversed(rows):
-            self.scanner_records[scanner].append((time, barcode, status))
+        for time, scanner, barcode, status, product_size in reversed(rows):
+            self.scanner_records[scanner].append((time, barcode, status, product_size or ""))
 
     def get_last_ok_scanner(self, barcode):
         ok_statuses = ('ok', '정상')
@@ -889,13 +929,30 @@ class BarcodeManager:
         return row[0] if row else None
 
     def _event(self, moment, kind, result, reason, **fields):
-        config = json.dumps([CONFIG["barcode"], SCANNER_PORTS, self.production_group],
+        config = json.dumps([CONFIG["barcode"], PART_OVERRIDES, SCANNER_PORTS, self.production_group],
                             sort_keys=True, ensure_ascii=False).encode()
         return {
             "app": "barcode", "app_version": VERSION, "agent_version": VERSION,
             "config_version": sha256(config).hexdigest(), "mode": RUNTIME.mode,
             "occurred_at": moment, "type": kind, "result": result, "reason": reason, **fields,
         }
+
+    def flush_lane_swap(self):
+        """Recover the audit once after atomic configuration save or a crash."""
+        exchange = CONFIG.get("lane_swap")
+        if not exchange:
+            return False
+        with self.db_lock, self.conn:
+            self.conn.execute("CREATE TABLE IF NOT EXISTS barcode_lane_swaps (id TEXT PRIMARY KEY)")
+            if not self.conn.execute("INSERT OR IGNORE INTO barcode_lane_swaps VALUES (?)",
+                                     (exchange["id"],)).rowcount:
+                return False
+            enqueue_event(self.conn, self._event(
+                exchange["at"], "operator.action", "info", "barcode_lane_swapped",
+                detail={"action": "swap_lanes", "operation_id": exchange["id"],
+                        "before": exchange["before"], "after": exchange["after"]},
+            ))
+        return True
 
     def add_barcode(self, scanner, barcode, recorded_at):
         began = monotonic_time.monotonic()
@@ -937,7 +994,7 @@ class BarcodeManager:
         # 초과 길이는 팝업으로 별도 표시하고, 나머지는 최근 기록에도 남긴다.
         if decision.status != "over21":
             self.scanner_records[scanner].append(
-                (recorded_at, decision.barcode, decision.status)
+                (recorded_at, decision.barcode, decision.status, decision.product_size)
             )
         return decision.success, decision.status
 
@@ -1355,6 +1412,13 @@ class BarcodeApp:
             ttk.Button(btn_frame, text=self.L[label], command=command, style=style).grid(
                 row=index // 4, column=index % 4, padx=4, pady=2, sticky="w",
             )
+        labels = TOOL_TEXT[self.lang]
+        tools = ttk.Menubutton(btn_frame, text=labels["tools"])
+        menu = tk.Menu(tools, tearoff=False)
+        menu.add_command(label=labels["part_title"], command=self.manage_parts)
+        menu.add_command(label=labels["swap"], command=self.swap_scanners)
+        tools.configure(menu=menu)
+        tools.grid(row=1, column=3, padx=4, pady=2, sticky="w")
         records_frame = ttk.Frame(main_frame, style="App.TFrame")
         records_frame.pack(fill=tk.BOTH, expand=True, pady=6)
         a_frame = ttk.LabelFrame(records_frame, text=self.L['a_record'], padding="8", style="Card.TLabelframe")
@@ -1459,13 +1523,13 @@ class BarcodeApp:
         self.a_list.delete(0, tk.END)
         self.b_list.delete(0, tk.END)
         for scanner in ['A', 'B']:
-            for time, barcode, status in reversed(self.manager.scanner_records[scanner]):
+            for time, barcode, status, product_size in reversed(self.manager.scanner_records[scanner]):
                 # MM-DD  HH:MM 포맷으로 변환
                 try:
                     display_time = datetime.strptime(time, "%Y-%m-%d %H:%M:%S").strftime("%m-%d  %H:%M")
                 except Exception:
                     display_time = time
-                self.add_to_list(scanner, display_time, barcode, status)
+                self.add_to_list(scanner, display_time, barcode, status, product_size=product_size)
         self.update_stats()
     def setup_scanners(self):
         if self.scanners_started or RUNTIME.stop.is_set():
@@ -1693,8 +1757,9 @@ class BarcodeApp:
             return
         self.add_to_list(scanner, display_time, barcode, status)
         self.update_stats()
-    def add_to_list(self, scanner, time, barcode, status):
-        product_size = self.manager.get_product_size(barcode)
+    def add_to_list(self, scanner, time, barcode, status, *, product_size=None):
+        if product_size is None:
+            product_size = self.manager.get_product_size(barcode)
         product_label = product_size or "-"
         msg = f"{time} | {product_label} | {barcode} | {self.status_msg(status)}"
         is_ok = normalize_status_code(status) == 'ok'
@@ -2015,6 +2080,54 @@ class BarcodeApp:
         refresh_ports()
         win.after(1500, auto_refresh_ports)
         self.root.wait_window(win)
+
+    def manage_parts(self):
+        open_registry(self.root, self.lang, PART_REGISTRY, CONFIG["barcode"], self.production_group,
+                      apply_part_revision)
+
+    def swap_scanners(self):
+        if self.closing or RUNTIME.stop.is_set():
+            return
+        labels = TOOL_TEXT[self.lang]
+        before = {lane: SCANNER_PORTS.get(lane, "") for lane in ("A", "B")}
+        connected = {port for state, port in self.scanner_states.values() if state == "connected"}
+        try:
+            candidates = {port.device.upper(): port_identity(port)
+                          for port in detect_scanner_ports(get_available_port_objects())}
+        except OSError:
+            candidates = {}
+        if (not all(re.fullmatch(r"COM[1-9][0-9]{0,3}", port) for port in before.values())
+                or before["A"] == before["B"] or not set(before.values()) <= connected | candidates.keys()):
+            messagebox.showwarning(labels["swap"], labels["swap_ports_missing"], parent=self.root)
+            return
+        after = {"A": before["B"], "B": before["A"]}
+        if not messagebox.askyesno(labels["swap"], labels["swap_confirm"].format(**before), parent=self.root):
+            return
+        if self.closing or RUNTIME.stop.is_set() or before != SCANNER_PORTS:
+            return
+        if not self.release_scanner_ports():
+            return
+        pending = {"id": uuid.uuid4().hex, "at": timestamp(), "before": before, "after": after}
+        saved = SCANNER_CONFIG.get("identities", {})
+        identities = {lane: candidates.get(port) or saved.get("B" if lane == "A" else "A", {})
+                      for lane, port in after.items()}
+        try:
+            self.manager.flush_lane_swap()
+            if not save_ports(after, identities, lane_swap=pending):
+                for lane, port in before.items():
+                    self.reconnect_scanner(lane, port)
+                messagebox.showerror(self.L["error_title"], self.L["config_save_failed"], parent=self.root)
+                return
+            self.manager.flush_lane_swap()
+        except sqlite3.Error as exc:
+            self.storage_fault(exc)
+            return
+        self.outbox.wakeup.set()
+        for lane, port in after.items():
+            self.reconnect_scanner(lane, port)
+        self.scanner_binding_blocked.clear()
+        messagebox.showinfo(labels["swap"], labels["swap_check"], parent=self.root)
+
     def status_msg(self, code):
         return localized_status(code, self.lang)
 
@@ -2035,6 +2148,14 @@ class BarcodeApp:
         if ports.get("A") == ports.get("B"):
             logging.error("Blocked duplicate scanner port assignment: %s", ports.get("A"))
             return False
+        if not self.release_scanner_ports():
+            return False
+        for scanner in ("A", "B"):
+            self.reconnect_scanner(scanner, ports.get(scanner, SCANNER_PORTS.get(scanner)))
+        self.scanner_binding_blocked.clear()
+        return True
+
+    def release_scanner_ports(self):
         # Release both handles first. This also makes A/B port swaps safe and
         # prevents one worker from repeatedly opening a port still owned by the
         # other worker.
@@ -2049,9 +2170,6 @@ class BarcodeApp:
                     RUNTIME.log.record("device", "barcode_port_release_timeout", lane=worker.scanner_name)
                     RUNTIME.stop.set()
                     return False
-        for scanner in ("A", "B"):
-            self.reconnect_scanner(scanner, ports.get(scanner, SCANNER_PORTS.get(scanner)))
-        self.scanner_binding_blocked.clear()
         return True
 
     def reconnect_scanner(self, scanner, port):

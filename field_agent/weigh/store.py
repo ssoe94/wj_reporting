@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from hashlib import sha256
+from itertools import groupby
 import json
 import re
 import sqlite3
@@ -118,6 +119,7 @@ class WeighStore:
         with ledger.transaction() as conn:
             for statement in self.schema:
                 conn.execute(statement)
+            self._verify_schema(conn)
             serial_authority.install(conn)
             issuer_policy.install(conn)
             stored_policy = issuer_policy.current(conn)
@@ -142,6 +144,9 @@ class WeighStore:
                 self._emit(conn, "config.applied", "weigh_config_applied",
                            part_no=part, detail={"previous_config_version": state["version"] if state else None})
             self._emit(conn, "app.started", "weigh_app_started")
+
+    def _verify_schema(self, conn):
+        """Optional installed-schema validation before restoring pending work."""
 
     def _emit(self, conn, kind, reason, *, moment=None, version=None, mode=None, **fields):
         return self.ledger.append(conn, {
@@ -485,16 +490,24 @@ class WeighStore:
     def recent_jobs(self):
         with self.ledger.read() as conn:
             # A load reserves at most five labels. Pick recent cycles from the
-            # queue's chronological index, then expand each complete cycle.
-            recent = conn.execute("SELECT cycle_id FROM weigh_jobs ORDER BY sequence DESC LIMIT 60")
-            cycle_ids = list(dict.fromkeys(row["cycle_id"] for row in recent))[:12]
+            # queue's chronological index, then expand complete cycles within
+            # one read snapshot.
+            recent = conn.execute("""WITH tail AS (
+                    SELECT cycle_id, sequence FROM weigh_jobs ORDER BY sequence DESC LIMIT 60
+                ), cycles AS (
+                    SELECT cycle_id, MAX(sequence) AS newest FROM tail
+                    GROUP BY cycle_id ORDER BY newest DESC LIMIT 12
+                )
+                SELECT j.cycle_id,j.job_id,j.part_no,j.state,issue.occurred_at,
+                       confirmation.payload AS reread_payload
+                FROM cycles JOIN weigh_jobs j USING(cycle_id)
+                JOIN weigh_cycles c ON c.id=j.cycle_id JOIN events issue ON issue.seq=c.seq
+                LEFT JOIN weigh_confirmations latest ON latest.mode=j.mode AND latest.barcode=j.barcode
+                LEFT JOIN events confirmation ON confirmation.seq=latest.scan_seq
+                ORDER BY cycles.newest DESC,j.sequence""")
             output = []
-            for cycle_id in cycle_ids:
-                rows = conn.execute("""SELECT j.*, issue.occurred_at, confirmation.payload AS reread_payload
-                    FROM weigh_jobs j JOIN weigh_cycles c ON c.id=j.cycle_id JOIN events issue ON issue.seq=c.seq
-                    LEFT JOIN weigh_confirmations latest ON latest.mode=j.mode AND latest.barcode=j.barcode
-                    LEFT JOIN events confirmation ON confirmation.seq=latest.scan_seq
-                    WHERE j.cycle_id=? ORDER BY j.sequence""", (cycle_id,)).fetchall()
+            for cycle_id, group in groupby(recent, key=lambda row: row["cycle_id"]):
+                rows = list(group)
                 confirmed, unconfirmed = 0, 0
                 for label in rows:
                     reread = json.loads(label["reread_payload"]) if label["reread_payload"] else {}
@@ -615,15 +628,18 @@ class WeighStore:
         """Optional local-only response metadata; the production judgment stands."""
         return {}
 
-    def reread(self, barcode, device, *, source="serial", request_id=None, moment=None):
+    def reread(self, barcode, device, *, source="serial", request_id=None, moment=None, keyboard_slot=None):
         if not isinstance(barcode, str) or len(barcode) > 512 or device not in DEVICES or source not in SOURCES:
             raise ValueError("Invalid scan evidence")
+        if keyboard_slot is not None and (device != "KEYBOARD" or source not in ("keyboard", "manual")
+                                          or keyboard_slot not in ("A", "B")):
+            raise ValueError("Invalid keyboard scan slot")
         request_id = request_id or _id("scan-")
         if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_.:-]{1,120}", request_id):
             raise ValueError("Invalid scan request ID")
         product = self.product
         code = barcode.strip().upper()
-        slot = scan_slot(device, expected_lane(product))
+        slot = keyboard_slot or scan_slot(device, expected_lane(product))
         mode = {"manual": "manual", "demo": "test"}.get(source, self.settings.mode)
         identity = _json([device, source, slot, product.version, mode])
         with self.ledger.transaction() as conn:

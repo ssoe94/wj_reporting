@@ -46,13 +46,12 @@ class CompactWeighStore(WeighStore):
         self.cutover = getattr(settings, "cutover", None)
         self.legacy_print_db = getattr(settings, "cutover_print_db", None)
         self.legacy_scan_db = getattr(settings, "cutover_scan_db", None)
-        with ledger.transaction() as conn:
-            for statement in self.schema:
-                conn.execute(statement)
-            names = {column[1] for column in conn.execute("PRAGMA table_info(weigh_jobs)")}
-            if "recipe_id" not in names or "fragments" in names:
-                raise ValueError("Use a new compact replacement ledger")
         super().__init__(ledger, settings, **kwargs)
+
+    def _verify_schema(self, conn):
+        names = {column[1] for column in conn.execute("PRAGMA table_info(weigh_jobs)")}
+        if "recipe_id" not in names or "fragments" in names:
+            raise ValueError("Use a new compact replacement ledger")
 
     def _emit(self, conn, kind, reason, *, moment=None, version=None, mode=None, **fields):
         if kind == "weigh.result":

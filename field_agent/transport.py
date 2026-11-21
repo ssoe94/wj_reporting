@@ -127,7 +127,7 @@ class Transport:
         self._now = now or (lambda: datetime.now(timezone.utc))
 
     def post(self, route, body):
-        if route not in ("ingest", "heartbeat"):
+        if route not in ("ingest", "heartbeat", "archive-ingest"):
             raise ValueError("Unknown field device route.")
         if not isinstance(body, bytes) or not 0 < len(body) <= MAX_BODY:
             raise DeliveryError("local_payload_size")

@@ -69,6 +69,52 @@ class PrinterTransportTests(unittest.TestCase):
                 io.TcpPrinterTransport("192.0.2.10")(b"^XA^XZ")
         self.assertIs(error.exception.print_data_sent, False)
 
+    def test_preflight_budget_does_not_allow_late_ready_to_send_label(self):
+        now = [0.0]
+        selected = {"path": "fake-USB", "command": "ZPL"}
+        with (patch.object(io.time, "monotonic", side_effect=lambda: now[0]),
+              patch.object(io, "list_idprt_usb_printers", return_value=[selected]) as discover,
+              patch.object(io, "_WindowsUsbPrinterDevice") as opener):
+            device = opener.return_value.__enter__.return_value
+            transport = io.IdprtUsbTransport("fake-USB", command_language="zpl", preflight_timeout=2)
+
+            def status(_device, deadline):
+                self.assertEqual(deadline, 2.0)
+                now[0] = 2.01
+                return {"ready": True}
+
+            with (patch.object(transport, "_zpl_ready_status", side_effect=status),
+                  self.assertRaises(io.HardwareError) as failure):
+                transport(b"^XA^XZ")
+        self.assertEqual(failure.exception.code, "PREFLIGHT_TIMEOUT")
+        self.assertIs(failure.exception.print_data_sent, False)
+        discover.assert_called_once_with(deadline=2.0, device_path="fake-USB")
+        device.write.assert_not_called()
+
+    def test_identity_io_request_cancels_and_reaps_at_deadline(self):
+        api = MagicMock()
+        api.CreateFileW.return_value = 17
+        api.CreateEventW.return_value = 19
+        api.DeviceIoControl.return_value = 0
+        api.WaitForSingleObject.return_value = io._WAIT_TIMEOUT
+        with (patch.object(io, "_usb_kernel", return_value=api),
+              patch.object(ctypes, "get_last_error", return_value=io._ERROR_IO_PENDING),
+              patch.object(ctypes, "set_last_error", create=True)):
+            with self.assertRaises(io.HardwareError) as failure:
+                with io._WindowsUsbPrinterDevice("fake-USB") as device:
+                    device.ieee1284_id(timeout=0.06)
+        self.assertEqual(failure.exception.code, "USB_TIMEOUT")
+        api.WaitForSingleObject.assert_called_once_with(19, 60)
+        args = api.DeviceIoControl.call_args.args
+        self.assertEqual(args[1], io._IOCTL_USBPRINT_GET_1284_ID)
+        api.CancelIoEx.assert_called_once()
+        handle, pending = api.CancelIoEx.call_args.args
+        self.assertEqual(handle, 17)
+        self.assertEqual(ctypes.cast(pending, ctypes.c_void_p).value, ctypes.cast(args[-1], ctypes.c_void_p).value)
+        self.assertIs(api.GetOverlappedResult.call_args.args[-1], True)
+        self.assertEqual([call.args for call in api.CloseHandle.call_args_list], [(19,), (17,)])
+        api.WriteFile.assert_not_called()
+
     def test_invalid_config_fails_before_io(self):
         for config in ({"printer_mode": "bad"}, {"printer_mode": "tcp", "printer_host": ""},
                        {"printer_mode": "windows_raw", "windows_printer": ""},

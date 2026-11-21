@@ -19,7 +19,7 @@ from .scale_stability import RangeStability
 from .store import WeighStore
 
 
-def make_devices(settings, fake=False, *, scanner_config=None):
+def make_devices(settings, fake=False, *, scanner_config=None, printer_preflight_timeout=None):
     if fake:
         return FakeScale(), FakePrinter(), FakeScanner(), SignalWorker(device=VirtualSignal())
     devices = settings.devices
@@ -38,7 +38,7 @@ def make_devices(settings, fake=False, *, scanner_config=None):
         for item in settings.products.values() for variant in item.templates.values()
     ):
         raise ValueError("The notebook USBPRINT driver uses native ZPL layouts")
-    printer = make_printer_transport(printer_config)
+    printer = make_printer_transport(printer_config, preflight_timeout=printer_preflight_timeout)
     reserved = [scale.port, signal_port]
     scanner_config["reserved_ports"] = [port for port in reserved if port]
     return scale, printer, ScannerService(scanner_config), SignalWorker(light_config)
@@ -72,6 +72,15 @@ class WeighApp:
         self._printer_state = "unknown"
         self._printer_input = None
         self._next_try = 0.0
+        self._operator_active = True
+
+    def set_operator_active(self, active):
+        """Let the native work-start screen arm new weigh cycles explicitly."""
+        with self.lock:
+            self._operator_active = active
+            self.gate.reset()
+            self.stability.reset()
+            self._stable = self._empty = False
 
     def _notify(self, state_changed=False, activity=True):
         self.changed(state_changed=state_changed, activity=activity)
@@ -138,7 +147,7 @@ class WeighApp:
                     self.signal.set_state("yellow")
                 if state_change:
                     self._notify(state_changed=True, activity=False)
-                if self.state["paused"] or self.storage_error or not self._stable:
+                if not self._operator_active or self.state["paused"] or self.storage_error or not self._stable:
                     continue
                 if self.gate.baseline_g is None:
                     if self._empty:
@@ -165,11 +174,11 @@ class WeighApp:
                         self.signal.set_state("green" if ok else "red", "ok" if ok else "ng")
                     self._notify(state_changed=self.state["paused"])
 
-    def reread(self, barcode, device, *, source=None, request_id=None, moment=None):
+    def reread(self, barcode, device, *, source=None, request_id=None, moment=None, keyboard_slot=None):
         with self.lock:
             try:
                 data = self.store.reread(barcode, device, source=source or ("keyboard" if device == "KEYBOARD" else "serial"),
-                                         request_id=request_id, moment=moment)
+                                         request_id=request_id, moment=moment, keyboard_slot=keyboard_slot)
                 if self.last_reread is None or data["seq"] > self.last_reread["seq"]:
                     self.jobs = self.store.recent_jobs()
                     self.last_work, self.last_reread = data["time"], data
@@ -184,11 +193,12 @@ class WeighApp:
             raise ValueError("Invalid weigh action")
         with self.lock:
             try:
-                if action == "reread" and set(data) == {"barcode", "request_id", "source"}:
+                if action == "reread" and set(data) in ({"barcode", "request_id", "source"},
+                                                        {"barcode", "request_id", "source", "keyboard_slot"}):
                     if data["source"] not in ("keyboard", "manual"):
                         raise ValueError("Invalid browser input source")
                     return self.reread(data["barcode"], "KEYBOARD", source=data["source"],
-                                       request_id=data["request_id"])
+                                       request_id=data["request_id"], keyboard_slot=data.get("keyboard_slot"))
                 if action == "scanner_lane" and set(data) == {"lane", "choice", "revision"}:
                     reassign = getattr(self.scanner, "reassign", None)
                     if reassign is None:
@@ -404,6 +414,7 @@ class WeighApp:
                 "part_no": self.store.product.profile.part_no, "mode": self.settings.mode,
                 "weight_g": self._reading.grams if fresh else None, "stable": fresh and self._stable,
                 "empty": fresh and self._empty, "storage_error": self.storage_error, "queue": state,
+                "weigh_armed": self._operator_active and self.gate.baseline_g is not None,
                 "last_result": self.last_result, "last_reread": self.last_reread,
                 "labels": self.store.label_options(), "jobs": self.jobs, "serial": self.serial,
                 "scanner_lanes": lane_status() if lane_status is not None else {},

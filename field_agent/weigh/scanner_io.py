@@ -384,7 +384,7 @@ class ScannerService:
             for lane in LANES:
                 item = self._snapshots[lane]
                 visible = {field: item[field] for field in (
-                    "state", "port", "port_open", "last_receive_at", "first_byte_received",
+                    "state", "port", "port_open", "last_receive_at", "first_byte_received", "verified_scan",
                 )}
                 visible["reason"] = item["message"] if item["state"] == "waiting" else ""
                 visible["assignment"] = ("default" if lane not in self._bindings else
