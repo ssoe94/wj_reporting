@@ -13,13 +13,16 @@ param(
     [string]$OperatorDesktop,
     [ValidateSet('ko','zh')][string]$Language='zh',
     [string]$LegacyRoot,
+    [string]$VisionLegacyExe,
+    [string]$VisionRecordDirectory,
+    [string]$VisionImageDirectory,
     [switch]$SelfTest,
     [switch]$RequestStop,
     [switch]$ApplyLegacySerial
 )
 $ErrorActionPreference = 'Stop'
 $defaultPrefix = 'C:\WJ'
-$releaseVersion = '0.3.2a'
+$releaseVersion = '0.3.3'
 $app = if ($Slot -eq 'imm11') { 'weigh_label' } else { 'barcode' }
 if ($Slot -eq 'barcode' -and $StationId -notmatch '^[A-Za-z0-9_-]{1,64}$') {
     throw 'Provide the station ID for this barcode installation.'
@@ -34,6 +37,12 @@ if ($PSBoundParameters.ContainsKey('ScannerPortA') -or $PSBoundParameters.Contai
 $instance = if ($Slot -eq 'barcode') { $StationId } else { $Slot }
 $requestedRoot = if ($InstallRoot) { $InstallRoot } else { Join-Path $defaultPrefix ('FieldReplacement-' + $instance) }
 $shortcutName = 'WJ Production ' + $instance + '.lnk'
+$visionShortcutName = 'WJ Vision Monitor ' + $instance + '.lnk'
+$visionRequested = $VisionLegacyExe -or $VisionRecordDirectory -or $VisionImageDirectory
+if ($visionRequested -and ($Action -ne 'install' -or $app -ne 'barcode' -or
+    -not $VisionLegacyExe -or -not $VisionRecordDirectory -or $StationId.Length -gt 57)) {
+    throw 'For vision supply the SLV executable and RecordData folder on a barcode installation with a station ID of at most 57 characters.'
+}
 $marker = '.wj-field-replacement.json'
 $encoding = [Text.UTF8Encoding]::new($false)
 $systemSid = [Security.Principal.SecurityIdentifier]::new('S-1-5-18')
@@ -228,7 +237,14 @@ function Get-PythonProcesses([string]$Install) {
     $window = Join-Path $Install 'python\pythonw.exe'
     return @(Get-CimInstance Win32_Process -Filter "Name='python.exe' OR Name='pythonw.exe'" -OperationTimeoutSec 6 |
         Where-Object { $_.ExecutablePath -ieq $console -or $_.ExecutablePath -ieq $window } |
-        Select-Object Name,ProcessId)
+        ForEach-Object { [pscustomobject]@{
+            Name=$_.Name; ProcessId=$_.ProcessId
+            Vision=($_.CommandLine -match '(?i)(?:^|\s)-m\s+field_replacement\.vision(?:\s|$)')
+        } })
+}
+
+function Get-HandoffProcesses([bool]$IncludeVision) {
+    return @(Get-PythonProcesses $root | Where-Object { $IncludeVision -or -not $_.Vision })
 }
 
 function Get-LegacyProcesses {
@@ -252,12 +268,12 @@ function Assert-OldOwnersStopped {
     }
 }
 
-function Test-Shortcut([string]$Path) {
+function Test-Shortcut([string]$Path, [string]$Launcher='start.cmd') {
     if (-not [IO.File]::Exists($Path)) { return $false }
     [void](Get-LocalPath $Path $true 'file')
     $wsh = New-Object -ComObject WScript.Shell
     $link = $wsh.CreateShortcut($Path)
-    return ($link.TargetPath -ieq (Join-Path $root 'start.cmd') -and $link.WorkingDirectory -ieq $root)
+    return ($link.TargetPath -ieq (Join-Path $root $Launcher) -and $link.WorkingDirectory -ieq $root)
 }
 
 function Invoke-LocalPython([string[]]$Arguments) {
@@ -268,7 +284,12 @@ function Invoke-LocalPython([string[]]$Arguments) {
 
 function Test-Runtime {
     Invoke-LocalPython @('-m','field_replacement.maintenance','selftest','--app',$app)
-    if ($app -eq 'barcode') { Invoke-LocalPython @('-m','field_replacement.barcode','--selftest') }
+    if ($app -eq 'barcode') {
+        Invoke-LocalPython @('-m','field_replacement.barcode','--selftest')
+        if ($releaseVersion -eq '0.3.3' -and [IO.File]::Exists((Join-Path $root 'start-vision.cmd'))) {
+            Invoke-LocalPython @('-m','field_replacement.vision','--selftest')
+        }
+    }
     else { Invoke-LocalPython @('-m','field_replacement.weigh','selftest') }
 }
 
@@ -281,8 +302,8 @@ function New-BackupRoot($Identity) {
     return $backups
 }
 
-function Stop-Replacement([string]$Data, [string]$Activation, [bool]$AllowStop) {
-    if (@(Get-PythonProcesses $root).Count -and -not $AllowStop) {
+function Stop-Replacement([string]$Data, [string]$Activation, [bool]$AllowStop, [bool]$IncludeVision) {
+    if (@(Get-HandoffProcesses $IncludeVision).Count -and -not $AllowStop) {
         throw 'Close the replacement or expressly request graceful stop.'
     }
     # Revoking activation first prevents a new launch during the handoff window.
@@ -293,8 +314,13 @@ function Stop-Replacement([string]$Data, [string]$Activation, [bool]$AllowStop) 
     $stop = Get-LocalPath (Join-Path $Data 'stop.request') $false 'file'
     $handle = [IO.File]::Open($stop,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
     $handle.Dispose()
+    if ($IncludeVision -and @(Get-PythonProcesses $root | Where-Object Vision).Count) {
+        $visionStop = Get-LocalPath (Join-Path $Data 'vision\stop.request') $false 'file'
+        $handle = [IO.File]::Open($visionStop,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+        $handle.Dispose()
+    }
     $deadline = [DateTime]::UtcNow.AddSeconds(35)
-    while (@(Get-PythonProcesses $root).Count) {
+    while (@(Get-HandoffProcesses $IncludeVision).Count) {
         if ([DateTime]::UtcNow -ge $deadline) { throw 'Replacement did not stop. Handoff is incomplete.' }
         Start-Sleep -Milliseconds 500
     }
@@ -326,17 +352,27 @@ if ($Action -eq 'install') {
         [void](Get-LocalPath (Join-Path $legacy 'production\production.sqlite3') $true 'file')
         [void](Get-LocalPath (Join-Path $legacy 'production\scans.sqlite3') $true 'file')
     }
+    if ($visionRequested) {
+        $visionExe = Get-LocalPath $VisionLegacyExe $true 'file'
+        $visionRecords = Get-LocalPath $VisionRecordDirectory $true 'directory'
+        $visionImages = if ($VisionImageDirectory) { Get-LocalPath $VisionImageDirectory $true 'directory' }
+        if ([IO.Path]::GetFileName($visionExe) -ine 'SLV_Standard.exe') { throw 'Select SLV_Standard.exe.' }
+    }
     $package = Get-LocalPath $PackageZip $true 'file'
     [void](Get-LocalPath $root $false 'directory')
     $shortcut = Join-Path $operator.Desktop $shortcutName
-    if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $shortcut)) {
+    $visionShortcut = Join-Path $operator.Desktop $visionShortcutName
+    if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $shortcut) -or
+        ($visionRequested -and (Test-Path -LiteralPath $visionShortcut))) {
         throw 'Replacement destination or shortcut already exists.'
     }
     [void][IO.Directory]::CreateDirectory($prefix)
     $stage = Join-Path $prefix ('.wj-replacement-stage-' + [Guid]::NewGuid().ToString('N'))
     $linkStage = Join-Path $operator.Desktop ('.wj-replacement-' + [Guid]::NewGuid().ToString('N') + '.lnk')
+    $visionLinkStage = Join-Path $operator.Desktop ('.wj-vision-' + [Guid]::NewGuid().ToString('N') + '.lnk')
     $moved = $false
     $published = $false
+    $visionLinkInstalled = $false
     $packageStream = $null
     try {
         $packageStream = [IO.File]::Open($package,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
@@ -364,9 +400,21 @@ if ($Action -eq 'install') {
             $ports = [ordered]@{ A=$ScannerPortA.ToUpperInvariant(); B=$ScannerPortB.ToUpperInvariant() }
             [IO.File]::WriteAllText((Join-Path $data 'barcode-install-ports.json'),($ports | ConvertTo-Json),$encoding)
         }
+        if ($visionRequested) {
+            [void](Get-LocalPath (Join-Path $stage 'start-vision.cmd') $true 'file')
+            $visionData = Join-Path $data 'vision'
+            [void][IO.Directory]::CreateDirectory($visionData)
+            $visionConfig = [ordered]@{
+                schema=1; station_id=($StationId + '-vision'); language=$Language; legacy_exe=$visionExe
+                record_dir=$visionRecords; image_dir=$visionImages; restart_enabled=$false
+                log_policy=$null; image_policy=$null
+            }
+            [IO.File]::WriteAllText((Join-Path $visionData 'vision.json'),($visionConfig | ConvertTo-Json),$encoding)
+        }
         $install = [ordered]@{
             schema='wj.field-replacement.install.v1'; slot=$Slot; installRoot=$root; desktop=$operator.Desktop
             operatorSid=$OperatorSid; packageSha256=$PackageSha256.ToLowerInvariant(); stationId=$StationId
+            visionInstalled=[bool]$visionRequested
         }
         [IO.File]::WriteAllText((Join-Path $stage $marker),($install | ConvertTo-Json),$encoding)
         [IO.Directory]::Move($stage,$root)
@@ -377,16 +425,29 @@ if ($Action -eq 'install') {
         $link.WorkingDirectory = $root
         $link.Save()
         if (-not (Test-Shortcut $linkStage)) { throw 'Replacement shortcut check failed.' }
+        if ($visionRequested) {
+            Invoke-LocalPython @('-m','field_replacement.vision','--data-dir',(Join-Path $root 'data\vision'),'--check-config')
+            $link = $wsh.CreateShortcut($visionLinkStage)
+            $link.TargetPath = Join-Path $root 'start-vision.cmd'
+            $link.WorkingDirectory = $root
+            $link.Save()
+            if (-not (Test-Shortcut $visionLinkStage 'start-vision.cmd')) { throw 'Vision shortcut check failed.' }
+            [IO.File]::Move($visionLinkStage,$visionShortcut)
+            $visionLinkInstalled = $true
+        }
         [IO.File]::Move($linkStage,$shortcut)
         $published = $true
     } finally {
         if ($packageStream) { $packageStream.Dispose() }
         if ([IO.File]::Exists($linkStage)) { [IO.File]::Delete($linkStage) }
+        if ([IO.File]::Exists($visionLinkStage)) { [IO.File]::Delete($visionLinkStage) }
+        if ($visionLinkInstalled -and -not $published) { [IO.File]::Delete($visionShortcut) }
         if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage,$true) }
         if ($moved -and -not $published) { [IO.Directory]::Delete($root,$true) }
     }
     @{ action='install'; installed=$true; started=$false; activated=$false; slot=$Slot; stationId=$StationId
-       installRoot=$root; version=$releaseVersion; verifiedPayloadFiles=$verified; scannerPortsPending=[bool]$ScannerPortA } |
+       installRoot=$root; version=$releaseVersion; verifiedPayloadFiles=$verified; scannerPortsPending=[bool]$ScannerPortA
+       visionInstalled=[bool]$visionRequested } |
         ConvertTo-Json -Depth 5
     return
 }
@@ -394,6 +455,7 @@ if ($Action -eq 'install') {
 $id = Get-Installation
 $desktop = Get-LocalPath $id.desktop $true 'directory'
 $shortcut = Join-Path $desktop $shortcutName
+$visionShortcut = Join-Path $desktop $visionShortcutName
 $data = Get-LocalPath (Join-Path $root 'data') $true 'directory'
 $active = Get-LocalPath (Join-Path $root 'activation.json') $false 'file'
 $config = Read-SmallJson (Join-Path $root 'replacement.json')
@@ -406,9 +468,14 @@ if ($Action -eq 'verify') {
     $verified = Test-Payload $root
     $installedVersion = [IO.File]::ReadAllText((Join-Path $root 'VERSION.txt'),$encoding).Trim()
     if ($SelfTest) { Test-Runtime }
+    if ($id.visionInstalled) {
+        Invoke-LocalPython @('-m','field_replacement.vision','--data-dir',(Join-Path $data 'vision'),'--check-config')
+    }
     @{
         action='verify'; slot=$Slot; stationId=$config.station_id; installRoot=$root; version=$installedVersion
         verifiedPayloadFiles=$verified; shortcutMatches=(Test-Shortcut $shortcut)
+        visionInstalled=[bool]$id.visionInstalled
+        visionShortcutMatches=($id.visionInstalled -and (Test-Shortcut $visionShortcut 'start-vision.cmd'))
         activated=[IO.File]::Exists($active); legacy=@(Get-LegacyProcesses); replacement=@(Get-PythonProcesses $root)
         recentLogs=@(Get-ChildItem -LiteralPath (Join-Path $data 'logs') -ErrorAction SilentlyContinue -Filter '*.jsonl' -File |
             Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
@@ -419,7 +486,7 @@ if ($Action -eq 'verify') {
 
 if ($Action -eq 'activate') {
     Assert-OldOwnersStopped
-    if ([IO.File]::Exists($active) -or @(Get-PythonProcesses $root).Count) { throw 'Existing activation or runtime.' }
+    if ([IO.File]::Exists($active) -or @(Get-HandoffProcesses $false).Count) { throw 'Existing activation or barcode/weigh runtime.' }
     [void](Test-Payload $root)
     if ([IO.File]::ReadAllText((Join-Path $root 'VERSION.txt'),$encoding).Trim() -cne $releaseVersion) {
         throw 'Use the activation script for the installed release.'
@@ -462,33 +529,50 @@ if ($Action -eq 'carry') {
     return
 }
 
-Stop-Replacement $data $active ([bool]$RequestStop)
 if ($Action -eq 'deactivate') {
+    Stop-Replacement $data $active ([bool]$RequestStop) $false
     @{action='deactivate'; activated=$false; stopped=$true; legacyReady=$false; slot=$Slot} | ConvertTo-Json
     return
 }
 
-Assert-OldOwnersStopped
-$hasShortcut = Test-Path -LiteralPath $shortcut
-if ($hasShortcut -and -not (Test-Shortcut $shortcut)) { throw 'Operator shortcut differs from this install.' }
-if ($app -eq 'barcode' -and [IO.File]::Exists((Join-Path $data 'field-events.sqlite3'))) {
-    Invoke-LocalPython @('-m','field_replacement.barcode','--data-dir',$data,'--check-handoff')
+$hasVisionShortcut = $id.visionInstalled -and (Test-Path -LiteralPath $visionShortcut)
+if ($hasVisionShortcut -and -not (Test-Shortcut $visionShortcut 'start-vision.cmd')) {
+    throw 'Vision shortcut differs from this install.'
 }
-if ($app -eq 'weigh_label' -and [IO.File]::Exists((Join-Path $data 'weigh-cutover.json'))) {
-    $printDb = Join-Path $legacy 'production\production.sqlite3'
-    $backups = Get-LocalPath (Join-Path $prefix ('FieldReplacement-backups-' + $instance)) $true 'directory'
-    Invoke-LocalPython @('-m','field_replacement.weigh','carry-forward','--data-dir',$data,
-        '--legacy-print-db',$printDb,'--backup-dir',$backups,'--verify')
+$visionBlock = Get-LocalPath (Join-Path $root '.vision-blocked') $false 'file'
+if ($id.visionInstalled) {
+    $handle = [IO.File]::Open($visionBlock,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+    $handle.Dispose()
 }
-Assert-OldOwnersStopped
-$archive = Get-LocalPath (Join-Path $prefix 'FieldReplacement-rollback') $false 'directory'
-[void][IO.Directory]::CreateDirectory($archive)
-$quarantine = Join-Path $archive ($instance + '-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N'))
-[IO.Directory]::Move($root,$quarantine)
 try {
-    if ($hasShortcut) { [IO.File]::Move($shortcut,(Join-Path $quarantine $shortcutName)) }
-} catch {
-    [IO.Directory]::Move($quarantine,$root)
-    throw
+    Stop-Replacement $data $active ([bool]$RequestStop) $true
+    Assert-OldOwnersStopped
+    $hasShortcut = Test-Path -LiteralPath $shortcut
+    if ($hasShortcut -and -not (Test-Shortcut $shortcut)) { throw 'Operator shortcut differs from this install.' }
+    if ($app -eq 'barcode' -and [IO.File]::Exists((Join-Path $data 'field-events.sqlite3'))) {
+        Invoke-LocalPython @('-m','field_replacement.barcode','--data-dir',$data,'--check-handoff')
+    }
+    if ($app -eq 'weigh_label' -and [IO.File]::Exists((Join-Path $data 'weigh-cutover.json'))) {
+        $printDb = Join-Path $legacy 'production\production.sqlite3'
+        $backups = Get-LocalPath (Join-Path $prefix ('FieldReplacement-backups-' + $instance)) $true 'directory'
+        Invoke-LocalPython @('-m','field_replacement.weigh','carry-forward','--data-dir',$data,
+            '--legacy-print-db',$printDb,'--backup-dir',$backups,'--verify')
+    }
+    Assert-OldOwnersStopped
+    $archive = Get-LocalPath (Join-Path $prefix 'FieldReplacement-rollback') $false 'directory'
+    [void][IO.Directory]::CreateDirectory($archive)
+    $quarantine = Join-Path $archive ($instance + '-' + [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N'))
+    [IO.Directory]::Move($root,$quarantine)
+    try {
+        if ($hasShortcut) { [IO.File]::Move($shortcut,(Join-Path $quarantine $shortcutName)) }
+        if ($hasVisionShortcut) { [IO.File]::Move($visionShortcut,(Join-Path $quarantine $visionShortcutName)) }
+    } catch {
+        $source = Join-Path $quarantine $shortcutName
+        if ([IO.File]::Exists($source)) { [IO.File]::Move($source,$shortcut) }
+        [IO.Directory]::Move($quarantine,$root)
+        throw
+    }
+    @{action='rollback'; inactive=$true; legacyReady=$true; archive=$quarantine; slot=$Slot} | ConvertTo-Json
+} finally {
+    if ([IO.File]::Exists($visionBlock)) { [IO.File]::Delete($visionBlock) }
 }
-@{action='rollback'; inactive=$true; legacyReady=$true; archive=$quarantine; slot=$Slot} | ConvertTo-Json

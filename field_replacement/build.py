@@ -22,7 +22,12 @@ PINNED_WHEELS = {
 FPDF_NAME = "fpdf-1.7.2.tar.gz"
 FPDF_SHA = "125840783289e7d12552b1e86ab692c37322e7a65b96a99e0ea86cca041b6779"
 PYSERIAL = "pyserial-3.5-py2.py3-none-any.whl"
-SLOTS = {"imm10": ("barcode", "barcode"), "imm11": ("weigh_label", "weigh"), "barcode": ("barcode", "barcode")}
+SLOTS = {
+    "imm10": ("barcode", "barcode"),
+    "imm11": ("weigh_label", "weigh"),
+    "barcode": ("barcode", "barcode"),
+    "barcode-vision": ("barcode", "barcode"),
+}
 BASE_AGENT = (
     "__init__.py", "config.py", "ledger.py", "protocol.py", "resources.py", "transport.py", "uploader.py",
 )
@@ -105,12 +110,21 @@ def code_members(app, module):
         "field_pilot/__init__.py", "field_pilot/diagnostics.py",
         *(f"field_agent/{name}" for name in BASE_AGENT),
     )
-    extra = ("field_agent/barcode_logic.py", "field_agent/barcode_devices.py") if app == "barcode" else (
+    extra = ("field_agent/barcode_logic.py", "field_agent/barcode_devices.py", "field_pilot/vision_observer.py") if app == "barcode" else (
         "field_agent/local_ui.py", "field_agent/backup.py",
     )
     for relative in (*common, *extra):
         yield f"{SITE}/{relative}", (ROOT / relative).read_bytes()
     yield from source_tree(f"field_replacement/{module}", {".py", ".css", ".js", ".html", ".json", ".txt"})
+    if app == "barcode":
+        yield from source_tree("field_replacement/vision", {".py"})
+        yield "start-vision.cmd", (
+            "@echo off\r\n"
+            'if exist "%~dp0.vision-blocked" exit /b 1\r\n'
+            'if not exist "%~dp0data\\vision\\vision.json" exit /b 1\r\n'
+            'start "" "%~dp0python\\pythonw.exe" -I -B -m field_replacement.vision '
+            '--data-dir "%~dp0data\\vision"\r\n'
+        ).encode("ascii")
     if app == "weigh_label":
         yield from source_tree("field_agent/weigh", {".py"})
         yield from source_tree("field_agent/static", {".js", ".css", ".html"})
@@ -160,6 +174,8 @@ def build(inputs, slot, output):
     }
     if app == "weigh_label":
         required |= {f"{SITE}/hid.cp312-win_amd64.pyd", f"{SITE}/barcode/__init__.py"}
+    if app == "barcode":
+        required |= {"start-vision.cmd", f"{SITE}/field_replacement/vision/__main__.py"}
     if not required <= entries.keys():
         raise ValueError("Missing Windows runtime members: " + repr(sorted(required - entries.keys())))
     if len(entries) > 11999 or sum(map(len, entries.values())) > 250 * 1024**2:

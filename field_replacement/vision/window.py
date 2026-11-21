@@ -1,0 +1,121 @@
+"""Small bilingual status window for the vision companion."""
+
+import tkinter as tk
+from tkinter import ttk
+
+from field_agent.config import LanguagePreferences
+
+
+_TEXT = {
+    "ko": {
+        "title": "WJ 비전 동반 모니터", "process": "SLV 창 상태", "responsive": "응답 정상",
+        "unresponsive": "응답 재확인 중", "hung": "응답 없음", "absent": "SLV 실행 중 아님",
+        "unknown": "확인 불가", "ambiguous": "장비 소유 프로그램 확인 필요",
+        "camera": "카메라 계산 결과", "last": "마지막 기록", "cpu": "CPU", "rss": "작업 메모리", "handles": "핸들",
+        "diagnostic": "NG 유형 · 구경 / 편차 / 미기록", "upload": "중앙 전송", "offline": "연결 미등록",
+        "waiting": "연결 및 전송 대기", "acknowledged": "연결 확인", "fault": "전송 확인 필요",
+        "pending": "대기", "retention": "원본 보관 검토", "files": "로그 / OK 이미지 / NG 이미지",
+        "limited": "일부 검사", "pressure": "로컬 저장 공간 확인 필요",
+        "restart": "SLV 재실행", "disabled": "꺼짐", "armed_after_hang": "문제 후 완전 종료 감시",
+        "waiting_for_process_exit": "프로세스가 완전히 끝날 때까지 대기",
+        "waiting_for_confirmed_absence": "장비 소유 프로세스 부재 확인 중", "launched": "승인된 SLV 재실행 요청",
+        "blocked": "안전 조건 미충족", "identity_unconfirmed": "종료한 앱 신원 미확인", "attempt_used": "세션 한도 도달",
+        "source_unavailable": "RecordData 읽기 확인 필요",
+    },
+    "zh": {
+        "title": "WJ 视觉伴随监控", "process": "SLV 窗口状态", "responsive": "响应正常",
+        "unresponsive": "正在复查响应", "hung": "无响应", "absent": "SLV 未运行",
+        "unknown": "无法确认", "ambiguous": "请确认设备占用程序",
+        "camera": "相机运算记录", "last": "最近记录", "cpu": "CPU", "rss": "工作内存", "handles": "句柄",
+        "diagnostic": "NG 类型 · 孔径 / 孔偏 / 未记录", "upload": "上报状态", "offline": "未登记连接",
+        "waiting": "等待连接上报", "acknowledged": "连接已确认", "fault": "请检查上报",
+        "pending": "待传", "retention": "原始文件保留检查", "files": "日志 / OK 图片 / NG 图片",
+        "limited": "部分扫描", "pressure": "请检查本地存储空间",
+        "restart": "重新启动 SLV", "disabled": "关闭", "armed_after_hang": "监视异常退出",
+        "waiting_for_process_exit": "等待进程完全退出",
+        "waiting_for_confirmed_absence": "正在确认没有设备占用进程", "launched": "已请求启动获准的 SLV",
+        "blocked": "安全条件未满足", "identity_unconfirmed": "无法确认已退出进程身份", "attempt_used": "已达本次运行次数上限",
+        "source_unavailable": "请检查 RecordData 读取",
+    },
+}
+
+
+def _value(value, *, mib=False, percent=False):
+    if value is None:
+        return "—"
+    if mib:
+        return f"{value / 1024**2:.1f} MiB"
+    if percent:
+        return f"{value:.2f}%"
+    return f"{value:,}" if isinstance(value, int) else str(value)
+
+
+class Window:
+    def __init__(self, root, vision):
+        self.root, self.vision = root, vision
+        self.prefs = LanguagePreferences(vision.data)
+        self.language = self.prefs.get() if self.prefs.persisted else vision.settings.language
+        root.geometry("580x435")
+        root.minsize(480, 390)
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        style = ttk.Style(root)
+        style.configure("Vision.Title.TLabel", font=("Microsoft YaHei UI", 16, "bold"))
+        style.configure("Vision.Text.TLabel", font=("Microsoft YaHei UI", 10))
+        body = ttk.Frame(root, padding=18)
+        body.pack(fill="both", expand=True)
+        top = ttk.Frame(body)
+        top.pack(fill="x")
+        self.title = ttk.Label(top, style="Vision.Title.TLabel")
+        self.title.pack(side="left", fill="x", expand=True)
+        for code, name in (("ko", "한국어"), ("zh", "简体中文")):
+            ttk.Button(top, text=name, width=8, command=lambda value=code: self.change(value)).pack(side="right")
+        self.rows = {}
+        for field in ("process", "measure", "camera", "diagnostic", "last", "upload", "retention", "restart", "pressure"):
+            label = ttk.Label(body, style="Vision.Text.TLabel", padding=(0, 5), wraplength=500)
+            label.pack(fill="x")
+            self.rows[field] = label
+        self.render()
+
+    def change(self, language):
+        self.prefs.set(language)
+        self.language = language
+
+    def render(self):
+        if self.vision.stop.is_set():
+            self.root.destroy()
+            return
+        lang, status = _TEXT[self.language], self.vision.report()
+        proc, source, policy = (status[name] for name in ("process", "source", "retention"))
+        counts = source.get("counts", {})
+        self.root.title(lang["title"])
+        self.title.configure(text=lang["title"])
+        data = {
+            "process": f"{lang['process']}   {lang[proc['state']]}",
+            "measure": f"{lang['cpu']} {_value(proc.get('cpu_pct'), percent=True)} · "
+                       f"{lang['rss']} {_value(proc.get('rss_bytes'), mib=True)} · "
+                       f"{lang['handles']} {_value(proc.get('handles'))}",
+            "camera": f"{lang['camera']}   OK {_value(counts.get('ok', 0))}   NG {_value(counts.get('ng', 0))}",
+            "diagnostic": f"{lang['diagnostic']}   " + " / ".join(
+                _value(counts.get("ng_" + kind, 0)) for kind in ("diameter", "offset", "unreported")
+            ),
+            "last": f"{lang['last']}   {_value(source.get('last_result_at', None))}",
+            "upload": f"{lang['upload']}   {lang[status['network']]} · "
+                      f"{lang['pending']} {_value(status['outbox'].get('pending_count'))}",
+            "retention": f"{lang['retention']} ({lang['files']})   " + " / ".join(
+                _value(policy.get(key)) for key in ("logs", "ok_images", "ng_images")
+            ) + (" · " + lang["limited"] if policy.get("limited") else ""),
+            "restart": f"{lang['restart']}   {lang[proc['restart']]}",
+            "pressure": " · ".join(label for show, label in (
+                (status["storage_pressure"] or policy.get("image_free_below_limit"), lang["pressure"]),
+                (source.get("unavailable") or source.get("unreadable_files"), lang["source_unavailable"]),
+            ) if show),
+        }
+        for name, value in data.items():
+            self.rows[name].configure(text=value)
+        self.rows["process"].configure(foreground="#a21525" if proc["state"] == "hung" else "#202b36")
+        self.rows["pressure"].configure(foreground="#a21525")
+        self.root.after(800, self.render)
+
+    def close(self):
+        self.vision.stop.set()
+        self.root.destroy()

@@ -1,5 +1,6 @@
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from datetime import datetime, date
 import serial
@@ -32,6 +33,8 @@ from .process_lock import InterProcessFileLock
 from .bridge import BarcodeOutbox, enqueue_event, initialize_outbox
 from .part_registry import PartRegistry, rules_for
 from .part_registry_ui import open_registry, TOOL_TEXT
+from .work_history import read_layout, save_layout
+from .work_view import BarcodeWorkView, LaneReading, TEXT as WORK_TEXT, live_reason
 from field_agent.config import LanguagePreferences
 from field_agent.protocol import SHANGHAI, event_time, timestamp
 from field_replacement import VERSION
@@ -916,6 +919,7 @@ class BarcodeManager:
         }
         for time, scanner, barcode, status, product_size in reversed(rows):
             self.scanner_records[scanner].append((time, barcode, status, product_size or ""))
+        return rows
 
     def get_last_ok_scanner(self, barcode):
         ok_statuses = ('ok', '정상')
@@ -1112,8 +1116,8 @@ class BarcodeApp:
         self.L = LANG[lang]
         self.root = root
         self.root.title(self.L['title'])
-        self.root.geometry("940x840")
-        self.root.minsize(840, 620)
+        self.layout = read_layout(RUNTIME.data)
+        self.set_layout_geometry()
         self.root.configure(bg=UI_COLORS["bg"])
         self.root.update_idletasks()
         self.production_group = production_group
@@ -1127,6 +1131,9 @@ class BarcodeApp:
         self.scanner_received_at = {}
         self.scanner_received = set()
         self.scanner_binding_blocked = set()
+        self.lane_readings = {lane: LaneReading() for lane in ("A", "B")}
+        self.recent_display = deque(maxlen=RECENT_RECORDS_LIMIT)
+        self.history_reader = ThreadPoolExecutor(max_workers=1, thread_name_prefix="barcode-history")
         self._retry_log_state = {}
         self.closing = False
         self.setup_style()
@@ -1355,7 +1362,20 @@ class BarcodeApp:
         a_entry.select_range(0, tk.END)
         self.root.wait_window(win)
 
+    def set_layout_geometry(self):
+        width = min(940, self.root.winfo_screenwidth() - 32)
+        height = min(840 if self.layout == "legacy" else 700, self.root.winfo_screenheight() - 70)
+        self.root.geometry(f"{width}x{height}")
+        self.root.minsize(min(840, width), min(560, height))
+
     def setup_gui(self):
+        self.work_view = None
+        if self.layout == "work":
+            self.work_view = BarcodeWorkView(self, DB_FILE, RECENT_RECORDS_LIMIT, normalize_status_code)
+        else:
+            self.setup_legacy_gui()
+
+    def setup_legacy_gui(self):
         main_frame = ttk.Frame(self.root, padding="12", style="App.TFrame")
         self.main_frame = main_frame
         main_frame.pack(fill=tk.BOTH, expand=True)
@@ -1417,6 +1437,8 @@ class BarcodeApp:
         menu = tk.Menu(tools, tearoff=False)
         menu.add_command(label=labels["part_title"], command=self.manage_parts)
         menu.add_command(label=labels["swap"], command=self.swap_scanners)
+        menu.add_separator()
+        menu.add_command(label=WORK_TEXT[self.lang]["work_view"], command=lambda: self.change_layout("work"))
         tools.configure(menu=menu)
         tools.grid(row=1, column=3, padx=4, pady=2, sticky="w")
         records_frame = ttk.Frame(main_frame, style="App.TFrame")
@@ -1457,6 +1479,20 @@ class BarcodeApp:
         self.lang = language
         self.L = LANG[language]
         self.root.title(self.L["title"])
+        self.rebuild_view()
+
+    def change_layout(self, layout):
+        if layout == self.layout or self.closing:
+            return
+        try:
+            save_layout(RUNTIME.data, layout)
+        except OSError:
+            messagebox.showerror(self.L["error_title"], WORK_TEXT[self.lang]["save_failed"], parent=self.root)
+            return
+        self.layout = layout
+        self.rebuild_view()
+
+    def rebuild_view(self):
         self.main_frame.destroy()
         self.setup_gui()
         self.load_records_to_gui()
@@ -1519,6 +1555,10 @@ class BarcodeApp:
         )
         style.configure("TSeparator", background=UI_COLORS["border"])
     def load_records_to_gui(self):
+        if self.work_view is not None:
+            self.work_view.load_recent(self.recent_display)
+            self.update_stats()
+            return
         # DB에서 불러온 기록을 GUI에 표시
         self.a_list.delete(0, tk.END)
         self.b_list.delete(0, tk.END)
@@ -1613,7 +1653,7 @@ class BarcodeApp:
             if self.closing or RUNTIME.stop.is_set():
                 return
             try:
-                self.manager.load_stats_and_recent()
+                self.recent_display.extend(self.manager.load_stats_and_recent())
                 self.finish_startup()
             except (OSError, sqlite3.Error, ValueError) as exc:
                 self.storage_fault(exc)
@@ -1672,7 +1712,7 @@ class BarcodeApp:
             "stopped": self.L['scanner_state_stopped'],
         }
         label = state_labels.get(state, state)
-        display_port = port if state == "connected" and port else "—"
+        display_port = port if port and (state == "connected" or self.work_view is not None) else "—"
         seen_at = self.scanner_received_at.get(scanner)
         received = self.L["scanner_rx_seen" if scanner in self.scanner_received else "scanner_rx_waiting"]
         if scanner in self.connection_labels:
@@ -1690,6 +1730,13 @@ class BarcodeApp:
                            byte_count=byte_count, first_byte=first_byte, parse_failed=parse_failed)
 
     def update_scanner_state(self, scanner, state, port, message=""):
+        previous_state, _ = self.scanner_states[scanner]
+        if (state == "retrying"
+                or (state == "waiting" and previous_state == "connected")
+                or (state == "paused" and scanner in self.scanner_binding_blocked)):
+            self.lane_readings[scanner].connection()
+            if self.work_view is not None:
+                self.work_view.draw(scanner)
         if state != "connected":
             self.scanner_received.discard(scanner)
         self.scanner_states[scanner] = (state, port)
@@ -1740,12 +1787,15 @@ class BarcodeApp:
         now = moment.strftime("%Y-%m-%d %H:%M:%S")
         display_time = moment.strftime("%m-%d  %H:%M")
         if error:
-            self.add_to_list(scanner, display_time, barcode or error, "scan_error")
+            self.update_lane_display(scanner, now, barcode or error, "scan_error")
+            if self.work_view is None:
+                self.add_to_list(scanner, display_time, barcode or error, "scan_error")
             self.update_stats()
             return
         RUNTIME.set_device(scanner, "connected", timestamp(moment))
         success, status = self.manager.add_barcode(scanner, barcode, now)
         self.outbox.wakeup.set()
+        self.update_lane_display(scanner, now, barcode, status)
         if not success and status == "over21":
             self.scanners[scanner].pause()
             self.show_auto_close_warning(
@@ -1755,8 +1805,20 @@ class BarcodeApp:
             self.update_stats()
             self.root.after(2000, lambda: self.restart_scanner(scanner))
             return
-        self.add_to_list(scanner, display_time, barcode, status)
+        if self.work_view is None:
+            self.add_to_list(scanner, display_time, barcode, status)
         self.update_stats()
+
+    def update_lane_display(self, scanner, at, barcode, status):
+        code = BARCODE_RULES.normalize_barcode(barcode)
+        reason = live_reason(status, code, BARCODE_RULES)
+        self.lane_readings[scanner].scan(reason, code)
+        row = (at, scanner, code[:128], reason, self.manager.get_product_size(code))
+        self.recent_display.appendleft(row)
+        if self.work_view is not None:
+            self.work_view.draw(scanner)
+            self.work_view.add_recent(row)
+
     def add_to_list(self, scanner, time, barcode, status, *, product_size=None):
         if product_size is None:
             product_size = self.manager.get_product_size(barcode)
@@ -1883,9 +1945,16 @@ class BarcodeApp:
             self.manager.reset()
             for file in CSV_DIR.glob('scanned_*.csv'):
                 file.unlink()
-            self.a_list.delete(0, tk.END)
-            self.b_list.delete(0, tk.END)
-            self.update_stats()
+            self.recent_display.clear()
+            for scanner, (state, _) in self.scanner_states.items():
+                self.lane_readings[scanner] = LaneReading()
+                if state == "retrying" or scanner in self.scanner_binding_blocked:
+                    self.lane_readings[scanner].connection()
+                if self.work_view is not None:
+                    self.work_view.draw(scanner)
+            self.load_records_to_gui()
+            if self.work_view is not None:
+                self.work_view.invalidate_history()
             messagebox.showinfo(self.L['success'], self.L['reset_done'], parent=self.root)
         except OSError as exc:
             RUNTIME.log.fault("program", "barcode_export_delete_failed", exc)
@@ -1903,6 +1972,7 @@ class BarcodeApp:
         if self.closing:
             return
         self.closing = True
+        self.history_reader.shutdown(wait=False, cancel_futures=True)
         for worker in getattr(self, "scanners", {}).values():
             worker.stop()
             worker.interrupt_read()

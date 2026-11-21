@@ -1,0 +1,274 @@
+"""Synthetic companion checks. No vendor executables, camera, PLC or live server."""
+
+import codecs
+from collections import namedtuple
+from contextlib import closing
+from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import sqlite3
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from field_agent.config import configure
+from field_agent.ledger import Ledger
+from field_agent.protocol import SHANGHAI
+from field_pilot.diagnostics import write_json
+
+from field_replacement.vision.process import HUNG_SAMPLES, RESTART_DELAY, RestartGate, _start_exact
+from field_replacement.vision.records import Records
+from field_replacement.vision.retention import review
+from field_replacement.vision.runtime import Vision
+from field_replacement.vision.settings import load
+
+
+STATION = "SYNTH-vision"
+DAY = date(2026, 1, 2)
+MOMENT = datetime(2026, 1, 2, 9, tzinfo=SHANGHAI)
+OK = "2026-01-02 09:00:00 141---执行|相机一运算结果为：OK"
+NG = "2026-01-02 09:00:01 142---执行|相机二运算结果为：NG"
+REPEAT = "2026-01-02 09:00:02 142---错误|线路状态获取失败"
+
+
+class FakeProbe:
+    def __init__(self):
+        self.state = "responsive"
+        self.samples = 0
+        self.can_launch = True
+
+    def sample(self):
+        self.samples += 1
+        return {"state": self.state, "pid": 7, "birth": 9, "rss_bytes": 8192, "cpu_pct": 0.10, "handles": 12}
+
+    def vacant(self):
+        return self.state == "absent" and self.can_launch
+
+
+class CapturedTransport:
+    def __init__(self, *_):
+        self.requests = {}
+
+    def post(self, route, body):
+        data = json.loads(body)
+        self.requests[route] = data
+        common = {key: data[key] for key in ("contract", "station_id", "database_id")}
+        if route == "heartbeat":
+            return {**common, "heartbeat_id": data["heartbeat_id"], "received_at": data["client_at"], "current": True}
+        return {**common, "batch_id": data["batch_id"], "accepted": len(data["events"]), "duplicates": 0,
+                "max_seq": data["events"][-1]["seq"]}
+
+
+class CompanionTests(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        tree = Path(scratch.name).resolve()
+        self.data = tree / "companion" / "data"
+        self.data.mkdir(parents=True)
+        self.legacy = tree / "legacy"
+        self.logs, self.images = self.legacy / "RecordData", self.legacy / "Pic"
+        self.logs.mkdir(parents=True)
+        self.images.mkdir()
+        self.exe = self.legacy / "SLV_Standard.exe"
+        self.exe.write_bytes(b"Synthetic, non-executable fixture")
+        self.log = self.logs / "20260102_RecordLog.txt"
+        self.log.touch()
+        self.cfg = {
+            "schema": 1, "station_id": STATION, "language": "zh", "legacy_exe": str(self.exe),
+            "record_dir": str(self.logs), "image_dir": str(self.images), "restart_enabled": False,
+            "log_policy": None, "image_policy": None,
+        }
+        self.settings = self.configure()
+        self.probe = FakeProbe()
+
+    def configure(self, **changes):
+        write_json(self.data / "vision.json", {**self.cfg, **changes})
+        return load(self.data)
+
+    def append_log(self, lines):
+        with self.log.open("ab") as out:
+            out.write(lines)
+
+    def read_events(self, ledger):
+        with ledger.read() as conn:
+            return [json.loads(row[0]) for row in conn.execute("SELECT payload FROM events ORDER BY seq")]
+
+    def test_config_checks_independent_registration_and_policy(self):
+        with self.assertRaisesRegex(ValueError, "separate companion"):
+            self.configure(station_id="SYNTH")
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            self.configure(restart_enabled=True)
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            self.configure(log_policy={"keep_days": 2})
+        alternate = self.legacy / "alternative" / "RecordData"
+        alternate.parent.mkdir()
+        alternate.symlink_to(self.logs, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "regular local entry"):
+            self.configure(record_dir=str(alternate))
+
+    def test_complete_rows_transaction_restart_and_replacement(self):
+        self.append_log((OK + "\n").encode("gb18030"))  # Before monitoring.
+        db = self.data / "vision-events.sqlite3"
+        with closing(Ledger(db, STATION)) as ledger:
+            collector = Records(ledger, self.logs, clock=lambda: MOMENT)
+            self.assertEqual(collector.poll()["accepted"], 0)
+            partial = (NG + ",孔偏不良").encode("gb18030")
+            self.append_log(partial[:42])
+            self.assertEqual(collector.poll()["accepted"], 0)
+            self.append_log(partial[42:] + b"\r\n" + bytes([0xff, 0xff, 10]))
+            with patch.object(ledger, "append", side_effect=sqlite3.OperationalError("synthetic failure")):
+                with self.assertRaises(sqlite3.OperationalError):
+                    collector.poll()
+            self.assertFalse(self.read_events(ledger))
+            observed = collector.poll()
+            self.assertEqual(observed["counts"], {"ng": 1, "ng_offset": 1})
+            self.assertEqual(observed["quality"], {"undecodable": 1})
+        with closing(Ledger(db, STATION)) as ledger:
+            collector = Records(ledger, self.logs, clock=lambda: MOMENT)
+            self.assertEqual(collector.poll()["accepted"], 0)
+            first = self.read_events(ledger)[0]
+            self.assertEqual(first["occurred_at"], "2026-01-02T09:00:01.142+08:00")
+            self.assertEqual(first["detail"], {"scope": "camera_calculation", "camera": "2", "defect_type": "offset"})
+            replacement = self.log.with_suffix(".copy")
+            replacement.write_bytes((OK + "\n").encode("gb18030"))
+            replacement.replace(self.log)
+            self.assertEqual(collector.poll()["quality"], {"cursor_reset": 1})
+            self.assertEqual(len(self.read_events(ledger)), 1)
+            self.append_log((NG + "\n").encode("gb18030"))
+            self.assertEqual(collector.poll()["accepted"], 1)
+            self.assertEqual(self.read_events(ledger)[1]["detail"]["defect_type"], "unreported")
+
+    def test_midnight_new_file_starts_at_beginning_and_skips_signals(self):
+        with closing(Ledger(self.data / "vision-events.sqlite3", STATION)) as ledger:
+            collector = Records(ledger, self.logs, clock=lambda: MOMENT + timedelta(days=1))
+            self.assertEqual(collector.poll()["accepted"], 0)
+            new = self.logs / "20260103_RecordLog.txt"
+            signal = "2026-01-03 09:00:01 142---执行|相机二发送NG信号，"
+            new.write_bytes(codecs.BOM_UTF8 + (OK.replace("01-02", "01-03") + "\n" + signal + "\n").encode())
+            self.assertEqual(collector.poll()["accepted"], 1)
+            self.assertEqual(self.read_events(ledger)[0]["result"], "ok")
+
+    def test_repeat_is_summarized_and_real_v1_has_only_normalized_records(self):
+        start = datetime.now(SHANGHAI)
+        day = start.date().isoformat()
+        self.log = self.logs / (day.replace("-", "") + "_RecordLog.txt")
+        self.log.touch()
+        registration = self.data / "synthetic-registration.json"
+        write_json(registration, {"server": "http://127.0.0.1", "station_id": STATION,
+                                  "token": "1" * 32 + "." + "A" * 43})
+        configure(self.data, registration, expected_station=STATION)
+        elapsed = [0]
+        vision = Vision(self.data, self.settings, self.probe, clock=lambda: elapsed[0],
+                        transport_factory=CapturedTransport)
+        self.addCleanup(vision.close)
+        vision.poll()
+        self.append_log(("\n".join([OK.replace(DAY.isoformat(), day),
+                                    NG.replace(DAY.isoformat(), day),
+                                    *((REPEAT.replace(DAY.isoformat(), day),) * 9)]) + "\n").encode("gb18030"))
+        elapsed[0] = 60
+        vision.poll()
+        vision.uploader.step()
+        batches = vision.uploader.transport.transport.requests
+        wire = batches["ingest"]
+        self.assertEqual(wire["contract"], "wj.field.v1")
+        self.assertEqual(wire["station_id"], STATION)
+        self.assertEqual(wire["database_id"], vision.ledger.database_id)
+        self.assertEqual([row["result"] for row in wire["events"]], ["ok", "ng"])
+        self.assertTrue(all(row["mode"] == "unknown" for row in wire["events"]))
+        self.assertEqual(batches["heartbeat"]["apps"][0]["state"], "running")
+        self.assertIsNotNone(batches["heartbeat"]["apps"][0]["last_work_at"])
+        self.assertEqual(vision.uploader.status()["pending_count"], 0)
+        rows = [json.loads(row) for file in (self.data / "logs").glob("*.jsonl") for row in file.read_text().splitlines()]
+        self.assertEqual([row["counts"] for row in rows if row["event"] == "slv_log_summary"],
+                         [{"line_status_fetch_failed": 9}])
+        self.assertNotIn("线路状态获取失败", json.dumps(rows, ensure_ascii=False))
+        write_json(self.data / "stop.request", {})
+        before = self.probe.samples
+        vision._monitor()
+        self.assertTrue(vision.stop.is_set())
+        self.assertEqual(self.probe.samples, before)
+
+    def test_hung_restart_requires_verified_absence_and_is_opt_in(self):
+        now, launches = [0], []
+
+        def launch(exe, digest, vacant):
+            self.assertTrue(vacant())
+            launches.append((exe, digest))
+
+        def gate(settings):
+            return RestartGate(settings, self.probe, clock=lambda: now[0], launch=launch)
+
+        observer = gate(self.settings)
+        self.probe.state = "unresponsive"
+        for _ in range(HUNG_SAMPLES):
+            disabled = observer.poll()
+        self.assertEqual((disabled["state"], disabled["restart"]), ("hung", "disabled"))
+        self.probe.state = "absent"
+        self.assertEqual(observer.poll()["restart"], "disabled")
+        digest = sha256(self.exe.read_bytes()).hexdigest()
+        approved = gate(self.configure(restart_enabled=True, restart_exe_sha256=digest))
+        self.assertEqual(approved.poll()["state"], "absent")
+        self.probe.state = "unresponsive"
+        for _ in range(HUNG_SAMPLES):
+            hung = approved.poll()
+        self.assertEqual(hung["restart"], "waiting_for_process_exit")
+        self.assertEqual(launches, [])
+        self.probe.state = "absent"
+        self.assertEqual(approved.poll()["restart"], "waiting_for_confirmed_absence")
+        now[0] += RESTART_DELAY
+        self.assertEqual(approved.poll()["restart"], "launched")
+        self.assertEqual(launches, [(self.exe, digest)])
+        now[0] += RESTART_DELAY
+        self.assertNotEqual(approved.poll()["restart"], "launched")
+        with patch("field_replacement.vision.process.subprocess.Popen") as spawn:
+            with self.assertRaisesRegex(ValueError, "approval"):
+                _start_exact(self.exe, "0" * 64, self.probe.vacant)
+            self.probe.can_launch = False
+            with self.assertRaisesRegex(ValueError, "own the equipment"):
+                _start_exact(self.exe, digest, self.probe.vacant)
+            spawn.assert_not_called()
+
+    def test_retention_defaults_to_reporting_and_preserves_recent_and_ng(self):
+        earlier = DAY - timedelta(days=4)
+        aged_out = DAY - timedelta(days=30)
+        old_log = self.logs / "20251203_ERR.txt"
+        old_log.write_bytes(b"legacy log")
+
+        def image(kind, day, index):
+            folder = self.images / f"{day.year}.{day.month}.{day.day}" / "Cam2" / "原图" / kind
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{day:%Y%m%d}090001_{index}.bmp"
+            path.write_bytes(b"synthetic pixels")
+            return path
+
+        old_ng = image("NG", aged_out, 1)
+        keep_ng = image("NG", earlier, 2)
+        keep_ok = image("OK", DAY, 3)
+        expired_ok = image("OK", aged_out, 4)
+        stamp = datetime.combine(aged_out, datetime.min.time(), timezone.utc).timestamp()
+        for item in (old_ng, keep_ng, keep_ok, expired_ok, old_log):
+            os.utime(item, (stamp, stamp))
+        unrelated = old_log.with_name("private-data.txt")
+        unrelated.write_bytes(b"not a vendor record log")
+        self.assertEqual(review(self.settings, today=DAY)["deleted"], 0)
+        entries = (old_ng, keep_ng, keep_ok, expired_ok, old_log, unrelated)
+        self.assertTrue(all(item.exists() for item in entries))
+        with self.assertRaisesRegex(ValueError, "No native"):
+            review(self.settings, today=DAY, apply=True, vacant=lambda: True)
+        settings = self.configure(log_policy={"keep_days": 7, "max_bytes": 1024},
+                                  image_policy={"keep_days": 7, "ok_sample_every": 8, "min_free_bytes": 100})
+        usage = namedtuple("Usage", "free")
+        self.assertTrue(review(settings, today=DAY, usage=lambda _: usage(50))["image_free_below_limit"])
+        with self.assertRaisesRegex(ValueError, "Close all"):
+            review(settings, today=DAY, apply=True, vacant=lambda: False)
+        result = review(settings, today=DAY, apply=True, vacant=lambda: True, usage=lambda _: usage(50))
+        self.assertEqual(result["deleted"], 3)
+        self.assertFalse(any(item.exists() for item in (old_ng, expired_ok, old_log)))
+        self.assertTrue(all(item.exists() for item in (keep_ng, keep_ok, unrelated)))
+
+
+if __name__ == "__main__":
+    unittest.main()

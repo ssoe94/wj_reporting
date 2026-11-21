@@ -22,6 +22,8 @@ def selftest():
     # Both production surfaces must be complete in the shipped runtime.
     if app.LANG["ko"].keys() != app.LANG["zh"].keys():
         raise RuntimeError("Barcode language entries differ")
+    if app.WORK_TEXT["ko"].keys() != app.WORK_TEXT["zh"].keys():
+        raise RuntimeError("Barcode work screen language entries differ")
     if BarcodeRules({}).evaluate("A", "TEST").status != "invalid":
         raise RuntimeError("Barcode rules failed the offline check")
     print("BARCODE SELFTEST OK")

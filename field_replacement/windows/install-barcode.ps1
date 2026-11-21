@@ -9,6 +9,9 @@ param(
     [string]$ScannerPortA,
     [string]$ScannerPortB,
     [string]$OperatorDesktop,
+    [string]$VisionLegacyExe,
+    [string]$VisionRecordDirectory,
+    [string]$VisionImageDirectory,
     [ValidateSet('ko','zh')][string]$Language='zh'
 )
 $ErrorActionPreference = 'Stop'
