@@ -221,7 +221,7 @@ class Uploader:
     """One owner calls step/run. Device threads only notify it after commit."""
 
     def __init__(self, ledger, transport, snapshot, *, interval=60, debounce=2, idle_interval=1,
-                 monotonic=time.monotonic, now=None, jitter=random.random):
+                 monotonic=time.monotonic, now=None, jitter=random.random, heartbeat_enabled=True):
         if interval <= 0 or debounce <= 0 or idle_interval <= 0:
             raise ValueError("Uploader intervals must be positive.")
         self.ledger = ledger
@@ -230,6 +230,7 @@ class Uploader:
         self._interval = interval
         self._debounce = debounce
         self._idle = idle_interval
+        self._heartbeat_enabled = heartbeat_enabled
         self._monotonic = monotonic
         self._now = now or (lambda: datetime.now(timezone.utc))
         self._jitter = jitter
@@ -383,7 +384,7 @@ class Uploader:
             dirty_at = self._dirty_at
         heartbeat_due = min(self._heartbeat_due, dirty_at) if dirty_at is not None else self._heartbeat_due
         heartbeat_due = max(heartbeat_due, self._heartbeat_retry.until)
-        if not self._heartbeat_retry.blocked and now >= heartbeat_due:
+        if self._heartbeat_enabled and not self._heartbeat_retry.blocked and now >= heartbeat_due:
             self._send_heartbeat(snapshot)
 
         can_send = (row is not None and row["pending"] and not row["blocked_reason"]
@@ -396,7 +397,7 @@ class Uploader:
 
         wait = self._idle
         now = self._monotonic()
-        if not self._heartbeat_retry.blocked:
+        if self._heartbeat_enabled and not self._heartbeat_retry.blocked:
             with self._lock:
                 dirty_at = self._dirty_at
             due = min(self._heartbeat_due, dirty_at) if dirty_at is not None else self._heartbeat_due

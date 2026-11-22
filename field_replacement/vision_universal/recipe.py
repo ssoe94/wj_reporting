@@ -140,6 +140,16 @@ def _slot(value, ready, driver):
         params = item.get("params")
         if not isinstance(params, dict) or (ready and not params):
             raise RecipeError("Inspection parameters have not been taught")
+        if "planned_defects" in params:
+            planned = params["planned_defects"]
+            if kind == "direction":
+                if (not isinstance(planned, list) or not 1 <= len(planned) <= 2
+                        or any(name not in ("upside-down", "back-side") for name in planned)
+                        or len(set(planned)) != len(planned)):
+                    raise RecipeError("Choose valid physical orientation cases")
+            elif (kind != "presence" or planned != ["defect", "position"]
+                  or params.get("placement_tolerance") not in ("strict", "normal", "wide")):
+                raise RecipeError("Choose valid attachment placement cases")
         if kind == "capture":
             capture += 1
             if not item["critical"]:

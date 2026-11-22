@@ -54,6 +54,10 @@ def plan_cases(recipe):
             variants = (
                 ("upside-down", "위아래 회전", "上下倒转"), ("back-side", "앞면 뒤집기", "正反面翻转")
             ) if item["type"] == "direction" else (("defect", "의도 불량", "故意不良"),)
+            if item["type"] == "presence" and item["params"].get("planned_defects") == ["defect", "position"]:
+                variants += (("position", "위치·기울기 벗어남", "位置或倾角超限"),)
+            if item["type"] == "direction" and "planned_defects" in item["params"]:
+                variants = tuple(variant for variant in variants if variant[0] in item["params"]["planned_defects"])
             for key, ko, zh in variants:
                 expected = "NG" if item["critical"] else "OK"
                 cases.append({"slot": slot, "id": f"{item['id']}-{key}", "labels": {
@@ -229,7 +233,7 @@ class Registry:
             self._audit(db, key, actor, "plan", "Generate sample plan")
         return {"version": key[2]}
 
-    def add_sample(self, key, values, content, actor):
+    def add_sample(self, key, values, content, actor, *, interview=False):
         self._role(actor, "engineer", "quality")
         sample, physical = (identifier(values.get(k), k) for k in ("sample_id", "physical_id"))
         reason = _reason(values.get("reason"))
@@ -246,7 +250,15 @@ class Registry:
             case = next((row for row in revision["plan"] if (slot, case_id) == (row["slot"], row["id"])), None)
             if case is None:
                 raise RecipeError("Select a planned condition for this slot")
-            frame_for(gray, revision["recipe"]["slots"][slot]["frame_size"])
+            slot_recipe = revision["recipe"]["slots"][slot]
+            if interview and case_id == "good" and not any(row["slot"] == slot for row in revision["samples"]):
+                height, width = gray.shape
+                scale = min(1, 640 / width, 640 / height)
+                slot_recipe["frame_size"] = [round(width * scale), round(height * scale)]
+                capture = next(item for item in slot_recipe["items"] if item["type"] == "capture")
+                capture["roi"] = [0, 0, *slot_recipe["frame_size"]]
+                validate_recipe(revision["recipe"], ready=False)
+            frame_for(gray, slot_recipe["frame_size"])
             samples = revision["samples"]
             if any(row["sha"] == checksum or row["sample_id"] == sample for row in samples):
                 raise RecipeError("This sample or image is already recorded")
@@ -388,7 +400,7 @@ class Registry:
                     else:
                         learned = PLUGINS[item["type"]].teach(evidence[slot, item_id])
                     item["params"] = {**learned["params"], **{k: v for k, v in item["params"].items()
-                                                                if k == "expected_class"}}
+                                      if k in ("expected_class", "planned_defects", "placement_tolerance")}}
                     rows.append({"slot": slot, "item_id": item_id, **learned})
             separated = all(row["separated"] for row in rows)
         with self.transaction(write=True) as db:

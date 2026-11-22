@@ -977,9 +977,12 @@ class BarcodeManager:
         if not allowed:
             detail["source_value_omitted"] = True
         moment = timestamp(datetime.strptime(recorded_at, "%Y-%m-%d %H:%M:%S").replace(tzinfo=SHANGHAI))
+        part_rule = BARCODE_RULES.get_part_rule(code) if allowed else None
+        part_no = (part_rule or {}).get("part_no")
         event = self._event(moment, "scan.recorded", "ok" if decision.success else "ng",
                             SCAN_REASONS[decision.status], device=scanner, status_raw=decision.status,
-                            barcode=code if allowed else None, detail=detail)
+                            barcode=code if allowed else None, detail=detail,
+                            part_no=part_no if isinstance(part_no, str) and len(part_no) <= 128 else None)
         self.insert_db(
             recorded_at, scanner, code, decision.status, decision.product_size, decision.product_group,
             event=event,

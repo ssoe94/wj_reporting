@@ -17,7 +17,8 @@ from field_agent.protocol import CONTRACT, SHANGHAI, business_day
 from field_agent.uploader import acknowledge, stage_batch
 from field_replacement.vision_universal.picpath import PicPath
 from field_replacement.vision_universal.recipe import RecipeError
-from field_replacement.vision_universal.station_context import BarcodeSource, ComparisonJournal, StationContext, WJClient
+from field_agent.production_context import WJClient
+from field_replacement.vision_universal.station_context import BarcodeSource, ComparisonJournal, StationContext
 
 
 class Store:
@@ -42,8 +43,8 @@ class ContextTest(TestCase):
         local = SimpleNamespace(current=lambda now: {"part": "TOY-ABC", "model": "65", "lane": "A"})
         self.context = StationContext(local, Store(), self.journal, now=lambda: self.now)
 
-    def source_value(self, part):
-        self.context._wj = part, business_day(self.now), monotonic()
+    def source_value(self, *parts):
+        self.context._wj = {"parts": parts}, business_day(self.now), monotonic()
 
     def test_match_mismatch_acknowledgement_survives_unavailable_and_no_repeated_event(self):
         self.source_value("toy-abc")
@@ -53,7 +54,7 @@ class ContextTest(TestCase):
         first = self.context.state()
         self.assertEqual((first["status"], first["model_id"], first["part_id"]), ("mismatch", "65", "stand"))
         self.assertEqual(first["alert"], self.context.state()["alert"])
-        self.source_value(None)
+        self.source_value()
         offline = self.context.state()
         self.assertEqual((offline["status"], offline["alert"], offline["recipe_version"]),
                          ("unavailable", first["alert"], 2))
@@ -73,6 +74,20 @@ class ContextTest(TestCase):
                     "accepted": 2, "duplicates": 0, "max_seq": 2}
         acknowledge(self.ledger, batch, response, self.now)
         self.assertIsNone(stage_batch(self.ledger))
+
+    def test_both_simultaneous_parts_match_and_other_part_requires_confirmation(self):
+        self.source_value("PAIR-B", "TOY-ABC")
+        first = self.context.state()
+        self.assertEqual((first["status"], first["recipe_version"], first["wj_parts"]),
+                         ("match", 2, ["PAIR-B", "TOY-ABC"]))
+        self.context.source.current = lambda now: {"part": "pair-b", "model": "65", "lane": "B"}
+        self.assertEqual(self.context.state()["status"], "match")
+        self.assertIsNone(stage_batch(self.ledger))
+        self.context.source.current = lambda now: {"part": "OTHER", "model": "65", "lane": "B"}
+        mismatch = self.context.state()
+        self.assertEqual(mismatch["status"], "mismatch")
+        self.assertIsNone(mismatch["recipe_version"])
+        self.assertEqual(mismatch["alert"]["wj_part"], "PAIR-B, TOY-ABC")
 
     def test_late_wj_value_and_unregistered_barcode_cannot_choose_wj_recipe(self):
         self.context.source.current = lambda now: {"part": "UNKNOWN", "model": "65"}
@@ -110,7 +125,14 @@ class ContextTest(TestCase):
         self.addCleanup(stop)
         client = WJClient(SimpleNamespace(server=f"http://127.0.0.1:{server.server_port}",
                                           station_id="demo-vision", token="synthetic-test"))
-        self.assertEqual(client.current(self.now), "ABC")
+        self.assertEqual(client.current(self.now)["parts"], ("ABC",))
+        payload.update(parts=["ABC", "DEF"], part_no=None, injection_machine_number=4, model_name="Model X")
+        plan = client.current(self.now)
+        self.assertEqual((plan["parts"], plan["machine_number"], plan["model_name"]),
+                         (("ABC", "DEF"), 4, "Model X"))
+        payload["parts"] = ["ABC", None]
+        self.assertIsNone(client.current(self.now))
+        payload["parts"] = ["ABC", "DEF"]
         payload["station_id"] = "another-station"
         self.assertIsNone(client.current(self.now))
         payload["station_id"] = "demo-vision"

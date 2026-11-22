@@ -3,27 +3,21 @@
 from contextlib import closing
 from datetime import datetime, timedelta
 from hashlib import sha256
-from http.client import HTTPException
 import json
 from pathlib import Path
-import re
 import sqlite3
 from threading import Event, Lock, Thread
 from time import monotonic
-from urllib.error import URLError
-from urllib.request import ProxyHandler, Request, build_opener
 
-from field_agent.protocol import CONTRACT, SHANGHAI, business_day, timestamp
-from field_agent.transport import DeliveryError, _NoRedirect, _json_response, normalize_server_url
+from field_agent.protocol import SHANGHAI, business_day, timestamp
+from field_agent.production_context import normalize_part
 from field_replacement.barcode.part_registry import PartRegistry, rules_for
 from field_replacement.vision.settings import local_info
 
 from .recipe import RecipeError
 
 
-CONTEXT_PATH = "/api/field/v1/production-context/"
 MAX_SCAN_AGE = timedelta(minutes=30)
-PART_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", re.ASCII)
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS vision_context_alert (
   id INTEGER PRIMARY KEY, signature TEXT NOT NULL, barcode_part TEXT NOT NULL, wj_part TEXT NOT NULL,
@@ -31,13 +25,6 @@ CREATE TABLE IF NOT EXISTS vision_context_alert (
 )
 """
 LATCH = "CREATE TABLE IF NOT EXISTS vision_context_latch (id INTEGER PRIMARY KEY CHECK(id=1), signature TEXT NOT NULL)"
-
-
-def _part(value):
-    if not isinstance(value, str):
-        return None
-    value = value.strip()
-    return value if PART_PATTERN.fullmatch(value) else None
 
 
 def _bounded(path, cap):
@@ -95,34 +82,11 @@ class BarcodeSource:
             code, recorded_model, lane = recent
             rule = self._rules().get_part_rule(code)
             if (not rule or str(rule.get("size")) != str(recorded_model)
-                    or not rule.get("enabled", True) or not _part(rule.get("part_no"))):
+                    or not rule.get("enabled", True) or not normalize_part(rule.get("part_no"))):
                 return None
             return {"part": rule["part_no"], "model": str(rule["size"]), "lane": lane}
         except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
             return None
-
-
-class WJClient:
-    def __init__(self, connection):
-        self.origin = normalize_server_url(connection.server)
-        self.station_id = connection.station_id
-        self.authorization = "WJField " + connection.token
-        self.opener = build_opener(ProxyHandler({}), _NoRedirect())
-
-    def current(self, now):
-        request = Request(self.origin + CONTEXT_PATH, headers={
-            "Accept": "application/json", "Authorization": self.authorization,
-        }, method="GET")
-        try:
-            with self.opener.open(request, timeout=1.5) as response:
-                data = _json_response(response)
-        except (URLError, OSError, HTTPException, DeliveryError, ValueError):
-            return None
-        if (data.get("station_id") != self.station_id or data.get("contract") != CONTRACT
-                or data.get("business_date") != business_day(now) or data.get("status") != "current"
-                or data.get("source") != "injection_plan_mes_shots"):
-            return None
-        return _part(data.get("part_no"))
 
 
 def _alert(row):
@@ -140,7 +104,8 @@ class ComparisonJournal:
             db.execute(LATCH)
 
     def _event(self, db, row, now, reason, name=None):
-        detail = {"alert_id": str(row["id"]), "barcode_part_no": row["barcode_part"], "wj_part_no": row["wj_part"]}
+        detail = {"alert_id": str(row["id"]), "barcode_part_no": row["barcode_part"],
+                  "wj_part_no": row["wj_part"][:256]}
         if name:
             detail["operator_name"] = name
         self.ledger.append(db, {
@@ -148,10 +113,11 @@ class ComparisonJournal:
             "reason": reason, "occurred_at": timestamp(now), "part_no": row["barcode_part"], "detail": detail,
         })
 
-    def observe(self, barcode_part, wj_part, now):
-        if not barcode_part or not wj_part:
+    def observe(self, barcode_part, wj_parts, now):
+        if not barcode_part or not wj_parts:
             return
-        mismatch = barcode_part.casefold() != wj_part.casefold()
+        wj_part = ", ".join(wj_parts)
+        mismatch = barcode_part.casefold() not in {part.casefold() for part in wj_parts}
         signature = json.dumps([business_day(now), barcode_part.upper(), wj_part.upper()]) if mismatch else ""
         with self.ledger.read() as db:
             previous = db.execute("SELECT signature FROM vision_context_latch WHERE id=1").fetchone()
@@ -192,10 +158,11 @@ class ComparisonJournal:
 class StationContext:
     """WJ polling stays off the inspection request path and never selects a recipe."""
 
-    def __init__(self, source, store, journal, client=None, *, now=None, poll_seconds=15):
+    def __init__(self, source, store, journal, client=None, *, now=None, poll_seconds=15, manual_selection=False):
         self.source, self.store, self.journal, self.client = source, store, journal, client
         self.now = now or (lambda: datetime.now(SHANGHAI))
         self.poll_seconds = poll_seconds
+        self.manual_selection = manual_selection and source is None
         self._wj = None, None, 0.0
         self._stop = Event()
         self._thread = None
@@ -233,20 +200,23 @@ class StationContext:
         now = self.now()
         local = self.source.current(now) if self.source else None
         barcode_part = None if local is None else local["part"]
-        wj_part, day, read_at = self._wj
+        plan, day, read_at = self._wj
         if day != business_day(now) or monotonic() - read_at > self.poll_seconds * 2:
-            wj_part = None
+            plan = None
+        wj_parts = plan["parts"] if plan else ()
         model_id, part_id, recipe_version, side = self._select(local)
         alert = None
         error = None
         try:
-            self.journal.observe(barcode_part, wj_part, now)
+            self.journal.observe(barcode_part, wj_parts, now)
             alert = self.journal.active()
         except (OSError, sqlite3.Error):
             error = "context_log_unavailable"
-        status = ("unavailable" if not wj_part else "unselected" if not barcode_part
-                  else "match" if wj_part.casefold() == barcode_part.casefold() else "mismatch")
-        return {"status": status, "barcode_part": barcode_part, "wj_part": wj_part, "model_id": model_id,
+        status = ("unavailable" if not wj_parts else "unselected" if not barcode_part
+                  else "match" if barcode_part.casefold() in {part.casefold() for part in wj_parts} else "mismatch")
+        return {"status": status, "barcode_part": barcode_part, "wj_parts": list(wj_parts),
+                "wj_part": ", ".join(wj_parts) or None, "model_id": model_id,
+                "manual_selection": self.manual_selection,
                 "part_id": part_id, "recipe_version": recipe_version, "side": side, "alert": alert,
                 "alert_id": alert["id"] if alert else None, "acknowledged": status == "mismatch" and not alert and not error,
                 "error": error}
@@ -255,3 +225,17 @@ class StationContext:
         name = actor if isinstance(actor, str) else getattr(actor, "name", None) or getattr(actor, "actor", None)
         self.journal.acknowledge(alert_id, name, self.now())
         return self.state()
+
+    def record_preview(self, decision, part_number):
+        result = decision["result"]
+        verdict = result["overall"]
+        items = {key: {field: value[field] for field in ("status", "reason") if field in value}
+                 for key, value in list(result.get("items", {}).items())[:12]}
+        with self.journal.ledger.transaction() as db:
+            self.journal.ledger.append(db, {
+                "app": "vision_backcover", "type": "vision.cycle", "mode": "preview",
+                "result": {"OK": "ok", "NG": "ng"}.get(verdict, "info"),
+                "reason": "vision_preview_completed", "occurred_at": timestamp(self.now()),
+                "part_no": part_number or None, "ref": {"source_key": f"preview:{decision['record_id']}"},
+                "detail": {"slot": result["slot"], "capture_source": "imported", "items": items},
+            })

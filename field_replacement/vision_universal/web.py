@@ -35,12 +35,21 @@ ACTION_ROLES = {
     **{op: {"quality"} for op in ("approve", "apply", "rollback")},
     **{op: ROLES for op in ("inspect", "feedback")},
     "acknowledge_wj": {"operator", "engineer", "quality"},
+    **{f"interview_{op}": ENGINEERING for op in (
+        "list", "new", "state", "answer", "back", "continue", "review", "prepare", "sample",
+        "suggest", "position", "undo_position", "teach", "more", "validate", "edit",
+    )},
+    "interview_activate": {"quality"},
+    "interview_rollback": {"quality"},
 }
 ASSETS = Path(__file__).with_name("web")
 STATIC = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/assets/app.css": ("app.css", "text/css; charset=utf-8"),
     "/assets/app.js": ("app.js", "text/javascript; charset=utf-8"),
+    "/interview": ("interview.html", "text/html; charset=utf-8"),
+    "/assets/interview.css": ("interview.css", "text/css; charset=utf-8"),
+    "/assets/interview.js": ("interview.js", "text/javascript; charset=utf-8"),
 }
 
 
@@ -299,14 +308,16 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def serve(workspace, accounts, port, comparison_root=None, *, field_mode=False,
-          station_context=None, picpath=None, default_language="ko", on_listening=None):
+          station_context=None, picpath=None, default_language="ko", on_listening=None,
+          interview_replay_workspace=None):
     import cv2
     from .web_app_adapter import Workbench
 
     cv2.setNumThreads(1)
     auth = None if field_mode else Auth(accounts)
     application = Workbench(workspace, comparison_root, field_mode=field_mode,
-                            station_context=station_context, picpath=picpath)
+                            station_context=station_context, picpath=picpath,
+                            interview_replay_workspace=interview_replay_workspace)
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         server.auth = auth
         server.field_identity = Identity("local-pc", "field", pc_name=gethostname()) if field_mode else None
@@ -329,6 +340,7 @@ def main():
     access.add_argument("--accounts", type=Path)
     access.add_argument("--field-mode", action="store_true", help="Allow confirmation from this PC without an account")
     local.add_argument("--comparison-root", type=Path, help="Local directory of read-only comparison bundles")
+    local.add_argument("--interview-replay-workspace", type=Path, help="Local USB replay evidence for the 65 comparison")
     local.add_argument("--port", type=int, default=8765)
     local.add_argument("--lang", choices=("ko", "zh"), default="ko")
     account = commands.add_parser("account", help="Provision a local password verifier")
@@ -339,7 +351,8 @@ def main():
     if args.command == "serve":
         try:
             serve(args.workspace, args.accounts, args.port, args.comparison_root,
-                  field_mode=args.field_mode, default_language=args.lang)
+                  field_mode=args.field_mode, default_language=args.lang,
+                  interview_replay_workspace=args.interview_replay_workspace)
         except KeyboardInterrupt:
             return
     else:

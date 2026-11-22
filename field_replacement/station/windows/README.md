@@ -1,0 +1,54 @@
+# WJ 생산 검사 스테이션 0.4.0 · 설치와 이전
+
+Windows 10 x64에서 기존 현장 앱을 모듈별 프로세스로 실행하는 로컬 설치본이다. 카메라 직접 운전과 PLC 출력은 비활성이다. 본 설치본의 ZIP과 스크립트 해시는 `SHA256SUMS`에서 대조한다. 0.3.4/0.3.2b 설치와 운영 원본은 별도 경로에 보관한다.
+
+## 1. 이전 준비
+
+1. 기존 앱의 판정과 인쇄·재리딩 대기가 끝났는지 확인한다. 인쇄 예약·시리얼·스캔이 남아 있으면 기존 앱에서 먼저 처리한다. 작업을 기록하고 해당 PC에서 서로 다른 버전을 동시에 실행하지 않는다.
+2. 기존 설치의 `verify.ps1` 계열과 그 설치의 신뢰할 해시를 확인한다. 원본 업체 프로그램과 현장 대체판을 각각 보존한다. 중지한 상태에서 기존 설치 설정, 원장, 데이터베이스 및 필요한 SQLite 사이드카를 승인된 별도 로컬 저장소로 일관되게 백업한다. 계량의 시리얼 발급 원장·기존 DB 경로·인쇄 규칙은 변경하지 않는다.
+3. 기존 `data` 경로를 표로 기록한다. 0.3.4 바코드는 그 설치의 `data`, 비전 레시피는 `data\vision-universal`, 동반 모니터는 `data\vision`, 0.3.2b 계량은 그 설치의 `data`다. 작업자가 기존 앱에서 사용하던 권한으로 계속 열 수 있어야 한다. `BarcodeData`를 넘기면 설치 도구는 이 경로 아래 이미 있는 비전 레시피를 그대로 연결한다. 바코드와 별도로 이전할 때는 기존 비전 레시피 위치를 `VisionData`로 명시한다. 필드 설치는 이 데이터의 이름을 바꾸거나 토큰·DB를 복사하지 않고, 절대 경로를 새 코드 모듈에 연결한다. 원래 앱의 중지·활성화 상태가 그대로 필요하다. 새 PC에서 바코드나 계량의 원본 인계 경로가 아직 없으면 승인된 각 앱의 설치·장치 인계 절차를 먼저 완료한다.
+
+## 2. 설치 · 安装
+
+확인한 ZIP과 스크립트를 PC의 로컬 고정 드라이브에 두고 관리자 PowerShell을 연다. `InstallRoot`는 기존 설치와 다른 짧은 경로여야 하고 부모 폴더는 기존 고정 드라이브 폴더다. `OperatorSid`는 기존 현장 로그인 사용자의 SID다. `PackageSha256`에는 승인받은 외부 SHA-256을 넣는다.
+
+```powershell
+.\install.ps1 -InstallRoot $NewRoot -PackageZip $VerifiedZip -PackageSha256 $TrustedSha256 `
+  -OperatorSid $OperatorSid -Preset vision_barcode -BarcodeData $ExistingBarcodeData
+.\verify.ps1 -InstallRoot $NewRoot -SelfTest
+```
+
+| 프리셋 인수 | 기본 설치 코드 | 추가 입력 |
+| --- | --- | --- |
+| `barcode` | 바코드 | `BarcodeData` |
+| `vision` | 비전 | `VisionData`를 생략하면 새 로컬 데이터 폴더를 사용한다. 동반 모니터가 필요하면 `-Modules vision,companion`과 `CompanionData` |
+| `vision_barcode` | 비전·바코드 | `BarcodeData`, 필요 시 동반 모니터와 해당 데이터 |
+| `weigh` | 계량·인쇄·재리딩 | `WeighData` |
+| `vision_weigh` | 비전·계량·인쇄·재리딩 | `WeighData`, 필요 시 동반 모니터와 해당 데이터 |
+| `custom` | `-Modules`에 열거한 모듈 | 각 모듈의 기존 데이터 |
+
+모듈 릴리스와 경로 표는 관리자 소유다. `station-data`만 현장 사용자에게 수정 권한을 준다. `start-station.cmd`는 자동 시작을 등록하지 않는다. 현장 사용자는 설치 확인 후 이 파일로 로컬 셸을 연다. 현장 연결 시험에서 스캐너 COM, 저울, 카메라 시리얼, 프린터를 확인한 뒤 기존 장치 제어 규칙대로 진행한다.
+
+제품 이름·설비·프리셋·기본 언어는 WJ에서 스테이션을 관리하는 오너가 정한다. 설치 시 선택은 PC에 어떤 코드 모듈을 둘지 정하기 위한 것이다. 중앙 설정이 배포되기 전 승인된 로컬 대체 설정이 필요할 때만 오너가 설치 명령에 `-StationId $StationId -Language $Language`를 넣는다. WJ 등록 자료는 오너만 취급한다. 설치 도구는 계정이나 토큰을 읽거나 발급하지 않고 WJ 설정을 변경하지 않는다.
+
+오너가 셸을 닫은 상태에서 이미 승인된 WJ 연결 JSON을 제조 PC의 로컬 보호 경로에서 가져온다. 다음 명령은 값 대신 파일 경로를 전달하고 기존 현장 에이전트의 가져오기 코드를 사용한다. 오너는 가져온 뒤 등록 원본을 승인된 보호 저장소에 보관한다.
+
+```powershell
+$ShellPython = Join-Path $NewRoot 'releases\shell\0.4.0\python\python.exe'
+$StationData = Join-Path $NewRoot 'station-data'
+& $ShellPython -I -B -c 'import sys; from field_agent.config import configure; configure(sys.argv[1], sys.argv[2])' $StationData $OwnerConnectionFile
+```
+
+## 3. 모듈 업데이트·되돌리기 · 模块更新和回退
+
+업데이트 대상 앱의 작업을 마친 뒤 셸의 모듈 중지 메뉴로 대상만 종료한다. 같은 모듈 데이터에 쓰는 기존 앱도 닫는다. 설치 도구는 새 모듈을 별도 폴더에 검증해 놓고 경로 표 한 건을 교체한다. 경로 표를 다시 읽으려면 `start-station.cmd`로 실행한 셸만 닫았다가 열고 대상 모듈을 시작한다. 다른 모듈은 기존 프로세스를 계속 쓰며, 새 셸이 프로세스 ID와 생성 시각을 대조해 인계한다. 이어 대상 모듈이 새 버전을 참조하는지 확인한다.
+
+```powershell
+.\install.ps1 -InstallRoot $NewRoot -PackageZip $NextZip -PackageSha256 $NextSha256 -Module vision
+.\verify.ps1 -InstallRoot $NewRoot
+.\rollback.ps1 -InstallRoot $NewRoot -Module vision
+```
+
+모듈 되돌리기는 이미 설치한 모듈의 이전 검증된 코드만 대상으로 하며 기존 데이터를 계속 참조한다. 첫 통합 설치에서 원래 0.3.4/0.3.2b로 복귀할 때는 새 셸과 새 모듈을 모두 정상 종료한 뒤 모듈 인수 없이 `rollback.ps1`을 실행한다. 셸 바로가기를 보존 폴더로 옮긴다. 원래 현장 앱을 원래 승인된 직전 방법으로 연다. 진행 중 부품, 다음 발급 시리얼, 새 인쇄 대기와 큐를 먼저 대조한다.
+
+본 패키지 ZIP의 해시·내용·선택 규칙은 로컬에서 검증한다. Windows 설치 및 실제 스테이션에서의 장치 확인은 별도 현장 절차다.

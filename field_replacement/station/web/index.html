@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>WJ 생산 검사 스테이션</title>
+  <link rel="stylesheet" href="/assets/station.css">
+  <script src="/assets/station.js" defer></script>
+</head>
+<body>
+  <header class="shell-header">
+  <div class="topbar">
+    <div class="brand">
+      <span class="wordmark" aria-hidden="true">WJ</span>
+      <div>
+        <span class="brand-title" id="brand-title">생산 검사 스테이션</span>
+        <span class="brand-secondary" id="brand-secondary" lang="zh">生产检测工作站</span>
+      </div>
+    </div>
+    <nav class="top-actions" id="shell-nav" aria-label="스테이션 화면">
+      <button type="button" class="tab selected" id="operator-tab">작업 화면</button>
+      <button type="button" class="tab" id="setup-tab">설정</button>
+      <div class="language" id="language-options" role="group" aria-label="언어">
+        <button type="button" id="lang-ko" lang="ko" aria-label="한국어" aria-pressed="true">한국어</button>
+        <button type="button" id="lang-zh" lang="zh" aria-label="简体中文" aria-pressed="false">中文</button>
+      </div>
+    </nav>
+  </div>
+  <div id="wj-context" class="wj-context"></div>
+  </header>
+  <main id="main" class="frame">
+    <div id="identity" class="identity"></div>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+    <section id="operator" aria-labelledby="operator-title">
+      <div class="work-heading"><h1 id="operator-title">작업 화면</h1><p id="operator-context"></p></div>
+      <div id="module-panels" class="module-panels"></div>
+      <section class="paper ledger" id="ledger" aria-labelledby="ledger-title">
+        <div class="section-head">
+          <h2 id="ledger-title">부품별 기록</h2>
+          <span id="ledger-summary" class="subtle"></span>
+        </div>
+        <div id="records"></div>
+      </section>
+    </section>
+    <section id="setup" aria-labelledby="setup-title" hidden>
+      <div class="work-heading"><h1 id="setup-title">스테이션 설정</h1></div>
+      <div class="paper setup-paper" id="wizard"></div>
+      <section id="revision-history" class="paper history" aria-labelledby="history-title" hidden>
+        <div class="section-head"><h2 id="history-title">설정 변경 이력</h2></div>
+        <div id="history-rows"></div>
+      </section>
+    </section>
+  </main>
+</body>
+</html>

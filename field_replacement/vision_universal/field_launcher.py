@@ -82,7 +82,8 @@ def serve_field(data, port, *, open_browser=True):
     from field_replacement.vision.settings import VISION_CONFIG, load as load_vision, local_info
     from .onboarding import Registry
     from .picpath import PicPath
-    from .station_context import BarcodeSource, ComparisonJournal, StationContext, WJClient
+    from field_agent.production_context import WJClient
+    from .station_context import BarcodeSource, ComparisonJournal, StationContext
     from .web import serve
 
     data = Path(data).resolve(strict=True)
@@ -155,12 +156,72 @@ def serve_field(data, port, *, open_browser=True):
               on_listening=on_listening)
 
 
+def serve_managed(data, config_path, port):
+    from field_agent.config import station_lock
+    from field_agent.ledger import Ledger
+    from field_agent.production_context import LocalPlanSource
+    from field_agent.protocol import STATION_ID
+    from field_pilot.diagnostics import bounded_json
+    from field_replacement.common import read_settings
+    from field_replacement.vision.settings import VISION_CONFIG, load as load_vision, local_info
+    from .onboarding import Registry
+    from .picpath import PicPath
+    from .station_context import BarcodeSource, ComparisonJournal, StationContext
+    from .web import serve
+
+    workspace = data.resolve(strict=True)
+    local_info(workspace, directory=True)
+    local_info(config_path)
+    config = bounded_json(config_path, 8192)
+    if (set(config) != {"station_id", "language", "barcode_data", "companion_data"}
+            or not STATION_ID.fullmatch(config["station_id"]) or config["language"] not in ("ko", "zh")):
+        raise ValueError("Invalid managed vision setup")
+    stop_file = workspace / "stop.request"
+    if stop_file.exists():
+        raise ValueError("Managed vision is stopped")
+    barcode = None
+    if config["barcode_data"]:
+        barcode_data = Path(config["barcode_data"])
+        native = read_settings(barcode_data, "barcode")
+        barcode = BarcodeSource(native["legacy_root"], barcode_data)
+    picpath = None
+    if config["companion_data"]:
+        companion_data = Path(config["companion_data"])
+        if (companion_data / VISION_CONFIG).is_file():
+            legacy = load_vision(companion_data).legacy_exe.parent
+            if (legacy / "config.ini").is_file():
+                picpath = PicPath(legacy / "config.ini", workspace)
+    plan = LocalPlanSource(config_path.parent / "wj-station-context.json", config["station_id"])
+    done = Event()
+
+    def listen(server):
+        def watch():
+            while not done.wait(.5):
+                if stop_file.exists():
+                    server.shutdown()
+                    return
+        Thread(target=watch, daemon=True, name="managed-vision-stop").start()
+
+    with ExitStack() as resources:
+        resources.enter_context(station_lock(workspace))
+        ledger = Ledger(workspace / "station-vision-events.sqlite3", config["station_id"])
+        resources.callback(ledger.close)
+        store = Registry(workspace, field_mode=True)
+        context = StationContext(barcode, store, ComparisonJournal(ledger), plan, manual_selection=True)
+        context.start()
+        resources.callback(context.close)
+        resources.callback(done.set)
+        comparison = workspace / "comparison-recipes"
+        serve(workspace, None, port, comparison if comparison.is_dir() else None, field_mode=True,
+              station_context=context, picpath=picpath, default_language=config["language"], on_listening=listen)
+
+
 def selftest():
     import cv2
     import numpy as np
 
     from .engine import frame_for
-    from .station_context import CONTEXT_PATH
+    from field_agent.production_context import CONTEXT_PATH
     from .web_app_adapter import Workbench  # Verify installed imports as well as wheel loading.
 
     if frame_for(np.zeros((16, 16), dtype=np.uint8), (16, 16)).shape != (16, 16) or not CONTEXT_PATH or Workbench is None:
@@ -175,6 +236,7 @@ def main(argv=None):
     parser.add_argument("--port", type=int, default=FIELD_PORT)
     parser.add_argument("--selftest", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
+    parser.add_argument("--managed-setup", type=Path)
     args = parser.parse_args(argv)
     if not args.selftest and (args.data_dir is None or not 1024 <= args.port <= 65535):
         parser.error("Choose a local data directory and port")
@@ -185,7 +247,10 @@ def main(argv=None):
         else:
             if os.name == "nt":
                 _windows_limit()
-            serve_field(args.data_dir, args.port, open_browser=not args.no_browser)
+            if args.managed_setup:
+                serve_managed(args.data_dir, args.managed_setup, args.port)
+            else:
+                serve_field(args.data_dir, args.port, open_browser=not args.no_browser)
     except (OSError, ValueError, RuntimeError) as error:
         print(str(error), file=sys.stderr)
         return 2

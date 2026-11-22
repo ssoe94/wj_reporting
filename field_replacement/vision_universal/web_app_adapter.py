@@ -4,6 +4,7 @@ from collections import defaultdict
 from dataclasses import replace
 import json
 from pathlib import Path
+import sqlite3
 
 from .recipe import RecipeError, contained_file, identify, identifier, validate_recipe
 from .web import uploaded_image
@@ -48,7 +49,8 @@ def _recipe_view(recipe, engineering):
                 ]},
                 "items": [
                     {**item, "params": {field: value for field, value in item["params"].items()
-                                        if field in ("expected_class", "defect_classes", "defects")}}
+                                        if field in ("expected_class", "defect_classes", "defects",
+                                                     "planned_defects", "placement_tolerance")}}
                     for item in slot["items"]
                 ],
             } for key, slot in recipe["slots"].items()
@@ -115,7 +117,9 @@ def _sample_metadata(row):
 
 
 class Workbench:
-    def __init__(self, workspace, comparison_root=None, *, field_mode=False, station_context=None, picpath=None):
+    def __init__(self, workspace, comparison_root=None, *, field_mode=False, station_context=None, picpath=None,
+                 interview_replay_workspace=None):
+        from .interview import Interview
         from .onboarding import Registry
 
         self.field_mode = field_mode
@@ -123,6 +127,17 @@ class Workbench:
         self.comparisons = _comparison_catalog(comparison_root)
         self.station_context = station_context
         self.picpath = picpath
+        self.interview = Interview(self.store, comparison_root=comparison_root,
+                                   replay_workspace=interview_replay_workspace, barcode=self._barcode_catalog)
+
+    def _barcode_catalog(self):
+        source = getattr(self.station_context, "source", None)
+        if source is None or not hasattr(source, "_rules"):
+            return []
+        try:
+            return source._rules().part_rules
+        except (OSError, ValueError, KeyError, TypeError, sqlite3.Error):
+            return []
 
     def current_station(self):
         return self.station_context.state() if self.station_context is not None else {"status": "unselected"}
@@ -147,7 +162,7 @@ class Workbench:
         slot = identifier(values["slot"], "camera slot")
         version = _version(values["version"])
         part_number = values.get("part_number", "")
-        if self.field_mode:
+        if self.field_mode and not getattr(self.station_context, "manual_selection", False):
             station = self.current_station()
             selected = (station.get("model_id"), station.get("part_id"))
             part_number = station.get("barcode_part")
@@ -158,8 +173,14 @@ class Workbench:
         if part_number:
             identifier(part_number, "part number")
         content = self._image_input(values)
-        return self.store.inspect(pair, slot, content, part_number, identity,
-                                  expected_version=version, verify_shape=self.field_mode)
+        decision = self.store.inspect(pair, slot, content, part_number, identity,
+                                      expected_version=version, verify_shape=self.field_mode)
+        if hasattr(self.station_context, "record_preview"):
+            try:
+                self.station_context.record_preview(decision, part_number)
+            except (OSError, ValueError, sqlite3.Error):
+                pass
+        return decision
 
     def state(self, identity, query):
         field_operator = self.field_mode and query.get("view") == "operator"
@@ -170,7 +191,8 @@ class Workbench:
         revision = None
         versions = []
         station = self.current_station() if field_operator else None
-        if field_operator:
+        barcode_selection = field_operator and not station.get("manual_selection")
+        if barcode_selection:
             candidate = (station.get("model_id"), station.get("part_id"))
             pair = candidate if candidate in by_key else None
         elif query.get("model_id"):
@@ -184,7 +206,7 @@ class Workbench:
             if not engineering:
                 versions = [row for row in versions if row["active"]]
             permitted = {row["version"] for row in versions}
-            if query.get("version") and not field_operator:
+            if query.get("version") and not barcode_selection:
                 version = _version(query["version"])
                 if version not in permitted:
                     raise PermissionError("This recipe version is unavailable")
@@ -228,6 +250,10 @@ class Workbench:
 
     def action(self, identity, values):
         action = values["action"]
+        if action.startswith("interview_"):
+            return self.interview.action(identity, values,
+                                         lambda slot: self._image_input({**values, "slot": slot}),
+                                         picpath=self.picpath is not None)
         if action == "register":
             recipe = values["recipe"]
             model, _, _ = identify(recipe)

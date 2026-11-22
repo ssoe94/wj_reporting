@@ -234,7 +234,7 @@ async function mutate(action, extra = {}, next = null) {
 }
 
 function selectors() {
-  if (inField() && view === "operator") return "";
+  if (inField() && view === "operator" && !station?.manual_selection) return "";
   const models = [["", tr("choose")], ...(data.catalog || []).map((row) => [modelKey(row), name(row)])];
   const revisions = (data.versions || []).filter((row) => view !== "operator" || row.active).map((row) => [String(row.version), "v" + row.version + (row.active ? " · " + tr("active") : "")]);
   return '<div class="select-recipe">' + select("selectExisting", "lookup", models, selected.model_id ? modelKey(selected) : "") +
@@ -972,7 +972,8 @@ function renderOperator() {
     h(recipe ? name(recipe) : tr("noActive")) + (active ? " · v" + active.version : "") + "</p></div>" +
     (result ? '<div class="small-text"><span>' + h(tr("elapsed")) + "</span><p><strong style=\"font-size:20px\">" +
       h(number(result.elapsed_ms)) + " ms</strong></p></div>" : "") + "</div>";
-  if (!active || !recipe) return current + (inField() ? '<p>' + h(tr(station?.barcode_part ? "noBarcodeRecipe" : "noBarcode")) + "</p>" : "");
+  if (!active || !recipe) return current + (inField() && !station?.manual_selection
+    ? '<p>' + h(tr(station?.barcode_part ? "noBarcodeRecipe" : "noBarcode")) + "</p>" : "");
   const inspect = form("run","inspect-form",formGrid(select("slot","slot",slotOptions(recipe)) +
     (inField() ? "" : input("partNumber","part_number","", "maxlength=64")) +
     fileInput(!data.picpath), inField() ? "" : "three") + originalControl(),
