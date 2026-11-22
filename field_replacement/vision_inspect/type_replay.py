@@ -19,10 +19,12 @@ TYPE_RESULT_COLUMNS = (
 TYPE_RESULTS = ("OK", "NG", "undetermined", "not_inspected")
 
 
-def inspection_result(validity, assessment, type_result):
+def inspection_result(validity, assessment, type_result, orientation_status=None):
+    if validity == "framed" and orientation_status == "NG":
+        return "NG"
     if validity != "normal":
         return "retake"
-    if type_result == "NG" or any(item.status in {"missing", "misplaced"} for item in assessment.values()):
+    if orientation_status not in {None, "OK"} or type_result == "NG" or any(item.status in {"missing", "misplaced"} for item in assessment.values()):
         return "NG"
     if type_result == "OK" and all(item.status == "present" for item in assessment.values()):
         return "OK"
@@ -30,6 +32,8 @@ def inspection_result(validity, assessment, type_result):
 
 
 def comparison(validity, our, vendor):
+    if validity == "framed":
+        return "orientation_without_item_pose"
     if validity != "normal" or our == "not_inspected":
         return "capture_invalid"
     if our == "undetermined":

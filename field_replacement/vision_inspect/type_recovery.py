@@ -102,6 +102,6 @@ class TypePoseRecovery:
         if decision.type_result != "NG" or decision.actual_type != self.opposite:
             return None
         capture = CaptureCheck("normal", "single_bracket_confirmed_after_opposite_shape",
-                               prior_capture.support, prior_capture.bright_area)
+                               prior_capture.support, prior_capture.bright_area, prior_capture.body_complete)
         return RecoveredTypePose(capture, matrix, {**alternate, "source_is_mirrored": True},
                                  decision, physical_patch)

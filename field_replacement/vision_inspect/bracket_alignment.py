@@ -268,6 +268,14 @@ class BracketAligner:
         corners[:, 1] += dy
         return corners @ pose.T
 
+    def map_points(self, pose, points):
+        """Map aligned landmark centers through the observed piecewise pose."""
+        points = np.asarray(points, dtype=float).copy()
+        dx, dy = self._corrections(points[:, 1], self._last_offsets)
+        points[:, 0] += dx
+        points[:, 1] += dy
+        return points @ pose[:, :2].T + pose[:, 2]
+
     def fully_visible(self, pose, box):
         """Check an item box using the last successful frame's local registration."""
         return self._last_offsets is not None and _limits(

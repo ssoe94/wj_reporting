@@ -40,6 +40,7 @@ class CaptureCheck:
     reason: str
     support: int = 0
     bright_area: int = 0
+    body_complete: bool = False
 
 
 def components(mask, minimum_area, minimum_height, minimum_width, measure_top=False):
@@ -77,6 +78,32 @@ def arriving_chain(dark, highlights):
                    and second.height >= 18 and second.width <= 16 for second in highlights):
                 return True
     return False
+
+
+def complete_bracket_in_station(bracket, belt_width):
+    """Provide framing evidence without interpreting any fitted item or face."""
+    fragments = sorted((part for part in bracket if part.height >= 45 and part.area >= 650), key=lambda r: r.y)
+    if len(fragments) == 1:
+        part = fragments[0]
+    elif len(fragments) == 2:
+        first, last = fragments
+        gap = last.y - first.end
+        overlap = min(first.x + first.width, last.x + last.width) - max(first.x, last.x)
+        # A specular band can break the dark outline. Require a single,
+        # strongly overlapping axial footprint with only a narrow gap.
+        if (not 0 <= gap <= 28 or max(first.height, last.height) > 120
+                or overlap < .65 * min(first.width, last.width)):
+            return False
+        x = min(first.x, last.x)
+        right = max(first.x + first.width, last.x + last.width)
+        part = Component(x, first.y, right - x, last.end - first.y, first.area + last.area)
+    else:
+        return False
+    center_y = part.y + part.height / 2
+    return (160 <= part.height <= 202 and 15 <= part.width <= 88
+            and 8 <= part.area / part.height <= 31
+            and 7 <= part.y and part.end <= 248 and 96 <= center_y <= 150
+            and 3 <= part.x and part.x + part.width <= belt_width - 3)
 
 
 class CaptureGate:
@@ -131,13 +158,14 @@ class CaptureGate:
             return CaptureCheck("no_product", "no_bracket_foreground", bright_area=max_bright)
         if arriving_chain(bracket, highlights):
             return CaptureCheck("overlap", "connected_or_in_line_bracket_foreground", len(bracket), max_bright)
-        return CaptureCheck("pending", "bracket_foreground_detected", len(bracket), max_bright)
+        return CaptureCheck("pending", "bracket_foreground_detected", len(bracket), max_bright,
+                            complete_bracket_in_station(bracket, belt.shape[1]))
 
     def confirm(self, initial, registration, all_crops_visible):
         if initial.state != "pending":
             return initial
         regions = registration.get("region_valid", {})
-        kwargs = {"support": initial.support, "bright_area": initial.bright_area}
+        kwargs = {"support": initial.support, "bright_area": initial.bright_area, "body_complete": initial.body_complete}
         if ("upper_socket_adjacent_structure" in registration.get("region_reasons", {}).values()
                 or registration["reason"] in {"multiple_bracket_poses", "upper_socket_clearance_not_confirmed"}):
             return CaptureCheck("overlap", "neighboring_bracket_structure", **kwargs)
