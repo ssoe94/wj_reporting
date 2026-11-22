@@ -1158,6 +1158,7 @@ for (const element of document.querySelectorAll("[data-language]")) {
     const snapshot = preservedControls();
     lang = element.dataset.language;
     const preference = {language: lang};
+    notify("");
     render();
     restoreControls(snapshot);
     localeWrites = localeWrites.then(() => api("/api/preferences", preference)).catch(() => {
