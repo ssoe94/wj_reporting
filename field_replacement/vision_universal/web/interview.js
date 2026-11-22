@@ -3,12 +3,30 @@
 const T = {
   begin:["무엇을 등록할까요?","要登记什么？"], intro:["질문에 답하면 필요한 사진과 순서를 정해 드립니다.","回答问题后会得到所需照片及拍摄顺序。"],
   new:["새 부품 등록","登记新部件"], resume:["이어서 하기","继续登记"], history:["저장된 작업","已保存的工作"],
+  similar:["비슷한 기존 레시피에서 시작","从相似配方开始"],
+  chooseTemplate:["어떤 레시피를 참고할까요?","要参考哪个配方？"],
+  noTemplate:["선택할 수 있는 기존 레시피가 없습니다.","没有可选的相似配方。"],
+  similarCheck:["이 검사 구성을 가져올까요?","要沿用这些检测项目吗？"],
+  similarHint:["검사 구성을 가져온 뒤 새 사진을 찍고 위치를 확인하세요. 블라인드 검증과 승인을 거칩니다.","沿用检测项目后，请拍摄新样本、确认区域，再完成盲测与批准。"],
+  similarUse:["이 검사 구성 사용","沿用这些检测项目"],
+  imported:["참고 레시피","参考配方"], archiveTemplate:["비교용 레시피","对照配方"],
+  scaledHint:["새 기준 사진의 브래킷 길이 비율로 제안했습니다. 위치가 맞는지 확인하세요.","按新基准图中的支架长度比例建议位置。请确认是否准确。"],
+  scaledMissing:["브래킷 길이가 확실하지 않습니다. 새 사진에 위치를 그려 주세요.","支架长度无法确认。请在新图上绘制检测区域。"],
   manual:["직접 입력하기","手动输入"], edit:["관리 화면","管理页面"], work:["작업자 검사 화면","操作检测页面"],
   later:["저장하고 나가기","保存并退出"], back:["이전 질문","上一个问题"], next:["다음","下一步"], again:["계속하기","继续"],
   fresh:["새 모델 추가","新增型号"], catalog:["WJ 생산계획에서 어떤 품번을 고를까요?","从 WJ 生产计划选择哪个料号？"],
   catalogHint:["WJ 계획이 먼저 표시됩니다. 필요한 품번이 없으면 직접 넣으세요.","先显示 WJ 计划。找不到料号时可手动输入。"],
   mismatch:["바코드의 모델과 다릅니다","与扫码目录的型号不一致"], barcodeModel:["바코드 모델","扫码型号"], confirmSku:["바코드 목록에서 품번을 확인하세요.","请从扫码目录确认料号。"],
   model:["어떤 모델인가요?","是什么型号？"], newModel:["새 모델 코드는 무엇인가요?","新型号代码是什么？"],
+  modelAliases:["WJ 모델명 별칭","WJ 型号别名"], wjModel:["WJ 모델명","WJ 型号名称"], modelCode:["모델 코드","型号代码"],
+  aliasHelp:["별칭은 등록할 모델 코드를 제안합니다. 모델은 등록자가 확인합니다.","别名用于建议型号代码，由登记人员确认。"],
+  aliasUpdate:["별칭 저장","保存别名"], aliasNew:["새 별칭 추가","添加别名"], aliasRemove:["별칭 삭제","删除别名"],
+  aliasRemovePrompt:["이 별칭을 삭제할까요?","删除此别名吗？"],
+  aliasNameInvalid:["WJ 모델명을 1~150자로 입력하세요.","请输入 1～150 个字符的 WJ 型号名称。"],
+  aliasCodeInvalid:["영문·숫자로 시작하는 64자 이하의 모델 코드를 입력하세요. 하이픈과 밑줄을 쓸 수 있습니다.","请输入以字母或数字开头且不超过 64 个字符的型号代码，可使用连字符和下划线。"],
+  aliasChanged:["별칭이 바뀌었습니다. 별칭 표를 다시 여세요.","别名已更改，请重新打开别名表。"],
+  modelProposal:["모델 코드 제안","建议型号代码"], confirmModel:["모델 코드를 확인하고 직접 선택하세요.","请核对并手动选择型号代码。"],
+  unknownModel:["별칭이 없습니다. 모델 코드를 직접 확인하세요.","未找到别名，请手动核对型号代码。"],
   part:["부품 이름은 무엇인가요?","部件名称是什么？"], split:["이 부품은 좌우(A/B)로 나뉘나요?","这个部件分左／右（A/B）吗？"],
   side:["이 카메라에서는 어느 쪽을 보나요?","这个相机检测哪一侧？"], sku:["이쪽의 품번은 무엇인가요?","这一侧的料号是什么？"],
   skuHint:["목록에서 선택하거나 품번을 넣으세요. 아직 정해지지 않았으면 건너뛸 수 있습니다.","请从目录选择或填写料号。未确定时可以跳过。"],
@@ -93,7 +111,14 @@ async function request(path, payload) {
   if (result.status === 401) throw new Error(q("login"));
   if (result.status === 403) throw new Error(q("denied"));
   const data = await result.json();
-  if (!result.ok) throw new Error(data.error || "HTTP "+result.status);
+  if (!result.ok) {
+    const aliasErrors = {
+      "Enter a WJ model name of 1–150 characters": "aliasNameInvalid",
+      "Invalid model code": "aliasCodeInvalid",
+      "The alias changed. Reopen the alias table": "aliasChanged",
+    };
+    throw new Error(aliasErrors[data.error] ? q(aliasErrors[data.error]) : data.error || "HTTP "+result.status);
+  }
   return data;
 }
 function select(state) {
@@ -153,17 +178,40 @@ function warning(plan) {
   if (!plan?.mismatch) return "";
   return '<p class="callout">'+h(q("mismatch"))+' · '+h(q("barcodeModel"))+' '+h(plan.barcode_model)+' / WJ '+h(plan.model_name||plan.model_hint)+'</p>';
 }
+function renderAliases() {
+  const rows = (screen.aliases || []).map(({wj_model,model_code}) =>
+    '<div class="form-row alias-row" data-wj-model="'+h(wj_model)+'" data-previous="'+h(model_code)+'">'+
+    '<div><span class="label">'+h(q("wjModel"))+'</span>'+h(wj_model)+'</div>'+
+    '<div><label class="label">'+h(q("modelCode"))+
+    '<input name="model_code" maxlength="64" value="'+h(model_code)+'" required></label></div>'+
+    button("aliasUpdate","save_alias",false)+button("aliasRemove","remove_alias",false)+'</div>').join("");
+  const add = '<div class="form-row alias-row">'+
+    '<div><label class="label">'+h(q("wjModel"))+'<input name="wj_model" maxlength="150" required></label></div>'+
+    '<div><label class="label">'+h(q("modelCode"))+'<input name="model_code" maxlength="64" required></label></div>'+
+    button("aliasNew","save_alias")+'</div>';
+  node.innerHTML=card(q("modelAliases"),(rows?'<div class="draft-limit">'+rows+'</div>':"")+add,
+    {help:q("aliasHelp"),foot:link("back","list")});
+}
 function renderLanding() {
   const more = (screen.drafts || []).map((draft,index)=>'<button type="button" class="choice" data-load="'+h(draft.id)+'">'+h(draft.title || (q("resume")+" "+String(index+1)))+
     '<small>'+h(draft.updated.replace("T"," ").slice(0,16))+' · '+h(draft.complete?q("approval"):q("resume"))+'</small></button>').join("");
-  node.innerHTML = card(q("begin"),button("new","new")+(more?'<h2>'+h(q("history"))+'</h2><div class="draft-limit"><div class="choices vertical">'+more+'</div></div>':""),
-    {help:q("intro"),foot:'<div class="minor">'+adv()+'<a class="link" href="/#operator">'+h(q("work"))+'</a></div>'});
+  node.innerHTML = card(q("begin"),'<div class="choices">'+button("new","new")+button("similar","similar",false)+'</div>'+
+    (more?'<h2>'+h(q("history"))+'</h2><div class="draft-limit"><div class="choices vertical">'+more+'</div></div>':""),
+    {help:q("intro"),foot:'<div class="minor">'+link("modelAliases","aliases")+adv()+'<a class="link" href="/#operator">'+h(q("work"))+'</a></div>'});
+}
+function renderTemplates() {
+  const templates = (screen.templates || []).map(row => '<button type="button" class="choice" data-template="'+
+    enc(row.key)+'">'+h(localized(row.model)+" · "+localized(row.part)+" · v"+row.version)+
+    (row.key[0]==="archive"?'<small>'+h(q("archiveTemplate"))+'</small>':"")+'</button>').join("");
+  node.innerHTML=card(q("chooseTemplate"),templates?'<div class="choices vertical draft-limit">'+templates+'</div>':
+    '<p>'+h(q("noTemplate"))+'</p>',{help:q("similarHint"),foot:link("back","list")});
 }
 function questionTitle(step) {
   const [kind,index] = step.split(":");
   if (kind === "item" || kind === "attachment") return str(index+"번째 부착품은 무엇인가요？","第 "+index+" 个小件是什么？");
   return q(({ "new-model":"newModel", "attachment-name":"itemName", "attachment-check":"itemCheck",
-    "attachment-tolerance":"tolerance", "advanced-info":"extraInfo", "archive-choice":"archiveChoice" })[kind] || kind);
+    "attachment-tolerance":"tolerance", "advanced-info":"extraInfo", "archive-choice":"archiveChoice",
+    "similar-check":"similarCheck" })[kind] || kind);
 }
 function renderQuestion() {
   const [kind,index] = screen.step.split(":");
@@ -182,7 +230,12 @@ function renderQuestion() {
     body = '<div class="choices vertical draft-limit">'+choices.join("")+choice(q("manual"),"manual")+'</div>';
     help = q("catalogHint");
   }
-  if (kind === "model") body=options([["55","55"],["65","65"],["75","75"],["85","85"],["G7C7","G7C7"],[q("fresh"),"other"]]);
+  if (kind === "model") {
+    const plan = screen.plan;
+    const proposal = plan?.model_hint ? q("modelProposal")+" "+plan.model_hint+" · "+q("confirmModel") : q("unknownModel");
+    body=(plan?'<p class="callout">'+h(q("wjModel")+" "+(plan.model_name || "—")+" · "+proposal)+'</p>':"")+
+      options([["55","55"],["65","65"],["75","75"],["85","85"],["G7C7","G7C7"],[q("fresh"),"other"]]);
+  }
   if (["new-model","part","attachment-name"].includes(kind)) {
     body = promptField(kind==="part"?str("예 · 2 POLE STAND","例如 · 2 POLE STAND"):"", screen.current ||
                       (kind==="part" && screen.answers.model==="65"?"2 POLE STAND":""));
@@ -219,6 +272,21 @@ function renderQuestion() {
     body=options([[q("archive"),"archive"],[q("newRecipe"),"new"]]);
     help=q("archiveHint");
   }
+  if (kind === "similar-check") {
+    const a=screen.answers;
+    const attachments=Array.from({length:a.count},(_,n)=>{
+      const i=n+1;
+      return (localized(screen.template.attachments?.[n]) || a["attachment-name:"+i] ||
+        q(a["attachment:"+i]))+" · "+q(a["attachment-check:"+i]);
+    });
+    const assigned=a.split?"Cam1 "+a["side:Cam1"]+" / Cam2 "+a["side:Cam2"]+" · A/B":"Cam1";
+    const checks=[assigned, str("앞뒤","正反")+" "+q(a.flip?"supplied":"no"),
+      str("위아래","上下")+" "+q(a.rotate?"supplied":"no"), ...attachments];
+    body='<p class="callout">'+h(q("imported")+" · "+localized(screen.template.model)+" · "+
+      localized(screen.template.part))+'</p><ul>'+checks.map(row=>'<li>'+h(row)+'</li>').join("")+
+      '</ul>'+options([[q("similarUse"),true]])+button("new","new",false);
+    help=q("similarHint");
+  }
   node.innerHTML=card(title, (kind!=="sku"?warning(screen.plan):"")+body,
     {progress:statsBar(screen.index,screen.total),help,foot:questionFooter(extra)});
 }
@@ -254,9 +322,10 @@ function renderLocate() {
   const title = screen.item_type==="shape"?q("locateShape"):q("locate");
   const body='<p class="tip">'+h(info)+'</p><div class="canvas-wrap"><canvas id="part-picture"></canvas></div>'+
     '<div class="choices">'+(screen.box?button("acceptBox","confirm_box")+button("draw","draw_box",false):button("saveBox","confirm_box"))+
-    (screen.item_type==="presence"?button("propose","suggest",false):"")+
+    (screen.item_type==="presence" && !screen.similar?button("propose","suggest",false):"")+
     button("prevBox","undo_position",false)+'</div>';
-  node.innerHTML=card(title,body,{help:q(screen.box?"locationHint":"manualBoxHint"),foot:workflowFooter(adv())});
+  node.innerHTML=card(title,body,{help:q(screen.similar?(screen.box?"scaledHint":"scaledMissing"):
+    (screen.box?"locationHint":"manualBoxHint")),foot:workflowFooter(adv())});
   attachCanvas();
 }
 function renderTeach() {
@@ -309,6 +378,8 @@ function render() {
   document.documentElement.lang=lang;
   document.querySelectorAll("[data-lang]").forEach(button=>button.setAttribute("aria-pressed",String(button.dataset.lang===lang)));
   if (!screen) return;
+  if (screen.state==="aliases") return renderAliases();
+  if (screen.state==="templates") return renderTemplates();
   if (screen.drafts) return renderLanding();
   if (screen.state==="question" || screen.state==="review") return renderQuestion();
   if (screen.state==="prepare") {
@@ -321,7 +392,7 @@ function render() {
   ({take:renderTake,locate:renderLocate,teach:renderTeach,verify:renderVerify,activate:renderActivate,done:renderDone,
     historic:renderHistoric})[screen.state]?.();
 }
-function attachCanvas() {
+function attachCanvas(useSuggestion=true) {
   const canvas=document.querySelector("#part-picture");
   const ctx=canvas.getContext("2d");
   const [width,height]=screen.size;
@@ -329,7 +400,7 @@ function attachCanvas() {
   const [model_id,part_id,version]=screen.selected;
   const sample=new Image();
   sample.src="/api/sample-image?"+new URLSearchParams({model_id,part_id,version,sample_id:screen.reference});
-  if (!box && screen.box) box=screen.box;
+  if (!box && screen.box && useSuggestion) box=screen.box;
   function draw() {
     if (!canvas.isConnected) return;
     ctx.fillStyle="#d5e0eb";
@@ -385,13 +456,22 @@ node.addEventListener("change",event=>{
 });
 node.addEventListener("click",async event=>{
   if (busy) return;
-  const control=event.target.closest("[data-action],[data-answer],[data-load]");
+  const control=event.target.closest("[data-action],[data-answer],[data-load],[data-template]");
   if (!control) return;
   if (control.hasAttribute("data-answer")) return void call("answer",{step:screen.step,value:JSON.parse(control.dataset.answer)});
   if (control.hasAttribute("data-load")) return void call("state",{interview_id:control.dataset.load});
+  if (control.hasAttribute("data-template")) return void call("new_similar",{template:JSON.parse(control.dataset.template)});
   const action=control.dataset.action;
   try {
     if (action==="submit_answer") return void call("answer",{step:screen.step,value:document.querySelector("#answer-text").value});
+    if (action==="save_alias" || action==="remove_alias") {
+      const row=control.closest(".alias-row");
+      const wj_model=row.dataset.wjModel || row.querySelector('[name="wj_model"]').value.trim();
+      const model_code=action==="remove_alias"?null:row.querySelector('[name="model_code"]').value.trim();
+      if (!wj_model || model_code==="") return notify(q("noAnswer"));
+      if (action==="remove_alias" && !window.confirm(q("aliasRemovePrompt"))) return;
+      return void call("alias_save",{wj_model,model_code,previous_model_code:row.dataset.previous || null});
+    }
     if (action==="picpath") {
       const [active,wanted]=[screen.interview_id,screen.case.slot];
       const data=await request("/api/picpath");
@@ -409,7 +489,7 @@ node.addEventListener("click",async event=>{
       const data=savedOriginal?{picpath_id:savedOriginal}:{image_b64:await imagePayload(savedFile)};
       return void call("sample",{...data,physical,new_physical:confirmed});
     }
-    if (action==="draw_box") {box=null;return attachCanvas();}
+    if (action==="draw_box") {box=null;return attachCanvas(false);}
     if (action==="confirm_box") return void (box && Math.min(box[2],box[3])>=4?call("position",{box}):notify(q("manualBoxHint")));
     if (action==="sign_apply" || action==="sign_rollback") {
       const name=document.querySelector("#confirmed").value.trim();

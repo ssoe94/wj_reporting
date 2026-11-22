@@ -2,22 +2,24 @@
 
 from copy import deepcopy
 from dataclasses import replace
-from hashlib import file_digest
+from hashlib import file_digest, sha256
 import json
 import os
 from pathlib import Path
-import re
 from shutil import copyfile
 from threading import RLock
 from uuid import uuid4
 
 from .engine import Engine
-from .interview_flow import (EDIT_STEPS, MODELS, answer_value, answers_from_recipe, archive_answers,
-                             build_recipe, component_code, model_labels, steps)
+from .interview_flow import (EDIT_STEPS, answer_value, answers_from_recipe, archive_answers,
+                             build_recipe, model_labels, steps)
 from .interview_location import propose_box
-from .onboarding import _now, _revision, plan_cases
+from .model_aliases import aliases, initialize as initialize_aliases, model_key, save_alias
+from .onboarding import _now, _revision, checked_image, plan_cases
 from .recipe import BRACKET_DRIVER, RecipeError, box, canonical, contained_file, digest, identifier, inside
 from .recipe import validate_recipe
+from .similar_geometry import absolute_regions, scale_regions
+from .similar_recipe import keep_item_labels, matching_items, template_answers
 
 ARCHIVE_KEY = ("65", "2-pole-stand", 1)
 ARCHIVE_DIGEST = "ef028687bb2af683f8bf089eed2396910781b813d3a0dd843e773d2cd3aa4b96"
@@ -71,17 +73,16 @@ def _valid_catalog(rows):
     return sorted(out.values(), key=lambda row: (row["model_name"], row["part_no"]))
 
 
-def _model_hint(plan):
-    raw_model = plan.get("model_name") or plan.get("product_family_code")
-    if not raw_model:
-        return None
-    for model in MODELS:
-        if re.search(r"(?<![A-Za-z0-9])" + model + r"(?![0-9])", raw_model, re.IGNORECASE):
-            return model
-    try:
-        return identifier(raw_model, "model code")
-    except RecipeError:
-        return component_code(raw_model)
+def _model_hint(plan, mapping):
+    name = plan.get("model_name")
+    return mapping.get(model_key(name)) if isinstance(name, str) else None
+
+
+def _with_model_hint(plan, mapping):
+    model = _model_hint(plan, mapping)
+    barcode = plan.get("barcode_model")
+    return {**plan, "model_hint": model,
+            "mismatch": bool(barcode and model and barcode.casefold() != model.casefold())}
 
 
 def _descriptor(draft, stage, **details):
@@ -100,19 +101,22 @@ class Interview:
         self.guard = RLock()
         with store.transaction(write=True) as db:
             db.execute(CREATE)
+            initialize_aliases(db)
+
+    def _alias_mapping(self):
+        with self.store.transaction() as db:
+            return {model_key(row["wj_model"]): row["model_code"] for row in aliases(db)}
 
     def _catalog(self):
         rows = _valid_catalog(self.parts())
+        mapping = self._alias_mapping()
         expected = {}
         if self.barcode is not None:
             for row in self.barcode():
                 if row.get("enabled", True) and isinstance(row.get("part_no"), str):
                     expected[row["part_no"].casefold()] = str(row.get("size", ""))
-        for row in rows:
-            row["barcode_model"] = expected.get(row["part_no"].casefold())
-            model = _model_hint(row)
-            row["model_hint"] = model
-            row["mismatch"] = bool(row["barcode_model"] and model and row["barcode_model"].casefold() != model.casefold())
+        rows = [_with_model_hint({**row, "barcode_model": expected.get(row["part_no"].casefold())}, mapping)
+                for row in rows]
         known = [{"part_no": code.upper(), "model_name": model} for code, model in sorted(expected.items())][:1000]
         return rows, known
 
@@ -123,6 +127,59 @@ class Interview:
             except (OSError, ValueError):
                 pass
         return None
+
+    def _template_recipe(self, db, selection):
+        kind, model, part, version = selection
+        if kind == "archive":
+            path = self._archive_path()
+            if path is None or (model, part, version) != ARCHIVE_KEY:
+                raise RecipeError("This comparison archive is unavailable")
+            recipe = json.loads(path.read_bytes())
+            if digest(recipe) != ARCHIVE_DIGEST or recipe.get("driver") != BRACKET_DRIVER:
+                raise RecipeError("The archived recipe no longer matches the approved comparison hash")
+            return recipe, None, path.parent
+        revision = self.store._load(db, (model, part, version))
+        recipe = revision["recipe"]
+        if (revision.get("approval") or {}).get("recipe_sha256") != digest(recipe):
+            raise RecipeError("Choose an intact approved recipe")
+        return recipe, revision, None
+
+    def _templates(self):
+        selections = [
+            ["active", row["model_id"], row["part_id"], row["active_version"]]
+            for row in self.store.list_catalog(applied=True)[:60]
+        ]
+        if self._archive_path() is not None and not any(tuple(row[1:]) == ARCHIVE_KEY for row in selections):
+            selections.append(["archive", *ARCHIVE_KEY])
+        choices = []
+        with self.store.transaction() as db:
+            for selection in selections:
+                try:
+                    recipe, _, _ = self._template_recipe(db, selection)
+                    template_answers(recipe)
+                except (OSError, ValueError):
+                    continue
+                choices.append({"key": selection, "model": recipe["labels"], "part": recipe["part_labels"],
+                                "version": recipe["version"]})
+        return choices
+
+    @staticmethod
+    def _inherit_template(draft):
+        if draft.get("template"):
+            draft["answers"].update(draft["template"]["layout"])
+
+    def _start_similar(self, selection, *, picpath):
+        choice = next((row for row in self._templates() if row["key"] == selection), None)
+        if choice is None:
+            raise RecipeError("Choose an approved reference from the list")
+        selection = choice["key"]
+        with self.store.transaction() as db:
+            recipe, _, _ = self._template_recipe(db, selection)
+        first_slot = next(iter(recipe["slots"].values()))
+        template = {"key": selection, "sha256": digest(recipe), "layout": template_answers(recipe),
+                    "model": recipe["labels"], "part": recipe["part_labels"],
+                    "attachments": [item["labels"] for item in first_slot["items"] if item["type"] == "presence"]}
+        return self._start(picpath=picpath, template=template)
 
     def _list(self):
         with self.store.transaction() as db:
@@ -139,7 +196,18 @@ class Interview:
             row = db.execute("SELECT state FROM guided_interview WHERE id=?", (id_,)).fetchone()
         if row is None:
             raise RecipeError("This saved interview is unavailable")
-        return json.loads(row[0])
+        draft = json.loads(row[0])
+        if "model_confirmed" not in draft:
+            answers = draft["answers"]
+            # Earlier drafts prefilled the model from WJ. Reaching a later
+            # question or answering a later inspection question proves an
+            # explicit model choice, even if the operator later went back.
+            draft["model_confirmed"] = "model" in answers and (
+                not draft.get("plan") or bool(draft.get("key") or draft.get("source"))
+                or draft["cursor"] > int(draft["use_plan"])
+                or bool(answers.keys() & {"split", "flip", "rotate", "count", "extra"})
+            )
+        return draft
 
     @staticmethod
     def _put(db, draft):
@@ -153,7 +221,13 @@ class Interview:
             self._put(db, draft)
 
     def _questions(self, draft):
-        questions = steps(draft["answers"], archive=self._archive_path() is not None and not draft.get("source"))
+        answers = draft["answers"]
+        if draft.get("template"):
+            questions = ["model", *(["new-model"] if answers.get("model") == "other" else []), "part"]
+            questions += ["sku:A", "sku:B"] if answers["split"] else ["sku:single"]
+            questions.append("similar-check")
+        else:
+            questions = steps(answers, archive=self._archive_path() is not None and not draft.get("source"))
         if draft["use_plan"]:
             questions = ["catalog", *questions]
         return questions
@@ -198,11 +272,20 @@ class Interview:
             step = order[draft["cursor"]]
             result = _descriptor(draft, "question", step=step, index=draft["cursor"] + 1, total=len(order),
                                  plan=draft.get("plan"), current=answers.get(step))
+            if step == "model":
+                if result["plan"]:
+                    result["plan"] = _with_model_hint(result["plan"], self._alias_mapping())
+                if not draft.get("model_confirmed"):
+                    result["current"] = None
+                    result["answers"] = {key: value for key, value in answers.items()
+                                         if key not in {"model", "new-model"}}
             if step == "catalog":
                 result["wj"], _ = self._catalog()
             if step.startswith("sku:"):
                 _, result["barcode"] = self._catalog()
                 result["wants_part"] = (draft.get("plan") or {}).get("part_no")
+            if step == "similar-check":
+                result["template"] = {name: draft["template"].get(name) for name in ("key", "model", "part", "attachments")}
             return result
 
         rev = self.store.get_revision(*key)
@@ -242,7 +325,8 @@ class Interview:
             return _descriptor(draft, "locate", receipt=receipt, slot=slot, item=item, labels=definition["labels"],
                                item_type=definition["type"], size=rev["recipe"]["slots"][slot]["frame_size"],
                                reference=sample["sample_id"], box=draft["suggestions"].get(f"{slot}/{item}"),
-                               suggested=f"{slot}/{item}" in draft["suggestions"], points=len(positions))
+                               suggested=f"{slot}/{item}" in draft["suggestions"], points=len(positions),
+                               similar=bool(draft.get("template")), scale=draft.get("template_scales", {}).get(slot))
         if not rev["proposal"] or not rev["proposal"]["separated"]:
             failures = [] if not rev["proposal"] else [item for item in rev["proposal"]["items"] if not item["separated"]]
             return _descriptor(draft, "teach", receipt=receipt,
@@ -271,7 +355,7 @@ class Interview:
         return next(sample for sample in rev["samples"] if sample["slot"] == slot and sample["case_id"] == "good"
                     and sample["split"] == "calibration")
 
-    def _start(self, old=None, edit=None, *, picpath=False):
+    def _start(self, old=None, edit=None, *, picpath=False, template=None):
         answers = {}
         source = None
         if old is not None:
@@ -282,7 +366,10 @@ class Interview:
             answers = answers_from_recipe(rev["recipe"])
         draft = {"id": uuid4().hex, "revision": 0, "answers": answers, "cursor": 0, "source": source,
                  "use_plan": source is None and bool(self._catalog()[0]), "picpath": picpath,
-                 "positions": {}, "suggestions": {}}
+                 "positions": {}, "suggestions": {}, "model_confirmed": bool(source)}
+        if template is not None:
+            draft["template"] = template
+            self._inherit_template(draft)
         if source:
             order = self._questions(draft)
             first = EDIT_STEPS.get(edit)
@@ -298,28 +385,31 @@ class Interview:
         step = order[cursor]
         value = values.get("value")
         answers = draft["answers"]
-        if step == "catalog":
+        if step == "similar-check":
+            if value is not True:
+                raise RecipeError("Confirm the inherited inspections before continuing")
+            answers[step] = True
+        elif step == "catalog":
             catalog, _ = self._catalog()
             chosen = next((row for row in catalog if row["part_no"] == value), None)
             if chosen is None and value != "manual":
                 raise RecipeError("This planned part is no longer in the WJ cache")
             answers.clear()
+            self._inherit_template(draft)
             draft["plan"] = chosen
+            draft["model_confirmed"] = False
             answers["catalog"] = value
             if chosen:
-                model = chosen["model_hint"]
-                if model in MODELS:
-                    answers["model"] = model
-                elif model:
-                    answers.update({"model": "other", "new-model": model})
                 if chosen["part_spec"]:
                     answers["part"] = chosen["part_spec"][:64]
         else:
             value = answer_value(step, value, answers)
             prior = answers.get(step)
-            if prior != value:
-                if step == "model" and prior and prior != "other":
+            if step == "model":
+                if not draft.get("model_confirmed") or prior != value:
                     answers.pop("new-model", None)
+                draft["model_confirmed"] = True
+            if prior != value:
                 if step == "split":
                     for key in ("side:Cam1", "side:Cam2", "sku:A", "sku:B", "sku:single"):
                         answers.pop(key, None)
@@ -363,6 +453,12 @@ class Interview:
             chosen_labels = json.loads(known[0])["recipe"]["labels"] if known else model_labels(model)
             recipe = build_recipe(answers, model_labels_override=chosen_labels,
                                   part_id=source[1] if source else None, version=version)
+            template = draft.get("template")
+            if template:
+                reference, _, _ = self._template_recipe(db, template["key"])
+                if digest(reference) != template["sha256"]:
+                    raise RecipeError("The reference recipe changed. Select it again.")
+                keep_item_labels(reference, recipe)
             key = (model, recipe["part_id"], version)
             if db.execute("SELECT 1 FROM revision WHERE (model,part,version)=(?,?,?)", key).fetchone():
                 raise RecipeError("This model and component are already registered")
@@ -371,8 +467,11 @@ class Interview:
             rev = _revision(recipe)
             rev.update(plan=plan_cases(recipe), status="planned")
             self.store._put(db, rev)
+            provenance = {"source_version": source[2]} if source else {}
+            if template:
+                provenance.update(template_key=template["key"], template_sha256=template["sha256"])
             self.store._audit(db, key, actor, "interview_revise" if source else "interview_register",
-                              "Guided field registration", source_version=source[2] if source else None)
+                              "Guided field registration", **provenance)
             draft["key"] = list(key)
             self._put(db, draft)
 
@@ -414,7 +513,66 @@ class Interview:
         draft["archive"] = receipt
         self._save(draft)
 
+    @staticmethod
+    def _archive_image(recipe, folder, slot):
+        references = recipe["bracket"]
+
+        def asset(name):
+            path = contained_file(folder, name)
+            with path.open("rb") as handle:
+                content = handle.read(12 * 1024 * 1024 + 1)
+            if sha256(content).hexdigest() != references["assets"].get(name):
+                raise RecipeError("An archive reference failed its checksum")
+            return content
+
+        profile = json.loads(asset(references["slots"][slot]["attachment_profile"]))
+        return checked_image(asset(profile["reference"]))
+
+    def _template_prediction(self, draft, slot):
+        template = draft["template"]
+        with self.store.transaction() as db:
+            source, previous, folder = self._template_recipe(db, template["key"])
+            if digest(source) != template["sha256"]:
+                raise RecipeError("The reference recipe changed. Select it again.")
+            revision = self.store._load(db, tuple(draft["key"]))
+            target = revision["recipe"]
+            if previous is None:
+                old_image = self._archive_image(source, folder, slot)
+            else:
+                reference_id = previous.get("references", {}).get(slot)
+                reference = next((sample for sample in previous["samples"] if sample["slot"] == slot
+                                  and sample["case_id"] == "good" and sample["split"] == "calibration"
+                                  and sample["sample_id"] == reference_id), None)
+                if reference is None:
+                    return None
+                old_image = self.store._image(db, reference)
+            new_image = self.store._image(db, self._good_reference(revision, slot))
+
+        old_slot, new_slot = source["slots"][slot], target["slots"][slot]
+        mapping = matching_items(source, target)[slot]
+        regions = absolute_regions(old_slot)
+        bounds = old_slot["alignment"]["anchors"][0]["box"] if source.get("driver") == BRACKET_DRIVER else None
+        return scale_regions(old_image, new_image, source_size=old_slot["frame_size"],
+                             target_size=new_slot["frame_size"], regions={
+                                 name: regions[item["id"]] for name, item in mapping.items()
+                                 if item["type"] != "capture"
+                             }, source_bounds=bounds)
+
+    def _suggest_template(self, draft, screen):
+        slot = screen["slot"]
+        try:
+            prediction = self._template_prediction(draft, slot)
+        except (OSError, ValueError):
+            prediction = None
+        draft.setdefault("template_scales", {})[slot] = prediction["ratio"] if prediction else None
+        for camera, item in self._position_tasks(self.store.get_revision(*draft["key"])):
+            if camera == slot:
+                draft["suggestions"][f"{slot}/{item}"] = prediction["boxes"].get(item) if prediction else None
+        self._save(draft)
+
     def _suggest(self, draft, screen):
+        if draft.get("template"):
+            return self._suggest_template(draft, screen)
         key = tuple(draft["key"])
         slot, item = screen["slot"], screen["item"]
         if screen["item_type"] != "presence":
@@ -461,8 +619,11 @@ class Interview:
         if selected == "new" and values.get("new_physical") is not True:
             raise RecipeError("Confirm that this is a different physical part")
         physical = sample_id if selected == "new" else selected
+        template = draft.get("template")
+        source = tuple(template["key"][1:]) if template and template["key"][0] == "active" else None
         self.store.add_sample(tuple(draft["key"]), {"sample_id": sample_id, "physical_id": physical, "slot": slot,
-                              "case_id": case, "reason": "Guided interview capture"}, image(slot), actor, interview=True)
+                              "case_id": case, "reason": "Guided interview capture"}, image(slot), actor,
+                              interview=True, template_source=source)
         self._save(draft)
 
     def _more(self, draft, slot, case, actor):
@@ -484,8 +645,17 @@ class Interview:
         with self.guard:
             if action == "list":
                 return self._list()
+            if action in {"aliases", "alias_save"}:
+                with self.store.transaction(write=action == "alias_save") as db:
+                    if action == "alias_save":
+                        save_alias(db, values.get("wj_model"), values.get("model_code"), values.get("previous_model_code"))
+                    return {"state": "aliases", "aliases": aliases(db)}
             if action == "new":
                 return self._start(picpath=picpath)
+            if action == "similar":
+                return {"state": "templates", "templates": self._templates()}
+            if action == "new_similar":
+                return self._start_similar(values.get("template"), picpath=picpath)
             draft = self._load(values.get("interview_id"))
             if action == "state":
                 return self.view(draft)

@@ -237,7 +237,7 @@ class Registry:
             self._audit(db, key, actor, "plan", "Generate sample plan")
         return {"version": key[2]}
 
-    def add_sample(self, key, values, content, actor, *, interview=False):
+    def add_sample(self, key, values, content, actor, *, interview=False, template_source=None):
         self._role(actor, "engineer", "quality")
         sample, physical = (identifier(values.get(k), k) for k in ("sample_id", "physical_id"))
         reason = _reason(values.get("reason"))
@@ -254,6 +254,10 @@ class Registry:
             case = next((row for row in revision["plan"] if (slot, case_id) == (row["slot"], row["id"])), None)
             if case is None:
                 raise RecipeError("Select a planned condition for this slot")
+            if template_source is not None:
+                original = self._load(db, template_source)["samples"]
+                if any(sample["sha"] == checksum for sample in original):
+                    raise RecipeError("Capture a new image for this part instead of reusing a reference sample")
             slot_recipe = revision["recipe"]["slots"][slot]
             if interview and case_id == "good" and not any(row["slot"] == slot for row in revision["samples"]):
                 height, width = gray.shape

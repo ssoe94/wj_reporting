@@ -39,9 +39,12 @@ ACTION_ROLES = {
     **{f"interview_{op}": ENGINEERING for op in (
         "list", "new", "state", "answer", "back", "continue", "review", "prepare", "sample",
         "suggest", "position", "undo_position", "teach", "more", "validate", "edit",
+        "similar", "new_similar",
     )},
     "interview_activate": {"quality"},
     "interview_rollback": {"quality"},
+    "interview_aliases": ENGINEERING,
+    "interview_alias_save": ENGINEERING,
 }
 ASSETS = Path(__file__).with_name("web")
 STATIC = {

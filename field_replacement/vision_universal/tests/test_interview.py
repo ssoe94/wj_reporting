@@ -158,12 +158,93 @@ class InterviewTests(unittest.TestCase):
         with patch.dict(os.environ, WJ_STATION_CONFIG_CACHE=str(cache)):
             self.service.parts = cached_wj_parts
             self.service.barcode = lambda: [{"part_no": "PLAN01", "size": "75"}]
+            self.action("alias_save", wj_model="65인치", model_code="65")
             self.action("new")
             self.assertEqual(self.state["step"], "catalog")
             self.assertEqual(self.state["wj"][0]["barcode_model"], "75")
             self.assertTrue(self.state["wj"][0]["mismatch"])
             self.action("answer", step="catalog", value="PLAN01")
-            self.assertEqual(self.state["current"], "65")
+            self.assertEqual(self.state["plan"]["model_hint"], "65")
+            self.assertIsNone(self.state["current"])
+            self.assertNotIn("model", self.state["answers"])
+            self.action("answer", step="model", value="65")
+            self.assertEqual(self.state["answers"]["model"], "65")
+
+    def test_wj_model_aliases_do_not_infer_55_or_confirm_a_model(self):
+        self.service.parts = lambda: [
+            {"part_no": "G-DEMO", "model_name": " 55g7 "},
+            {"part_no": "C-DEMO", "model_name": "５５Ｃ７"},
+            {"part_no": "STAND-DEMO", "model_name": "55"},
+            {"part_no": "UNKNOWN-DEMO", "model_name": "55G7-REV", "product_family_code": "55G7"},
+        ]
+        rows = self.action("new")["wj"]
+        self.assertEqual({row["part_no"]: row["model_hint"] for row in rows},
+                         {"G-DEMO": "G7C7", "C-DEMO": "G7C7", "STAND-DEMO": None, "UNKNOWN-DEMO": None})
+        self.action("answer", step="catalog", value="G-DEMO")
+        self.assertEqual(self.state["step"], "model")
+        self.assertNotIn("model", self.state["answers"])
+        self.assertEqual(self.state["plan"]["model_hint"], "G7C7")
+        self.action("answer", step="model", value="G7C7")
+        self.assertEqual(self.state["answers"]["model"], "G7C7")
+        self.action("new")
+        self.action("answer", step="catalog", value="STAND-DEMO")
+        self.assertIsNone(self.state["plan"]["model_hint"])
+        self.action("answer", step="model", value="55")
+        self.assertEqual(self.state["answers"]["model"], "55")
+
+    def test_model_alias_table_edits_persist_and_require_latest_value(self):
+        self.action("alias_save", wj_model="DEMO 55", model_code="55")
+        self.action("alias_save", wj_model="55C7", model_code="G7C7-CUSTOM", previous_model_code="G7C7")
+        self.action("alias_save", wj_model="55g7", model_code=None, previous_model_code="G7C7")
+        with self.assertRaisesRegex(RecipeError, "alias changed"):
+            self.action("alias_save", wj_model="55c7", model_code="55", previous_model_code="G7C7")
+        with self.assertRaisesRegex(RecipeError, "Invalid model code"):
+            self.action("alias_save", wj_model="BAD DEMO", model_code="bad code")
+        self.service = Workbench(self.workspace, field_mode=True).interview
+        self.assertEqual({row["wj_model"]: row["model_code"] for row in self.action("aliases")["aliases"]},
+                         {"55C7": "G7C7-CUSTOM", "DEMO 55": "55"})
+
+    def test_old_pending_model_is_not_preselected_and_resumed_hint_refreshes(self):
+        self.service.parts = lambda: [{"part_no": "G-DEMO", "model_name": "55G7", "part_spec": "Demo Stand"}]
+        self.service.barcode = lambda: [{"part_no": "G-DEMO", "size": "55"}]
+        self.action("new")
+        self.action("answer", step="catalog", value="G-DEMO")
+        draft_id = self.state["interview_id"]
+        old = self.service._load(draft_id)
+        old.pop("model_confirmed")
+        old["answers"]["model"] = "55"
+        old["plan"].update(model_hint="55", mismatch=False)
+        self.service._save(old)
+        self.action("state", interview_id=draft_id)
+        self.assertIsNone(self.state["current"])
+        self.assertNotIn("model", self.state["answers"])
+        self.assertEqual(self.state["plan"]["model_hint"], "G7C7")
+        self.assertTrue(self.state["plan"]["mismatch"])
+
+        self.action("alias_save", wj_model="55g7", model_code="DEMO-CODE", previous_model_code="G7C7")
+        self.service = Workbench(self.workspace, field_mode=True).interview
+        self.action("state", interview_id=draft_id)
+        self.assertIsNone(self.state["current"])
+        self.assertEqual(self.state["plan"]["model_hint"], "DEMO-CODE")
+        self.action("answer", step="model", value="G7C7")
+        self.action("back")
+        self.assertEqual(self.state["current"], "G7C7")
+        self.assertEqual(self.state["plan"]["model_hint"], "DEMO-CODE")
+
+    def test_legacy_model_already_traversed_is_retained_when_going_back(self):
+        self.service.parts = lambda: [{"part_no": "DEMO", "model_name": "55C7"}]
+        self.action("new")
+        self.action("answer", step="catalog", value="DEMO")
+        self.action("answer", step="model", value="55")
+        draft_id = self.state["interview_id"]
+        old = self.service._load(draft_id)
+        old.pop("model_confirmed")
+        old["plan"]["model_hint"] = "55"
+        self.service._save(old)
+        self.action("state", interview_id=draft_id)
+        self.action("back")
+        self.assertEqual(self.state["current"], "55")
+        self.assertEqual(self.state["plan"]["model_hint"], "G7C7")
 
     def test_ambiguous_suggested_location_is_withheld(self):
         baseline = [frame("good", seed) for seed in range(3)]
