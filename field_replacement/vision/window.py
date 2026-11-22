@@ -1,7 +1,6 @@
 """Small bilingual status window for the vision companion."""
 
-import tkinter as tk
-from tkinter import ttk
+from tkinter import font, ttk
 
 from field_agent.config import LanguagePreferences
 
@@ -68,10 +67,16 @@ class Window:
         body.pack(fill="both", expand=True)
         top = ttk.Frame(body)
         top.pack(fill="x")
+        self.top = top
+        self.title_font = font.Font(root, family="Microsoft YaHei UI", size=16, weight="bold")
         self.title = ttk.Label(top, style="Vision.Title.TLabel")
         self.title.pack(side="left", fill="x", expand=True)
+        self.language_buttons = []
         for code, name in (("ko", "한국어"), ("zh", "简体中文")):
-            ttk.Button(top, text=name, width=8, command=lambda value=code: self.change(value)).pack(side="right")
+            button = ttk.Button(top, text=name, width=8, command=lambda value=code: self.change(value))
+            button.pack(side="right")
+            self.language_buttons.append(button)
+        top.bind("<Configure>", lambda event: self.update_title())
         self.rows = {}
         for field in ("process", "measure", "camera", "diagnostic", "last", "signals", "upload",
                       "retention", "restart", "pressure"):
@@ -90,8 +95,18 @@ class Window:
     def change(self, language):
         self.prefs.set(language)
         self.language = language
+        self.render(schedule=False)
 
-    def render(self):
+    def update_title(self):
+        primary = _TEXT[self.language]["title"]
+        other = _TEXT["zh" if self.language == "ko" else "ko"]["title"].removeprefix("WJ ")
+        combined = f"{primary} · {other}"
+        available = self.top.winfo_width() - sum(button.winfo_reqwidth() for button in self.language_buttons)
+        title = combined if self.title_font.measure(combined) + 12 <= available else primary
+        self.root.title(title)
+        self.title.configure(text=title)
+
+    def render(self, *, schedule=True):
         if self.vision.stop.is_set():
             self.root.destroy()
             return
@@ -102,8 +117,7 @@ class Window:
         ok = sum(value for key, value in signals.items() if key.startswith("reported_ok_"))
         ng = sum(value for key, value in signals.items() if key.startswith("reported_ng_"))
         last_send = max((at for key, at in timeline.items() if key.startswith("reported_")), default=None)
-        self.root.title(lang["title"])
-        self.title.configure(text=lang["title"])
+        self.update_title()
         data = {
             "process": f"{lang['process']}   {lang[proc['state']]}",
             "measure": f"{lang['cpu']} {_value(proc.get('cpu_pct'), percent=True)} · "
@@ -133,7 +147,8 @@ class Window:
             self.rows[name].configure(text=value)
         self.rows["process"].configure(foreground="#a21525" if proc["state"] == "hung" else "#202b36")
         self.rows["pressure"].configure(foreground="#a21525")
-        self.root.after(800, self.render)
+        if schedule:
+            self.root.after(800, self.render)
 
     def close(self):
         self.vision.stop.set()

@@ -14,8 +14,11 @@ import json
 import os
 from pathlib import Path
 import secrets
+from socket import gethostname
 from time import time
 from urllib.parse import parse_qs, urlsplit
+
+from field_agent.config import LanguagePreferences
 
 from .recipe import RecipeError, identifier
 
@@ -31,6 +34,7 @@ ACTION_ROLES = {
     **{op: ENGINEERING for op in ("register", "clone", "plan", "add_sample", "save_regions", "teach", "validate")},
     **{op: {"quality"} for op in ("approve", "apply", "rollback")},
     **{op: ROLES for op in ("inspect", "feedback")},
+    "acknowledge_wj": {"operator", "engineer", "quality"},
 }
 ASSETS = Path(__file__).with_name("web")
 STATIC = {
@@ -72,9 +76,14 @@ def add_account(path, username, role, password):
 class Identity:
     actor: str
     role: str
+    confirmed_name: str = ""
+    pc_name: str = ""
 
     def public(self):
-        return {"actor": self.actor, "role": self.role}
+        result = {"actor": self.actor, "role": self.role}
+        if self.role == "field":
+            result["pc_name"] = self.pc_name
+        return result
 
 
 class Auth:
@@ -187,6 +196,9 @@ class Handler(BaseHTTPRequestHandler):
         return host in {f"127.0.0.1:{port}", f"localhost:{port}"}
 
     def _identity(self):
+        field = getattr(self.server, "field_identity", None)
+        if field is not None:
+            return field
         identity = self.server.auth.identify(self.headers.get("Cookie", ""))
         if identity is None:
             self._error(HTTPStatus.UNAUTHORIZED, "Sign in with a local account")
@@ -213,7 +225,10 @@ class Handler(BaseHTTPRequestHandler):
             asset, mime = STATIC[uri.path]
             self._send(HTTPStatus.OK, (ASSETS / asset).read_bytes(), mime)
             return
-        if uri.path not in {"/api/session", "/api/state", "/api/sample-image"}:
+        if uri.path == "/api/preferences":
+            self._json(HTTPStatus.OK, {"language": self.server.preferences.get()})
+            return
+        if uri.path not in {"/api/session", "/api/state", "/api/sample-image", "/api/station-context", "/api/picpath"}:
             self._error(HTTPStatus.NOT_FOUND, "Page not found")
             return
         identity = self._identity()
@@ -224,7 +239,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.OK, identity.public())
             elif uri.path == "/api/state":
                 self._json(HTTPStatus.OK, self.server.application.state(identity, _query(uri)))
-            elif identity.role in ENGINEERING:
+            elif uri.path == "/api/station-context":
+                self._json(HTTPStatus.OK, self.server.application.current_station())
+            elif uri.path == "/api/picpath" and identity.role in ENGINEERING | {"field"}:
+                self._json(HTTPStatus.OK, self.server.application.picpath_images())
+            elif uri.path == "/api/sample-image" and identity.role in ENGINEERING | {"field"}:
                 content, mime = self.server.application.sample_image(identity, _query(uri))
                 self._send(HTTPStatus.OK, content, mime)
             else:
@@ -239,11 +258,18 @@ class Handler(BaseHTTPRequestHandler):
             self._error(HTTPStatus.FORBIDDEN, "Use the local workbench address")
             return
         path = urlsplit(self.path).path
-        if path not in {"/api/login", "/api/logout", "/api/action"}:
+        if path not in {"/api/login", "/api/logout", "/api/action", "/api/preferences"}:
             self._error(HTTPStatus.NOT_FOUND, "Operation not found")
             return
         try:
             values = self._post_body()
+            if path == "/api/preferences":
+                self.server.preferences.set(values.get("language"))
+                self._json(HTTPStatus.OK, {"language": self.server.preferences.get()})
+                return
+            if getattr(self.server, "field_identity", None) is not None and path in {"/api/login", "/api/logout"}:
+                self._error(HTTPStatus.NOT_FOUND, "Field mode has no account login")
+                return
             if path == "/api/login":
                 identity = self.server.auth.login(values.get("username"), values.get("password"))
                 if identity is None:
@@ -258,7 +284,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.OK, {}, self.server.auth.cookie(identity, expire=True))
                 return
             action = values.get("action")
-            if not isinstance(action, str) or identity.role not in ACTION_ROLES.get(action, ()):
+            allowed = ACTION_ROLES.get(action, ()) if isinstance(action, str) else ()
+            if not allowed or (identity.role not in allowed and identity.role != "field"):
                 self._error(HTTPStatus.FORBIDDEN, "This operation requires a different role")
                 return
             self._json(HTTPStatus.OK, self.server.application.action(identity, values))
@@ -271,17 +298,25 @@ class Handler(BaseHTTPRequestHandler):
         """Avoid logging sample IDs, query strings, and names."""
 
 
-def serve(workspace, accounts, port, comparison_root=None):
+def serve(workspace, accounts, port, comparison_root=None, *, field_mode=False,
+          station_context=None, picpath=None, default_language="ko", on_listening=None):
     import cv2
     from .web_app_adapter import Workbench
 
     cv2.setNumThreads(1)
-    auth = Auth(accounts)
-    application = Workbench(workspace, comparison_root)
+    auth = None if field_mode else Auth(accounts)
+    application = Workbench(workspace, comparison_root, field_mode=field_mode,
+                            station_context=station_context, picpath=picpath)
     with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server:
         server.auth = auth
+        server.field_identity = Identity("local-pc", "field", pc_name=gethostname()) if field_mode else None
         server.application = application
+        server.preferences = LanguagePreferences(workspace)
+        if not server.preferences.persisted and default_language != server.preferences.get():
+            server.preferences.set(default_language)
         print(f"http://127.0.0.1:{server.server_port}", flush=True)
+        if on_listening is not None:
+            on_listening(server)
         server.serve_forever()
 
 
@@ -290,9 +325,12 @@ def main():
     commands = parser.add_subparsers(dest="command", required=True)
     local = commands.add_parser("serve", help="Open the workbench on this computer only")
     local.add_argument("--workspace", type=Path, required=True)
-    local.add_argument("--accounts", type=Path, required=True)
+    access = local.add_mutually_exclusive_group(required=True)
+    access.add_argument("--accounts", type=Path)
+    access.add_argument("--field-mode", action="store_true", help="Allow confirmation from this PC without an account")
     local.add_argument("--comparison-root", type=Path, help="Local directory of read-only comparison bundles")
     local.add_argument("--port", type=int, default=8765)
+    local.add_argument("--lang", choices=("ko", "zh"), default="ko")
     account = commands.add_parser("account", help="Provision a local password verifier")
     account.add_argument("--accounts", type=Path, required=True)
     account.add_argument("--username", required=True)
@@ -300,7 +338,8 @@ def main():
     args = parser.parse_args()
     if args.command == "serve":
         try:
-            serve(args.workspace, args.accounts, args.port, args.comparison_root)
+            serve(args.workspace, args.accounts, args.port, args.comparison_root,
+                  field_mode=args.field_mode, default_language=args.lang)
         except KeyboardInterrupt:
             return
     else:

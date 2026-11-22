@@ -1,7 +1,7 @@
 ﻿# Windows PowerShell 5.1. Installation and production activation are separate actions.
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('install','verify','activate','deactivate','carry','rollback')][string]$Action,
+    [Parameter(Mandatory=$true)][ValidateSet('install','verify','activate','deactivate','carry','rollback','enablevision','disablevision')][string]$Action,
     [Parameter(Mandatory=$true)][ValidateSet('imm10','imm11','barcode')][string]$Slot,
     [string]$PackageZip,
     [string]$PackageSha256,
@@ -23,7 +23,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $defaultPrefix = 'C:\WJ'
 $app = if ($Slot -eq 'imm11') { 'weigh_label' } else { 'barcode' }
-$releaseVersion = if ($app -eq 'barcode') { '0.3.3a' } else { '0.3.3' }
+$releaseVersion = if ($app -eq 'barcode') { '0.3.4' } else { '0.3.3' }
 if ($Slot -eq 'barcode' -and $StationId -notmatch '^[A-Za-z0-9_-]{1,64}$') {
     throw 'Provide the station ID for this barcode installation.'
 }
@@ -38,6 +38,10 @@ $instance = if ($Slot -eq 'barcode') { $StationId } else { $Slot }
 $requestedRoot = if ($InstallRoot) { $InstallRoot } else { Join-Path $defaultPrefix ('FieldReplacement-' + $instance) }
 $shortcutName = 'WJ Production ' + $instance + '.lnk'
 $visionShortcutName = 'WJ Vision Monitor ' + $instance + '.lnk'
+$workbenchShortcutName = 'WJ ' + [char]0xBE44 + [char]0xC804 + ' ' + [char]0xB4F1 + [char]0xB85D + '.lnk'
+$workbenchLauncher = 'start-vision-registration.cmd'
+$workbenchMarker = '.vision-workbench-enabled'
+$workbenchModule = 'field_replacement.vision_universal.field_launcher'
 $visionRequested = $VisionLegacyExe -or $VisionRecordDirectory -or $VisionImageDirectory
 if ($visionRequested -and ($Action -ne 'install' -or $app -ne 'barcode' -or
     -not $VisionLegacyExe -or -not $VisionRecordDirectory -or $StationId.Length -gt 57)) {
@@ -189,7 +193,9 @@ function Expand-Payload([IO.Stream]$Zip, [string]$Destination) {
             $relative = Get-RelativePayloadPath $entry.FullName
             if ($files.ContainsKey($relative)) { throw 'Duplicate ZIP file.' }
             $total += $entry.Length
-            if ($entry.Length -gt 64MB -or $total -gt 256MB) { throw 'ZIP exceeds extraction limit.' }
+            $memberCap = if ($app -eq 'barcode' -and
+                $relative -ceq 'python\Lib\site-packages\cv2\cv2.pyd') { 96MB } else { 64MB }
+            if ($entry.Length -gt $memberCap -or $total -gt 256MB) { throw 'ZIP exceeds extraction limit.' }
             $to = Join-Path $Destination $relative
             if ($to.Length -ge 260 -or (Join-Path $root $relative).Length -ge 260) {
                 throw 'Use a shorter staging or installation path for this Windows runtime.'
@@ -239,7 +245,8 @@ function Get-PythonProcesses([string]$Install) {
         Where-Object { $_.ExecutablePath -ieq $console -or $_.ExecutablePath -ieq $window } |
         ForEach-Object { [pscustomobject]@{
             Name=$_.Name; ProcessId=$_.ProcessId
-            Vision=($_.CommandLine -match '(?i)(?:^|\s)-m\s+field_replacement\.vision(?:\s|$)')
+            Vision=($_.CommandLine -match '(?i)(?:^|\s)-m\s+field_replacement\.(?:vision|vision_universal\.field_launcher)(?:\s|$)')
+            Registration=($_.CommandLine -match '(?i)(?:^|\s)-m\s+field_replacement\.vision_universal\.field_launcher(?:\s|$)')
         } })
 }
 
@@ -289,6 +296,9 @@ function Test-Runtime {
         if ([IO.File]::Exists((Join-Path $root 'start-vision.cmd'))) {
             Invoke-LocalPython @('-m','field_replacement.vision','--selftest')
         }
+        if ([IO.File]::Exists((Join-Path $root $workbenchLauncher))) {
+            Invoke-LocalPython @('-m',$workbenchModule,'--selftest')
+        }
     }
     else { Invoke-LocalPython @('-m','field_replacement.weigh','selftest') }
 }
@@ -314,9 +324,14 @@ function Stop-Replacement([string]$Data, [string]$Activation, [bool]$AllowStop, 
     $stop = Get-LocalPath (Join-Path $Data 'stop.request') $false 'file'
     $handle = [IO.File]::Open($stop,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
     $handle.Dispose()
-    if ($IncludeVision -and @(Get-PythonProcesses $root | Where-Object Vision).Count) {
+    if ($IncludeVision -and @(Get-PythonProcesses $root | Where-Object { $_.Vision -and -not $_.Registration }).Count) {
         $visionStop = Get-LocalPath (Join-Path $Data 'vision\stop.request') $false 'file'
         $handle = [IO.File]::Open($visionStop,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+        $handle.Dispose()
+    }
+    if ($IncludeVision -and @(Get-PythonProcesses $root | Where-Object Registration).Count) {
+        $registrationStop = Get-LocalPath (Join-Path $Data 'vision-universal\stop.request') $false 'file'
+        $handle = [IO.File]::Open($registrationStop,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
         $handle.Dispose()
     }
     $deadline = [DateTime]::UtcNow.AddSeconds(35)
@@ -362,17 +377,22 @@ if ($Action -eq 'install') {
     [void](Get-LocalPath $root $false 'directory')
     $shortcut = Join-Path $operator.Desktop $shortcutName
     $visionShortcut = Join-Path $operator.Desktop $visionShortcutName
+    $workbenchRequested = $app -eq 'barcode'
+    $workbenchShortcut = Join-Path $operator.Desktop $workbenchShortcutName
     if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $shortcut) -or
-        ($visionRequested -and (Test-Path -LiteralPath $visionShortcut))) {
+        ($visionRequested -and (Test-Path -LiteralPath $visionShortcut)) -or
+        ($workbenchRequested -and (Test-Path -LiteralPath $workbenchShortcut))) {
         throw 'Replacement destination or shortcut already exists.'
     }
     [void][IO.Directory]::CreateDirectory($prefix)
     $stage = Join-Path $prefix ('.wj-replacement-stage-' + [Guid]::NewGuid().ToString('N'))
     $linkStage = Join-Path $operator.Desktop ('.wj-replacement-' + [Guid]::NewGuid().ToString('N') + '.lnk')
     $visionLinkStage = Join-Path $operator.Desktop ('.wj-vision-' + [Guid]::NewGuid().ToString('N') + '.lnk')
+    $workbenchLinkStage = Join-Path $operator.Desktop ('.wj-vision-registration-' + [Guid]::NewGuid().ToString('N') + '.lnk')
     $moved = $false
     $published = $false
     $visionLinkInstalled = $false
+    $workbenchLinkInstalled = $false
     $packageStream = $null
     try {
         $packageStream = [IO.File]::Open($package,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
@@ -411,10 +431,14 @@ if ($Action -eq 'install') {
             }
             [IO.File]::WriteAllText((Join-Path $visionData 'vision.json'),($visionConfig | ConvertTo-Json),$encoding)
         }
+        if ($workbenchRequested) {
+            [void](Get-LocalPath (Join-Path $stage $workbenchLauncher) $true 'file')
+        }
         $install = [ordered]@{
             schema='wj.field-replacement.install.v1'; slot=$Slot; installRoot=$root; desktop=$operator.Desktop
             operatorSid=$OperatorSid; packageSha256=$PackageSha256.ToLowerInvariant(); stationId=$StationId
             visionInstalled=[bool]$visionRequested
+            visionWorkbenchInstalled=$workbenchRequested
         }
         [IO.File]::WriteAllText((Join-Path $stage $marker),($install | ConvertTo-Json),$encoding)
         [IO.Directory]::Move($stage,$root)
@@ -435,19 +459,31 @@ if ($Action -eq 'install') {
             [IO.File]::Move($visionLinkStage,$visionShortcut)
             $visionLinkInstalled = $true
         }
+        if ($workbenchRequested) {
+            $link = $wsh.CreateShortcut($workbenchLinkStage)
+            $link.TargetPath = Join-Path $root $workbenchLauncher
+            $link.WorkingDirectory = $root
+            $link.Save()
+            if (-not (Test-Shortcut $workbenchLinkStage $workbenchLauncher)) { throw 'Vision registration shortcut check failed.' }
+            [IO.File]::Move($workbenchLinkStage,$workbenchShortcut)
+            $workbenchLinkInstalled = $true
+        }
         [IO.File]::Move($linkStage,$shortcut)
         $published = $true
     } finally {
         if ($packageStream) { $packageStream.Dispose() }
         if ([IO.File]::Exists($linkStage)) { [IO.File]::Delete($linkStage) }
         if ([IO.File]::Exists($visionLinkStage)) { [IO.File]::Delete($visionLinkStage) }
+        if ([IO.File]::Exists($workbenchLinkStage)) { [IO.File]::Delete($workbenchLinkStage) }
         if ($visionLinkInstalled -and -not $published) { [IO.File]::Delete($visionShortcut) }
+        if ($workbenchLinkInstalled -and -not $published) { [IO.File]::Delete($workbenchShortcut) }
         if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage,$true) }
         if ($moved -and -not $published) { [IO.Directory]::Delete($root,$true) }
     }
     @{ action='install'; installed=$true; started=$false; activated=$false; slot=$Slot; stationId=$StationId
        installRoot=$root; version=$releaseVersion; verifiedPayloadFiles=$verified; scannerPortsPending=[bool]$ScannerPortA
-       visionInstalled=[bool]$visionRequested } |
+       visionInstalled=[bool]$visionRequested; visionWorkbenchInstalled=$workbenchRequested
+       visionWorkbenchEnabled=$false } |
         ConvertTo-Json -Depth 5
     return
 }
@@ -456,12 +492,32 @@ $id = Get-Installation
 $desktop = Get-LocalPath $id.desktop $true 'directory'
 $shortcut = Join-Path $desktop $shortcutName
 $visionShortcut = Join-Path $desktop $visionShortcutName
+$workbenchShortcut = Join-Path $desktop $workbenchShortcutName
 $data = Get-LocalPath (Join-Path $root 'data') $true 'directory'
 $active = Get-LocalPath (Join-Path $root 'activation.json') $false 'file'
 $config = Read-SmallJson (Join-Path $root 'replacement.json')
 $legacy = Get-LocalPath $config.legacy_root $true 'directory'
 if ($config.app -cne $app -or ($Slot -eq 'barcode' -and $config.station_id -cne $id.stationId)) {
     throw 'Replacement application or station identity differs.'
+}
+
+if ($Action -in @('enablevision','disablevision')) {
+    if (-not $id.visionWorkbenchInstalled -or -not (Test-Shortcut $workbenchShortcut $workbenchLauncher)) {
+        throw 'Vision registration installation was not found.'
+    }
+    $workbenchFlag = Get-LocalPath (Join-Path $root $workbenchMarker) $false 'file'
+    if ($Action -eq 'enablevision') {
+        if ($config.station_id.Length -gt 57) { throw 'Vision registration requires a station ID of at most 57 characters.' }
+        [void](Test-Payload $root)
+        if ([IO.File]::ReadAllText((Join-Path $root 'VERSION.txt'),$encoding).Trim() -cne $releaseVersion) {
+            throw 'Use the installer scripts for this version.'
+        }
+        Invoke-LocalPython @('-m',$workbenchModule,'--selftest')
+        $handle = [IO.File]::Open($workbenchFlag,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
+        $handle.Dispose()
+    } elseif ([IO.File]::Exists($workbenchFlag)) { [IO.File]::Delete($workbenchFlag) }
+    @{action=$Action; visionWorkbenchEnabled=[IO.File]::Exists($workbenchFlag); started=$false} | ConvertTo-Json
+    return
 }
 
 if ($Action -eq 'verify') {
@@ -476,6 +532,8 @@ if ($Action -eq 'verify') {
         verifiedPayloadFiles=$verified; shortcutMatches=(Test-Shortcut $shortcut)
         visionInstalled=[bool]$id.visionInstalled
         visionShortcutMatches=($id.visionInstalled -and (Test-Shortcut $visionShortcut 'start-vision.cmd'))
+        visionWorkbenchShortcutMatches=($id.visionWorkbenchInstalled -and (Test-Shortcut $workbenchShortcut $workbenchLauncher))
+        visionWorkbenchEnabled=($id.visionWorkbenchInstalled -and [IO.File]::Exists((Join-Path $root $workbenchMarker)))
         activated=[IO.File]::Exists($active); legacy=@(Get-LegacyProcesses); replacement=@(Get-PythonProcesses $root)
         recentLogs=@(Get-ChildItem -LiteralPath (Join-Path $data 'logs') -ErrorAction SilentlyContinue -Filter '*.jsonl' -File |
             Where-Object { -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
@@ -539,8 +597,15 @@ $hasVisionShortcut = $id.visionInstalled -and (Test-Path -LiteralPath $visionSho
 if ($hasVisionShortcut -and -not (Test-Shortcut $visionShortcut 'start-vision.cmd')) {
     throw 'Vision shortcut differs from this install.'
 }
+$hasWorkbenchShortcut = $id.visionWorkbenchInstalled -and (Test-Path -LiteralPath $workbenchShortcut)
+if ($hasWorkbenchShortcut -and -not (Test-Shortcut $workbenchShortcut $workbenchLauncher)) {
+    throw 'Vision registration shortcut differs from this install.'
+}
+if (@(Get-HandoffProcesses $true).Count -and -not $RequestStop) {
+    throw 'Close the replacement or expressly request graceful stop.'
+}
 $visionBlock = Get-LocalPath (Join-Path $root '.vision-blocked') $false 'file'
-if ($id.visionInstalled) {
+if ($id.visionInstalled -or $id.visionWorkbenchInstalled) {
     $handle = [IO.File]::Open($visionBlock,[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::Write,[IO.FileShare]::ReadWrite)
     $handle.Dispose()
 }
@@ -566,9 +631,14 @@ try {
     try {
         if ($hasShortcut) { [IO.File]::Move($shortcut,(Join-Path $quarantine $shortcutName)) }
         if ($hasVisionShortcut) { [IO.File]::Move($visionShortcut,(Join-Path $quarantine $visionShortcutName)) }
+        if ($hasWorkbenchShortcut) { [IO.File]::Move($workbenchShortcut,(Join-Path $quarantine $workbenchShortcutName)) }
     } catch {
         $source = Join-Path $quarantine $shortcutName
         if ([IO.File]::Exists($source)) { [IO.File]::Move($source,$shortcut) }
+        $source = Join-Path $quarantine $visionShortcutName
+        if ([IO.File]::Exists($source)) { [IO.File]::Move($source,$visionShortcut) }
+        $source = Join-Path $quarantine $workbenchShortcutName
+        if ([IO.File]::Exists($source)) { [IO.File]::Move($source,$workbenchShortcut) }
         [IO.Directory]::Move($quarantine,$root)
         throw
     }

@@ -20,7 +20,8 @@ MIN_CALIBRATION_PER_CLASS = 2
 MIN_SEPARATION = .01
 
 
-def _feature(image):
+def calibration_crop(image):
+    """Keep the same pixel input to the classifier without keeping the source frame in memory."""
     if not isinstance(image, np.ndarray) or image.dtype != np.uint8 or image.ndim not in (2, 3):
         raise ValueError("expected an 8-bit image crop")
     height, width = image.shape[:2]
@@ -31,7 +32,11 @@ def _feature(image):
             raise ValueError("expected a BGR image crop")
         image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
     mode = cv2.INTER_AREA if min(height, width) >= SIDE else cv2.INTER_LINEAR
-    gray = cv2.resize(image, (SIDE, SIDE), interpolation=mode).astype(np.float32) / 255
+    return cv2.resize(image, (SIDE, SIDE), interpolation=mode)
+
+
+def _feature(image):
+    gray = calibration_crop(image).astype(np.float32) / 255
     horizontal = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3, scale=.125)
     vertical = cv2.Sobel(gray, cv2.CV_32F, 0, 1, ksize=3, scale=.125)
     return np.stack((gray, horizontal, vertical)).reshape(3, SIDE * SIDE)

@@ -1,6 +1,7 @@
 """Translate the loopback workbench requests into the local vision workflow."""
 
 from collections import defaultdict
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -114,20 +115,65 @@ def _sample_metadata(row):
 
 
 class Workbench:
-    def __init__(self, workspace, comparison_root=None):
+    def __init__(self, workspace, comparison_root=None, *, field_mode=False, station_context=None, picpath=None):
         from .onboarding import Registry
 
-        self.store = Registry(workspace)
+        self.field_mode = field_mode
+        self.store = Registry(workspace, field_mode=field_mode)
         self.comparisons = _comparison_catalog(comparison_root)
+        self.station_context = station_context
+        self.picpath = picpath
+
+    def current_station(self):
+        return self.station_context.state() if self.station_context is not None else {"status": "unselected"}
+
+    def picpath_images(self):
+        return {"images": self.picpath.list_images() if self.picpath is not None else []}
+
+    def _image_input(self, values):
+        sample = values.get("picpath_id")
+        if sample:
+            if (not isinstance(sample, str) or not sample.isprintable() or len(sample) > 256
+                    or self.picpath is None or values.get("image_b64")):
+                raise RecipeError("Choose one original image")
+            content = self.picpath.read_image(sample, slot=values.get("slot"))
+        else:
+            content = uploaded_image(values)
+        _image_type(content)
+        return content
+
+    def _inspect(self, identity, values):
+        pair = _key(values)
+        slot = identifier(values["slot"], "camera slot")
+        version = _version(values["version"])
+        part_number = values.get("part_number", "")
+        if self.field_mode:
+            station = self.current_station()
+            selected = (station.get("model_id"), station.get("part_id"))
+            part_number = station.get("barcode_part")
+            if not all(selected) or not part_number:
+                raise RecipeError("No active recipe for the current barcode")
+            if pair != selected or (station.get("recipe_version") and version != station["recipe_version"]):
+                raise RecipeError("Barcode selection changed. Refresh the current recipe")
+        if part_number:
+            identifier(part_number, "part number")
+        content = self._image_input(values)
+        return self.store.inspect(pair, slot, content, part_number, identity,
+                                  expected_version=version, verify_shape=self.field_mode)
 
     def state(self, identity, query):
-        engineering = identity.role != "operator"
+        field_operator = self.field_mode and query.get("view") == "operator"
+        engineering = identity.role != "operator" and not field_operator
         catalog = self.store.list_catalog(applied=not engineering)
         by_key = {(row["model_id"], row["part_id"]): row for row in catalog}
         selected = _selection()
         revision = None
         versions = []
-        if query.get("model_id"):
+        station = self.current_station() if field_operator else None
+        if field_operator:
+            candidate = (station.get("model_id"), station.get("part_id"))
+            pair = candidate if candidate in by_key else None
+        elif query.get("model_id"):
             pair = _key(query)
             if pair not in by_key:
                 raise RecipeError("Choose a listed model and component")
@@ -138,7 +184,7 @@ class Workbench:
             if not engineering:
                 versions = [row for row in versions if row["active"]]
             permitted = {row["version"] for row in versions}
-            if query.get("version"):
+            if query.get("version") and not field_operator:
                 version = _version(query["version"])
                 if version not in permitted:
                     raise PermissionError("This recipe version is unavailable")
@@ -168,6 +214,10 @@ class Workbench:
         state = {"catalog": catalog, "versions": versions, "selected": selected, "revision": revision}
         if engineering:
             state["comparisons"] = self.comparisons
+        if self.field_mode:
+            state["picpath"] = self.picpath is not None
+            if field_operator:
+                state["station_context"] = station
         return state
 
     def sample_image(self, identity, query):
@@ -187,29 +237,27 @@ class Workbench:
         if action == "feedback":
             self.store.feedback(values["record_id"], values.get("reason", ""), identity)
             return {}
-        pair = _key(values)
+        if action == "acknowledge_wj":
+            alert = values.get("alert_id")
+            if not self.field_mode or self.station_context is None or not isinstance(alert, str) or not 1 <= len(alert) <= 128:
+                raise RecipeError("No WJ alert to acknowledge")
+            return self.station_context.acknowledge(alert, identity.pc_name or identity.actor)
         if action == "inspect":
-            slot = identifier(values["slot"], "camera slot")
-            content = uploaded_image(values)
-            _image_type(content)
-            part_number = values.get("part_number", "")
-            if part_number:
-                identifier(part_number, "part number")
-            return self.store.inspect(pair, slot, content, part_number, identity,
-                                      expected_version=_version(values["version"]))
+            return self._inspect(identity, values)
+        pair = _key(values)
         version = _version(values["target_version"] if action in {"apply", "rollback"} else values["version"])
         key = (*pair, version)
         reason = values.get("reason", "")
         if action == "clone":
             return {"selected": _selection(*self.store.clone(key, reason, identity))}
         if action == "add_sample":
-            content = uploaded_image(values)
-            _image_type(content)
-            self.store.add_sample(key, values, content, identity)
+            self.store.add_sample(key, values, self._image_input(values), identity)
         elif action == "save_regions":
             self.store.save_regions(key, values["recipe"], identity, references=values.get("references"))
         elif action in {"approve", "apply", "rollback"}:
             operation = {"approve": self.store.approve, "apply": self.store.apply, "rollback": self.store.rollback}
+            if self.field_mode and identity.role == "field":
+                identity = replace(identity, confirmed_name=values.get("confirmed_name", ""))
             operation[action](key, reason, identity)
             return {"selected": _selection(*key)}
         else:

@@ -1,6 +1,19 @@
 "use strict";
 
 const COPY = {
+  field: ["현장 PC", "现场电脑"], fieldConfirmation: ["이름은 작업 확인용으로 기록됩니다. 계정 인증 정보가 아닙니다.", "姓名用于现场操作确认，不作为账号认证信息。"],
+  confirmedName: ["확인자 이름", "确认人姓名"], pcName: ["현장 PC", "现场电脑"], fieldCriteria: ["불량 검출 100% · 양품 오판 0건 · 촬영 무효 시 재촬영 · p95 20 ms 이하", "不良检出 100% · 良品误判 0 件 · 无效图像重拍 · p95 不超过 20 ms"],
+  barcodeCurrent: ["바코드 현재 품번", "扫码当前料号"], reportingPart: ["WJ 품번", "WJ 料号"], wjMatch: ["WJ 품번 일치", "WJ 料号一致"],
+  wjMismatch: ["WJ 품번과 다릅니다. 확인하세요.", "与 WJ 料号不一致，请确认。"], acknowledge: ["확인", "确认"],
+  wjUnavailable: ["WJ 확인 불가", "无法核对 WJ 料号"], noBarcode: ["바코드 앱에서 품번을 선택해 주세요.", "请在扫码程序中选择料号。"],
+  noBarcodeRecipe: ["바코드 품번의 적용 레시피가 없습니다.", "当前扫码料号没有生效配方。"],
+  model_unverified: ["형상 확인 필요", "请确认型号外形"], shapeHeld: ["영상 형상을 확인하지 못했습니다. 판정을 보류합니다.", "无法确认图像外形，检测判定暂停。"],
+  shapeMismatch: ["영상 형상이 바코드 레시피와 다릅니다. 판정을 보류합니다.", "图像外形与扫码配方不符，检测判定暂停。"],
+  shadowHelp: ["저장 사진으로만 시험합니다. 카메라와 PLC 출력은 꺼져 있습니다.", "仅用保存图像试检。相机和 PLC 输出已关闭。"],
+  picpathTitle: ["업체 원본", "原检验程序原图"], loadPicpath: ["업체 원본 불러오기", "读取原检验程序原图"],
+  noPicpath: ["읽을 수 있는 최근 원본이 없습니다.", "没有可读取的近期原图。"], picpathOrFile: ["업체 원본 또는 저장 파일 하나를 선택해 주세요.", "请选择一张原检验程序原图或本地文件。"],
+  localeSaveError: ["이 PC에 표시 언어를 저장하지 못했습니다.", "未能在此电脑上保存显示语言。"],
+  compareLogUnavailable: ["WJ 대조 이력을 기록할 수 없습니다.", "无法记录 WJ 核对历史。"],
   workflowTitle: ["레시피 등록", "配方登记"], operatorTitle: ["작업자 검사", "操作员检测"],
   loginTitle: ["사내 비전 검사", "厂内视觉检测"], loginIntro: ["배정된 사내 계정으로 로그인합니다.", "请使用已分配的厂内账号登录。"],
   username: ["계정", "账号"], password: ["비밀번호", "密码"], signin: ["로그인", "登录"], signout: ["로그아웃", "退出"],
@@ -17,6 +30,7 @@ const COPY = {
   teachHelp: ["기준용 샘플의 점수 분포를 보고 제안 임계값을 검토합니다.", "查看标定样本的分数分布并审核建议阈值。"],
   blindHelp: ["분리된 블라인드 표본으로 판정과 처리 시간을 검증합니다.", "用独立的盲测样本验证判定结果与处理耗时。"],
   approveHelp: ["검증을 통과한 레시피 버전을 품질 담당자가 승인합니다.", "质量负责人批准已通过验证的配方版本。"],
+  fieldApproveHelp: ["블라인드 검증을 통과한 버전을 현장 PC에서 승인할 수 있습니다.", "现场电脑可批准已通过盲测验证的版本。"],
   applyHelp: ["승인된 버전을 적용하거나 이전 승인 버전으로 되돌립니다.", "应用已批准的版本，或回退到已批准的旧版本。"],
   operatorHelp: ["현재 적용된 레시피로 저장 이미지의 판정을 확인합니다.", "使用当前生效的配方检测已保存的图片。"],
   modelPart: ["모델 · 부품", "型号 · 部件"], codes: ["코드", "代码"],
@@ -61,7 +75,7 @@ const COPY = {
   copied: ["새 버전을 만들었습니다.", "已创建新版本。"], readonly: ["승인된 버전의 변경은 새 버전에서 시작합니다.", "修改已批准的配方时，请先创建新版本。"],
 };
 const steps = ["register", "plan", "samples", "regions", "teach", "blind", "approve", "apply"];
-let lang = localStorage.getItem("wj-vision-language") === "zh" ? "zh" : "ko";
+let lang = "ko";
 let user = null;
 let data = null;
 let selected = { model_id: "", part_id: "", version: "" };
@@ -70,9 +84,15 @@ let draft = null;
 let editor = null;
 let decision = null;
 let pending = false;
+let editingSelection = { ...selected };
+let station = null;
+let originalImages = [];
+let localeWrites = Promise.resolve();
+let ready = false;
 
 const $ = (selector, root = document) => root.querySelector(selector);
 const tr = (key) => COPY[key]?.[lang === "ko" ? 0 : 1] || key;
+const paired = (key) => COPY[key]?.[lang === "ko" ? 1 : 0] || "";
 const h = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]);
 const modelKey = (row) => String(row.model_id) + "/" + String(row.part_id);
 const localized = (labels, fallback) => labels?.[lang] || labels?.ko || fallback || "";
@@ -84,9 +104,9 @@ const statusPill = (status) => '<span class="pill ' + (["OK","approved","active"
 const input = (label, field, value = "", attrs = "") => '<label><span>' + h(tr(label)) + '</span><input name="' + h(field) + '" value="' + h(value) + '" ' + attrs + "></label>";
 const select = (label, field, options, current = "") => '<label><span>' + h(tr(label)) + '</span><select name="' + h(field) + '">' + options.map(([key, title]) => '<option value="' + h(key) + '"' + (String(key) === String(current) ? " selected" : "") + ">" + h(title) + "</option>").join("") + "</select></label>";
 const button = (label, id, style = "primary", options = "") => '<button class="' + style + '" id="' + id + '" ' + options + ' type="button">' + h(tr(label)) + "</button>";
-const fileInput = () => '<label><span>' + h(tr("file")) + '</span><span class="pick-file"><span class="pick-button">' +
+const fileInput = (required = true) => '<label><span>' + h(tr("file")) + '</span><span class="pick-file"><span class="pick-button">' +
   h(tr("chooseFile")) + '</span><span class="file-name" data-file-name>' + h(tr("noFile")) +
-  '</span><input type="file" name="image" aria-label="' + h(tr("file")) + '" accept=".bmp,.png,.jpg,.jpeg" required></span></label>';
+  '</span><input type="file" name="image" aria-label="' + h(tr("file")) + '" accept=".bmp,.png,.jpg,.jpeg"' + (required ? " required" : "") + '></span></label>';
 const table = (headers, body) => '<div class="table-scroll"><table><thead><tr>' + headers.map((x) => "<th>" + h(tr(x)) + "</th>").join("") + "</tr></thead><tbody>" +
   (body || '<tr><td class="muted" colspan="' + headers.length + '">' + h(tr("none")) + "</td></tr>") + "</tbody></table></div>";
 const card = (title, body, classes = "") => '<section class="card ' + classes + '">' + (title ? "<h2>" + h(tr(title)) + "</h2>" : "") + body + "</section>";
@@ -95,18 +115,20 @@ const formData = (form) => Object.fromEntries(new FormData(form));
 const versionData = () => ({ model_id: selected.model_id, part_id: selected.part_id, version: Number(selected.version) });
 const inHouse = () => user && user.role !== "operator";
 const isQuality = () => user?.role === "quality";
+const inField = () => user?.role === "field";
+const canApprove = () => isQuality() || inField();
 const editable = () => inHouse() && !["approved","active","archived"].includes(String(data?.revision?.status));
 const recipeData = () => data?.revision?.recipe || null;
 
 function localizeShell() {
   document.documentElement.lang = lang;
   document.body.classList.toggle("operator-view", Boolean(user) && view === "operator");
-  document.title = tr("loginTitle");
+  document.title = tr("loginTitle") + " · " + paired("loginTitle");
   for (const node of document.querySelectorAll("[data-text]")) node.textContent = tr(node.dataset.text);
   for (const node of document.querySelectorAll("[data-language]")) node.setAttribute("aria-pressed", String(node.dataset.language === lang));
-  $("#actor").textContent = user ? user.actor + " · " + tr(user.role) : "";
-  $("#signout").hidden = !user;
-  $("#signin-screen").hidden = !!user;
+  $("#actor").textContent = user ? (inField() ? user.pc_name : user.actor) + " · " + tr(user.role) : "";
+  $("#signout").hidden = !user || inField();
+  $("#signin-screen").hidden = !ready || !!user;
   $("#workbench").hidden = !user;
   $("#sidebar").hidden = !inHouse();
 }
@@ -128,19 +150,40 @@ async function api(path, payload) {
       user = null;
       localizeShell();
     }
-    const authMessages = {
+    const messages = {
       "Sign in with a local account": ["현장 계정으로 로그인해 주세요.", "请使用本地账号登录。"],
       "Invalid local account or password": ["계정이나 비밀번호가 맞지 않습니다.", "账号或密码不正确。"],
       "This operation requires a different role": ["이 계정에는 해당 권한이 없습니다.", "此账号无此权限。"],
+      "Enter the operator name in 1–64 characters": ["확인자 이름을 1~64자로 입력해 주세요.", "请输入 1 至 64 个字符的确认人姓名。"],
+      "Record a reason in 1–300 characters": ["사유를 1~300자로 입력해 주세요.", "请输入 1 至 300 个字符的原因。"],
+      "Field recipes must use the fixed acceptance criteria": ["현장 레시피의 합격 기준은 고정입니다.", "现场配方必须使用固定的合格标准。"],
+      "Draft changed during computation. Refresh and try again.": ["계산 중 초안이 바뀌었습니다. 새로고침 후 다시 실행하세요.", "计算过程中草稿已变更，请刷新后重试。"],
+      "This recipe has not passed blind validation": ["블라인드 검증을 통과해야 승인할 수 있습니다.", "须通过盲测验证后才能批准。"],
+      "Only intact approved recipes can be applied": ["검증·승인된 레시피만 적용할 수 있습니다.", "仅能应用已验证且获准的配方。"],
+      "Choose an earlier approved version": ["승인된 이전 버전을 선택해 주세요.", "请选择之前已获准的版本。"],
+      "No active recipe for the current barcode": COPY.noBarcodeRecipe,
+      "Barcode selection changed. Refresh the current recipe": ["바코드 품번이 바뀌었습니다. 적용 레시피를 다시 불러오세요.", "扫码料号已切换，请重新读取生效配方。"],
+      "Applied recipe changed. Reload the current version before inspection": ["적용 버전이 바뀌었습니다. 새로고침 후 검사해 주세요.", "生效版本已变更，请刷新后重新检测。"],
+      "Choose one original image": COPY.picpathOrFile,
+      "No WJ alert to acknowledge": ["확인할 WJ 알림이 없습니다.", "没有待确认的 WJ 提示。"],
+      "Reload original sample list": ["업체 원본 목록을 다시 불러와 주세요.", "请重新读取原图列表。"],
+      "The original belongs to a different camera slot": ["선택한 카메라의 원본을 사용해 주세요.", "请选择对应相机的原图。"],
+      "Original changed since it was listed": ["목록을 연 뒤 원본이 바뀌었습니다. 다시 불러와 주세요.", "列表打开后原图已变化，请重新读取。"],
+      "Original changed during read": ["읽는 동안 원본이 바뀌었습니다. 다시 불러와 주세요.", "读取时原图已变化，请重新读取。"],
+      "Original is incomplete or changed during read": ["원본 저장이 끝난 뒤 다시 불러와 주세요.", "请在原图保存完成后重新读取。"],
+      "Invalid local language preference": COPY.localeSaveError,
+      "This sample or image is already recorded": ["이미 등록한 샘플이나 사진입니다.", "此样本或图片已登记。"],
+      "Calibration thresholds have not separated": ["기준용 점수 분포를 먼저 분리해 주세요.", "请先确认标定分数分布已分离。"],
+      "Save inspection areas before proposing criteria": ["검사 영역을 저장한 뒤 기준을 제안해 주세요.", "请先保存检测区域，再生成阈值建议。"],
     };
-    throw Error(authMessages[body.error]?.[lang === "ko" ? 0 : 1] || body.error || response.status);
+    throw Error(messages[body.error]?.[lang === "ko" ? 0 : 1] || body.error || response.status);
   }
   return body;
 }
 
 async function refresh(change = {}) {
   const request = { ...selected, ...change };
-  const nextData = await api("/api/state?" + new URLSearchParams(request));
+  const nextData = await api("/api/state?" + new URLSearchParams({ ...request, view }));
   const nextSelection = nextData.selected || request;
   if (modelKey(nextSelection) !== modelKey(selected) || Number(nextSelection.version) !== Number(selected.version)) {
     editor = null;
@@ -148,6 +191,8 @@ async function refresh(change = {}) {
   }
   data = nextData;
   selected = nextSelection;
+  if (nextData.station_context) station = nextData.station_context;
+  if (inField() && view !== "operator") editingSelection = { ...selected };
   render();
 }
 
@@ -162,8 +207,14 @@ async function perform(task) {
 
 function nextView(name) {
   notify("");
+  const prior = view;
   view = name;
   editor = null;
+  if (inField() && (view === "operator" || prior === "operator")) {
+    decision = null;
+    perform(() => refresh(view === "operator" ? {} : editingSelection));
+    return;
+  }
   const active = name === "operator" && data?.versions?.find((version) => version.active);
   if (active && Number(selected.version) !== Number(active.version)) {
     decision = null;
@@ -183,6 +234,7 @@ async function mutate(action, extra = {}, next = null) {
 }
 
 function selectors() {
+  if (inField() && view === "operator") return "";
   const models = [["", tr("choose")], ...(data.catalog || []).map((row) => [modelKey(row), name(row)])];
   const revisions = (data.versions || []).filter((row) => view !== "operator" || row.active).map((row) => [String(row.version), "v" + row.version + (row.active ? " · " + tr("active") : "")]);
   return '<div class="select-recipe">' + select("selectExisting", "lookup", models, selected.model_id ? modelKey(selected) : "") +
@@ -196,7 +248,8 @@ function form(label, id, content, footer = "") {
 function describe() {
   const recipe = recipeData();
   const help = Object.hasOwn(COPY, view + "Help") ? tr(view + "Help") : "";
-  return '<div class="headline"><div><h1>' + h(tr(view === "operator" ? "operatorTitle" : view)) + '</h1><p>' +
+  const title = view === "operator" ? "operatorTitle" : view;
+  return '<div class="headline"><div><div class="paired-heading"><h1>' + h(tr(title)) + '</h1><span aria-hidden="true">' + h(paired(title)) + '</span></div><p>' +
     h(recipe && view !== "register" ? name(recipe) + " · v" + recipe.version : help) +
     '</p></div>' + selectors() + '</div>';
 }
@@ -273,7 +326,7 @@ function renderRegister() {
       input("partZhName", "partzh", draft.part_labels.zh, "required maxlength=100"))) +
     index + '<div class="actions">' + button("addSlot", "add-slot", "secondary small") + '</div>' +
     card("partNumbers", bindings + '<div class="actions">' + button("addBinding", "add-binding", "secondary small") + "</div>") +
-    card("criteriaTitle", formGrid(input("recall", "recall", draft.acceptance.min_defect_recall, "type=number min=0.01 max=1 step=0.01 required") +
+    card("criteriaTitle", inField() ? "<p>" + h(tr("fieldCriteria")) + "</p>" : formGrid(input("recall", "recall", draft.acceptance.min_defect_recall, "type=number min=0.01 max=1 step=0.01 required") +
       input("rejects", "rejects", draft.acceptance.max_good_rejects, "type=number min=0 step=1 required") +
       input("p95", "p95", draft.acceptance.p95_ms, "type=number min=0.1 max=10000 step=0.1 required") +
       '<label class="is-checkbox"><input name="retake" type="checkbox" ' + (draft.acceptance.require_invalid_retake ? "checked" : "") + ">" + h(tr("retakeRequired")) + "</label>", "four")),
@@ -292,8 +345,10 @@ function readDraft(formElement) {
   draft.part_id = v.part_id.trim();
   draft.labels = { ko: v.labelko.trim(), zh: v.labelzh.trim() };
   draft.part_labels = { ko: v.partko.trim(), zh: v.partzh.trim() };
-  draft.acceptance = { min_defect_recall: Number(v.recall), max_good_rejects: Number(v.rejects),
-    p95_ms: Number(v.p95), require_invalid_retake: v.retake === "on" };
+  if (!inField()) {
+    draft.acceptance = { min_defect_recall: Number(v.recall), max_good_rejects: Number(v.rejects),
+      p95_ms: Number(v.p95), require_invalid_retake: v.retake === "on" };
+  }
   draft.slots.forEach((slot, i) => {
     const p = "s" + i + "-";
     slot.id = v[p + "id"].trim(); slot.side = v[p + "side"].trim();
@@ -387,7 +442,58 @@ function renderPlan() {
 }
 
 function slotOptions(recipe) {
-  return Object.entries(recipe.slots).map(([key, row]) => [key, key + " · " + row.side]);
+  const side = inField() && view === "operator" ? station?.side : null;
+  return Object.entries(recipe.slots).filter(([,row]) => !side || row.side === side)
+    .map(([key, row]) => [key, key + " · " + row.side]);
+}
+
+function originalControl() {
+  if (!data.picpath) return "";
+  const choices = [[ "", tr("choose") ], ...originalImages.map((row) => [row.id, row.label])];
+  return '<div class="pick-original">' + select("picpathTitle", "picpath_id", choices) +
+    button("loadPicpath", "load-original", "secondary small") + '<span class="small-text muted" aria-live="polite" data-picpath-note></span></div>';
+}
+
+function wireOriginal(formElement) {
+  if (!formElement || !data.picpath) return;
+  const control = formElement.elements.picpath_id;
+  const upload = formElement.elements.image;
+  const load = $("#load-original", formElement);
+  load.addEventListener("click", async () => {
+    const selectedId = control.value;
+    load.disabled = true;
+    try {
+      const result = await api("/api/picpath");
+      originalImages = result.images || [];
+      const current = document.getElementById(formElement.id);
+      if (!current) return;
+      const picker = current.elements.picpath_id;
+      picker.replaceChildren(new Option(tr("choose"), ""), ...originalImages.map((row) => new Option(row.label,row.id)));
+      if (originalImages.some((row) => row.id === selectedId)) picker.value = selectedId;
+      $("[data-picpath-note]",current).textContent = originalImages.length ? "" : tr("noPicpath");
+    } catch (error) {
+      notify(error.message, true);
+    } finally {
+      load.disabled = false;
+    }
+  });
+  control.addEventListener("change", () => {
+    if (control.value) {
+      upload.value = "";
+      upload.dispatchEvent(new Event("change"));
+    }
+  });
+  upload.addEventListener("change", () => {
+    if (upload.files.length) control.value = "";
+  });
+}
+
+async function imagePayload(values) {
+  const file = values.image;
+  const original = values.picpath_id;
+  if (original && !file?.size) return {picpath_id: original};
+  if (!original && file?.size) return {filename: file.name, image_b64: await encodeFile(file)};
+  throw Error(tr("picpathOrFile"));
 }
 
 function renderSamples() {
@@ -402,10 +508,11 @@ function renderSamples() {
       select("case", "case_id", casesForSlot(cases, slot)) +
       input("specimen", "physical_id", "", "required maxlength=64") +
       input("sampleId", "sample_id", "", "required maxlength=64") +
-      fileInput() +
+      fileInput(!data.picpath) +
       input("evidenceSource", "reason", "", "required maxlength=300") +
       input("lot", "lot", "", "maxlength=64") +
-      input("shift", "shift", "", "maxlength=64")) +
+      input("shift", "shift", "", "maxlength=64")) + originalControl() +
+      (inField() ? '<p class="muted small-text">' + h(tr("shadowHelp")) + "</p>" : "") +
       '<p class="muted small-text">' + h(tr("specimenHelp")) + "</p>",
     '<div class="actions"><button class="primary" type="submit">' + h(tr("addSample")) + "</button></div>") : "";
   const body = list.map((row) => asRow([h(sampleId(row)), h(row.slot), h(valueFor(row,"physical_id","specimen_id") ?? ""),
@@ -431,6 +538,7 @@ async function encodeFile(file) {
 
 function wireSamples() {
   const f = $("#sample-form");
+  wireOriginal(f);
   f?.querySelector("[name=slot]")?.addEventListener("change", (event) => {
     const options = casesForSlot(planRows(), event.target.value);
     f.elements.case_id.replaceChildren(...options.map(([k,v]) => new Option(v, k)));
@@ -439,9 +547,10 @@ function wireSamples() {
     event.preventDefault();
     perform(async () => {
       const obj = formData(f);
-      const image = obj.image;
+      const image = await imagePayload(obj);
       delete obj.image;
-      await mutate("add_sample", { ...obj, filename: image.name, image_b64: await encodeFile(image) });
+      delete obj.picpath_id;
+      await mutate("add_sample", { ...obj, ...image });
     });
   });
   $("#to-regions")?.addEventListener("click", () => nextView("regions"));
@@ -697,6 +806,16 @@ function reasonLabel(code) {
     reference_similarity_below_threshold: ["기준 유사도 미달", "未达到基准相似度"],
     competing_reference_scores: ["분류 점수 차이 부족", "类别分数差距不足"],
     calibration_pose_unavailable: ["기준 사진의 기준점이 확인되지 않습니다.", "未能确认基准图片的锚点。"],
+    invalid_reference_parameters: ["레시피 기준 확인 필요", "请确认配方基准"],
+    expected_class_missing: ["기대 형상 기준 누락", "缺少预期外形基准"],
+    invalid_inspection_crop: ["검사 영역 확인 필요", "请检查检测区域"],
+    "Unsupported grayscale frame": ["이미지 형식을 다시 확인해 주세요.", "请确认图像格式。"],
+    "Frame aspect ratio differs from the recipe": ["이미지 비율이 레시피와 다릅니다.", "图像宽高比与配方不一致。"],
+    "Untaught alignment anchor": ["기준점을 다시 지정해 주세요.", "请重新设置锚点。"],
+    "Anchor was not confirmed": ["기준점을 확인하지 못했습니다.", "未能确认锚点。"],
+    "Multiple placements match the same anchor": ["기준점 위치가 둘 이상입니다.", "锚点匹配到多个位置。"],
+    "Anchors disagree on the translation": ["기준점 간 위치 차이가 큽니다.", "锚点间位置偏差过大。"],
+    "An inspection region is outside the frame": ["검사 영역이 화면 밖입니다.", "检测区域超出图像。"],
   };
   return reasons[code]?.[lang === "ko" ? 0 : 1] || code;
 }
@@ -740,8 +859,11 @@ function renderBlind() {
 }
 
 function reasonForm(id, label, choices = "", disabled = false) {
+  const attrs = disabled ? " disabled" : "";
+  const confirmed = inField() && ["approval-form", "activate-form", "rollback-form"].includes(id)
+    ? input("confirmedName", "confirmed_name", "", "required maxlength=64 autocomplete=off" + attrs) : "";
   return form(label, id, (choices || "") +
-    input("reason","reason","","required maxlength=300 " + (disabled ? "disabled" : "")),
+    formGrid(confirmed + input("reason","reason","","required maxlength=300" + attrs)),
     '<div class="actions"><button type="submit" class="primary" ' + (disabled ? "disabled" : "") + ">" + h(tr(label)) + "</button></div>");
 }
 
@@ -749,10 +871,11 @@ function renderApproval() {
   const recipe = recipeData();
   if (!recipe) return commonEmpty();
   const report = data.revision.report;
-  return card("approve", "<p>" + h(tr("approveHelp")) + "</p>" +
+  return card("approve", "<p>" + h(tr(inField() ? "fieldApproveHelp" : "approveHelp")) + "</p>" +
     '<div class="pill-row">' + statusPill(data.revision.status) + (report ? statusPill(report.passed === true ? "pass" : "fail") : "") +
     '<span>v' + h(recipe.version) + "</span></div>" +
-    (!isQuality() ? '<p class="muted small-text">' + h(tr("approvedOnly")) + "</p>" :
+    (inField() ? '<p class="small-text muted">' + h(tr("fieldConfirmation")) + "</p>" : "") +
+    (!canApprove() ? '<p class="muted small-text">' + h(tr("approvedOnly")) + "</p>" :
       reasonForm("approval-form","approveVersion","",report?.passed !== true || !editable())) +
     '<div class="actions">' + button("next","to-apply","secondary") + "</div>");
 }
@@ -766,15 +889,75 @@ function renderApply() {
   const active = revisions.find((r) => r.active);
   const earlier = approved.filter(([version]) => active && version < active.version);
   const history = data.revision.history || data.history || [];
+  const actionLabel = {clone:"newVersion", add_sample:"addSample", save_regions:"saveRegions", validate:"blind"};
+  const recordedReasons = {
+    register: "Register model and component", plan: "Generate sample plan",
+    save_regions: "Define anchor-relative inspection areas", teach: "Propose from calibration samples", validate: "Validate held-out samples",
+  };
   const rows = history.map((r) => asRow([h(valueFor(r,"at","created_at","timestamp") || ""),
-    h(r.actor || ""), h(tr(valueFor(r,"action","event") || "none")), h(r.version ?? ""),
-    h(valueFor(r,"reason","detail") || "")])).join("");
-  const switchForms = isQuality() ?
+    h(r.confirmed_name || r.actor || ""), ...(inField() ? [h(r.pc_name || "—")] : []),
+    h(tr(actionLabel[r.action] || valueFor(r,"action","event") || "none")), h(r.version ?? ""),
+    h(recordedReasons[r.action] === r.reason ? tr(actionLabel[r.action] || r.action) : valueFor(r,"reason","detail") || "")])).join("");
+  const switchForms = canApprove() ?
     reasonForm("activate-form","applyVersion",select("revision","target_version",approved,recipe.version),!approved.length) +
     (earlier.length ? reasonForm("rollback-form","rollback",select("revision","target_version",earlier),false) : "") : "";
   return card("apply", "<p>" + h(tr("applyHelp")) + "</p>" +
+    (inField() ? '<p class="small-text muted">' + h(tr("fieldConfirmation")) + "</p>" : "") +
     '<div class="pill-row">' + (active ? statusPill("active") + "v" + h(active.version) : statusPill("waiting")) + "</div>" +
-    switchForms) + card("history",table(["at","actor","action","revision","reason"],rows));
+    switchForms) + card("history",table(["at","actor",...(inField() ? ["pcName"] : []),"action","revision","reason"],rows));
+}
+
+function stationNotice() {
+  if (!inField()) return "";
+  const status = station?.status || "unselected";
+  const alert = station?.alert;
+  let message = "";
+  if (alert || (status === "mismatch" && station?.error)) {
+    const local = alert?.barcode_part || station?.barcode_part;
+    const reporting = alert?.wj_part || station?.wj_part;
+    message = '<div class="wj-warning" role="alert"><div><strong>' + h(tr("wjMismatch")) + '</strong><div>' +
+      h(tr("barcodeCurrent") + " " + (local || "—") + " · " + tr("reportingPart") + " " + (reporting || "—")) +
+      '</div></div>' + (alert ? button("acknowledge", "ack-wj", "secondary small") : "") + "</div>";
+  }
+  let comparison = status === "match" ? tr("wjMatch") : "";
+  if (status === "unavailable") comparison = tr("wjUnavailable");
+  if (station?.error) comparison = [comparison, tr("compareLogUnavailable")].filter(Boolean).join(" · ");
+  const barcode = station?.barcode_part || "—";
+  return '<div class="station-meta"><strong>' + h(tr("barcodeCurrent") + " " + barcode) + '</strong>' +
+    (comparison ? '<span class="small-text muted">' + h(comparison) + "</span>" : "") + "</div>" + message;
+}
+
+function showStationNotice() {
+  const section = $("#station-status");
+  if (!section) return;
+  const markup = stationNotice();
+  if (markup === section.dataset.markup) return;
+  section.dataset.markup = markup;
+  section.innerHTML = markup;
+  $("#ack-wj", section)?.addEventListener("click", () => perform(async () => {
+    station = await api("/api/action", {action: "acknowledge_wj", alert_id: String(station.alert.id)});
+    showStationNotice();
+  }));
+}
+
+function stationKey(value) {
+  return [value?.barcode_part, value?.model_id, value?.part_id, value?.recipe_version, value?.side].join("/");
+}
+
+async function pollStation() {
+  if (pending || !inField() || view !== "operator" || document.hidden) return;
+  try {
+    const updated = await api("/api/station-context");
+    if (pending || view !== "operator") return;
+    const changed = stationKey(updated) !== stationKey(station);
+    station = updated;
+    if (changed) await refresh();
+    else showStationNotice();
+  } catch {
+    if (view !== "operator") return;
+    station = {...station, status: "unavailable"};
+    showStationNotice();
+  }
 }
 
 function renderOperator() {
@@ -782,14 +965,17 @@ function renderOperator() {
   const active = data.versions?.find((row) => row.active);
   const result = decision?.result || decision;
   const status = result?.overall || "idle";
-  const current = '<div class="operator-result" data-status="' + h(status) + '"><div><strong>' + h(tr(status)) + "</strong><p>" +
+  const heading = inField() ? '<div id="station-status" aria-live="polite"></div><p class="muted small-text">' + h(tr("shadowHelp")) + "</p>" : "";
+  const other = paired(status);
+  const current = heading + '<div class="operator-result" data-status="' + h(status) + '"><div><strong>' + h(tr(status)) + "</strong>" +
+    (other && tr(status) !== other ? '<span class="paired-result" aria-hidden="true">' + h(other) + '</span>' : "") + "<p>" +
     h(recipe ? name(recipe) : tr("noActive")) + (active ? " · v" + active.version : "") + "</p></div>" +
     (result ? '<div class="small-text"><span>' + h(tr("elapsed")) + "</span><p><strong style=\"font-size:20px\">" +
       h(number(result.elapsed_ms)) + " ms</strong></p></div>" : "") + "</div>";
-  if (!active || !recipe) return current;
+  if (!active || !recipe) return current + (inField() ? '<p>' + h(tr(station?.barcode_part ? "noBarcodeRecipe" : "noBarcode")) + "</p>" : "");
   const inspect = form("run","inspect-form",formGrid(select("slot","slot",slotOptions(recipe)) +
-    input("partNumber","part_number","", "maxlength=64") +
-    fileInput(),"three"),
+    (inField() ? "" : input("partNumber","part_number","", "maxlength=64")) +
+    fileInput(!data.picpath), inField() ? "" : "three") + originalControl(),
     '<div class="actions"><button type="submit" class="primary">' + h(tr("run")) + "</button></div>");
   let outcome = "";
   if (result?.items) {
@@ -799,7 +985,8 @@ function renderOperator() {
     }).join("");
     outcome = card("details",table(["inspectionType","outcome",lang === "ko" ? "점수" : "分数","reason"],rows));
   }
-  if (status === "model_mismatch") outcome = card("", '<p>' + h(reasonLabel(result.reason || "model_mismatch")) + "</p>");
+  if (status === "model_mismatch" || status === "model_unverified")
+    outcome = card("", '<p>' + h(tr(status === "model_mismatch" ? "shapeMismatch" : "shapeHeld")) + "</p>");
   const feedback = result?.record_id || decision?.record_id ?
     card("", '<details><summary>' + h(tr("feedback")) + '</summary><p class="muted small-text">' +
       h(tr("feedbackHelp")) + "</p>" + reasonForm("feedback-form","send") + "</details>") : "";
@@ -815,13 +1002,16 @@ function wireReasonForm(id, action, extras = (values) => values) {
 }
 
 function wireOperator() {
+  showStationNotice();
   const f = $("#inspect-form");
+  wireOriginal(f);
   f?.addEventListener("submit",(event) => {
     event.preventDefault();
     perform(async () => {
       const values = formData(f);
+      const image = await imagePayload(values);
       decision = await api("/api/action",{ action: "inspect", ...versionData(), slot: values.slot,
-        part_number: values.part_number.trim(), filename: values.image.name, image_b64: await encodeFile(values.image) });
+        part_number: (values.part_number || "").trim(), ...image });
       render();
     });
   });
@@ -873,12 +1063,44 @@ function render() {
   } else if (view === "operator") wireOperator();
 }
 
+function preservedControls() {
+  return [...document.querySelectorAll("#workspace form[id]")].flatMap((f) =>
+    [...f.elements].filter((field) => field.name && field.type !== "submit" && field.type !== "button")
+      .map((field) => [f.id, field.name, field.type, field.type === "file" ? [...field.files] :
+        field.type === "checkbox" ? field.checked : field.value]));
+}
+
+function restoreControls(snapshot) {
+  for (const [id, name, type, value] of snapshot) {
+    const field = document.getElementById(id)?.elements.namedItem(name);
+    if (!field || field.disabled) continue;
+    if (type === "file") {
+      if (!value.length) continue;
+      const files = new DataTransfer();
+      value.forEach((file) => files.items.add(file));
+      field.files = files.files;
+      field.dispatchEvent(new Event("change"));
+    } else if (type === "checkbox") field.checked = value;
+    else {
+      const prior = field.value;
+      field.value = value;
+      if (name === "slot" && prior !== field.value && id === "sample-form")
+        field.dispatchEvent(new Event("change"));
+    }
+  }
+}
+
 for (const element of document.querySelectorAll("[data-language]")) {
   element.addEventListener("click",() => {
-    if (view === "register" && $("#register-form")) readDraft($("#register-form"));
+    if (lang === element.dataset.language) return;
+    const snapshot = preservedControls();
     lang = element.dataset.language;
-    localStorage.setItem("wj-vision-language", lang);
+    const preference = {language: lang};
     render();
+    restoreControls(snapshot);
+    localeWrites = localeWrites.then(() => api("/api/preferences", preference)).catch(() => {
+      notify(tr("localeSaveError"), true);
+    });
   });
 }
 $("#sidebar").addEventListener("click", (event) => {
@@ -905,11 +1127,17 @@ $("#signout").addEventListener("click", () => perform(async () => {
 async function start() {
   localizeShell();
   try {
+    const preference = await api("/api/preferences");
+    if (preference.language === "zh") lang = "zh";
     user = await api("/api/session");
-    view = inHouse() && steps.includes(location.hash.slice(1)) ? location.hash.slice(1) : inHouse() ? "register" : "operator";
+    const requested = location.hash.slice(1);
+    view = inHouse() && steps.concat("operator").includes(requested) ? requested : inField() || !inHouse() ? "operator" : "register";
+    ready = true;
     await refresh();
+    if (inField()) window.setInterval(pollStation, 2500);
   } catch {
     user = null;
+    ready = true;
     localizeShell();
   }
 }

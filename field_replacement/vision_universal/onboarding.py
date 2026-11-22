@@ -1,7 +1,7 @@
 """Offline version registry with grouped sample collection and quality review."""
 
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from datetime import datetime, timezone
 from hashlib import sha256
@@ -13,8 +13,8 @@ import cv2
 import numpy as np
 
 from .engine import Engine, PoseUnavailable, frame_for, teach_anchors
-from .plugins import PLUGINS
-from .recipe import (RECIPE_DRIVER, RecipeError, acceptance, canonical, digest, identifier,
+from .plugins import PLUGINS, calibration_crop
+from .recipe import (DEFAULT_ACCEPTANCE, RECIPE_DRIVER, RecipeError, acceptance, canonical, digest, identifier,
                      identify, validate_recipe)
 
 
@@ -79,10 +79,16 @@ def _reason(reason):
     return reason.strip()
 
 
-def _role(actor, *roles):
-    if actor.role not in roles:
-        raise PermissionError("This action requires a different role")
-    return identifier(actor.actor, "actor")
+def _confirmation(actor):
+    if actor.role != "field":
+        return {}
+    name = getattr(actor, "confirmed_name", None)
+    pc = getattr(actor, "pc_name", None)
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 64 or not name.isprintable():
+        raise RecipeError("Enter the operator name in 1–64 characters")
+    if not isinstance(pc, str) or not pc or not pc.isprintable():
+        raise RecipeError("Unable to determine the local PC name")
+    return {"confirmed_name": name.strip(), "pc_name": pc, "authenticated": False}
 
 
 def _now():
@@ -100,11 +106,13 @@ def _ensure_draft(revision):
 
 
 class Registry:
-    def __init__(self, workspace):
+    def __init__(self, workspace, *, field_mode=False):
+        self.field_mode = field_mode
         workspace = Path(workspace)
         workspace.mkdir(parents=True, exist_ok=True)
         self.database = workspace / "vision-registry.sqlite3"
-        with self.transaction(write=True) as db:
+        with closing(sqlite3.connect(self.database)) as db:
+            db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
 
     @contextmanager
@@ -133,6 +141,17 @@ class Registry:
         entry = {"actor": actor.actor, "at": _now(), "action": action, "version": key[2],
                  "reason": reason, **detail}
         db.execute("INSERT INTO audit(model,part,entry) VALUES(?,?,?)", (*key[:2], canonical(entry)))
+
+    def _role(self, actor, *roles):
+        if actor.role not in roles and not (self.field_mode and actor.role == "field"):
+            raise PermissionError("This action requires a different role")
+        identifier(actor.actor, "actor")
+
+    def _acceptance(self, recipe):
+        criteria = acceptance(recipe.get("acceptance"))
+        if self.field_mode and criteria != DEFAULT_ACCEPTANCE:
+            raise RecipeError("Field recipes must use the fixed acceptance criteria")
+        return criteria
 
     def list_catalog(self, *, applied=False):
         with self.transaction() as db:
@@ -167,8 +186,9 @@ class Registry:
             return self._load(db, (model, part, version))
 
     def register(self, recipe, actor):
-        _role(actor, "engineer", "quality")
+        self._role(actor, "engineer", "quality")
         draft = deepcopy(validate_recipe(recipe, ready=False))
+        self._acceptance(draft)
         key = identify(draft)
         if key[2] != 1 or draft.get("driver", RECIPE_DRIVER) != RECIPE_DRIVER:
             raise RecipeError("New local registration requires a version 1 ROI recipe")
@@ -184,19 +204,21 @@ class Registry:
         return key
 
     def clone(self, key, reason, actor):
-        _role(actor, "engineer", "quality")
+        self._role(actor, "engineer", "quality")
         reason = _reason(reason)
         with self.transaction(write=True) as db:
             current = self._load(db, key)
             version = db.execute("SELECT MAX(version) FROM revision WHERE (model,part)=(?,?)", key[:2]).fetchone()[0] + 1
             draft = current["recipe"]
             draft["version"] = version
+            if self.field_mode:
+                draft["acceptance"] = dict(DEFAULT_ACCEPTANCE)
             self._put(db, _revision(draft))
             self._audit(db, (*key[:2], version), actor, "clone", reason, source_version=key[2])
         return (*key[:2], version)
 
     def generate_plan(self, key, actor):
-        _role(actor, "engineer", "quality")
+        self._role(actor, "engineer", "quality")
         with self.transaction(write=True) as db:
             revision = self._load(db, key)
             _ensure_draft(revision)
@@ -208,7 +230,7 @@ class Registry:
         return {"version": key[2]}
 
     def add_sample(self, key, values, content, actor):
-        _role(actor, "engineer", "quality")
+        self._role(actor, "engineer", "quality")
         sample, physical = (identifier(values.get(k), k) for k in ("sample_id", "physical_id"))
         reason = _reason(values.get("reason"))
         gray = checked_image(content)
@@ -248,7 +270,7 @@ class Registry:
         return {"version": key[2]}
 
     def sample_image(self, key, sample_id, actor):
-        _role(actor, "engineer", "quality")
+        self._role(actor, "engineer", "quality")
         with self.transaction() as db:
             revision = self._load(db, key)
             sample = next((row for row in revision["samples"] if row["sample_id"] == sample_id), None)
@@ -267,8 +289,9 @@ class Registry:
         return image
 
     def save_regions(self, key, recipe, actor, *, references=None):
-        _role(actor, "engineer", "quality")
+        self._role(actor, "engineer", "quality")
         recipe = deepcopy(validate_recipe(recipe, ready=False))
+        self._acceptance(recipe)
         if identify(recipe) != key or recipe.get("driver", RECIPE_DRIVER) != RECIPE_DRIVER:
             raise RecipeError("Region data must retain the current recipe identity")
         references = {} if references is None else references
@@ -307,8 +330,8 @@ class Registry:
                 raise RecipeError(f"{case['slot']} / {case['id']}: {count}/{required} distinct {split} samples")
 
     def teach(self, key, actor):
-        _role(actor, "engineer", "quality")
-        with self.transaction(write=True) as db:
+        self._role(actor, "engineer", "quality")
+        with self.transaction() as db:
             rev = self._load(db, key)
             _ensure_draft(rev)
             if rev["report"] is not None:
@@ -355,7 +378,7 @@ class Registry:
                             target = "different" if target != "different" else "other"
                     else:
                         target = "ng" if item_id == case.get("item") else "ok"
-                    evidence[slot, item_id].append((crops[item_id], target))
+                    evidence[slot, item_id].append((calibration_crop(crops[item_id]), target))
             rows = []
             for slot, config in recipe["slots"].items():
                 for item in config["items"]:
@@ -368,6 +391,9 @@ class Registry:
                                                                 if k == "expected_class"}}
                     rows.append({"slot": slot, "item_id": item_id, **learned})
             separated = all(row["separated"] for row in rows)
+        with self.transaction(write=True) as db:
+            if self._load(db, key) != rev:
+                raise RecipeError("Draft changed during computation. Refresh and try again.")
             rev.update(status="taught" if separated else "defined", recipe=recipe,
                        proposal={"items": rows, "separated": separated}, report=None)
             self._put(db, rev)
@@ -375,8 +401,8 @@ class Registry:
         return {"version": key[2], "separated": separated}
 
     def validate(self, key, actor):
-        _role(actor, "engineer", "quality")
-        with self.transaction(write=True) as db:
+        self._role(actor, "engineer", "quality")
+        with self.transaction() as db:
             rev = self._load(db, key)
             _ensure_draft(rev)
             if rev["report"] is not None:
@@ -409,49 +435,60 @@ class Registry:
             recall = sum(row["defect_detected"] for row in active_defects) / len(active_defects) if active_defects else 1.0
             good_rejects = sum(row["case_id"] == "good" and row["overall"] != "OK" for row in rows)
             missed_retakes = sum(row["expected"] == "retake" and row["overall"] != "retake" for row in rows)
-            budget = acceptance(rev["recipe"].get("acceptance"))
+            budget = self._acceptance(rev["recipe"])
             p95 = float(np.percentile(times, 95))
             passed = (recall >= budget["min_defect_recall"] and good_rejects <= budget["max_good_rejects"]
                       and (not budget["require_invalid_retake"] or missed_retakes == 0) and p95 <= budget["p95_ms"])
             report = {"passed": passed, "metrics": {"defect_recall": recall, "good_rejects": good_rejects,
                       "missed_retakes": missed_retakes, "p95_ms": p95}, "results": rows, "criteria": budget,
                       "recipe_sha256": digest(rev["recipe"]), "by": actor.actor, "at": _now()}
+        with self.transaction(write=True) as db:
+            if self._load(db, key) != rev:
+                raise RecipeError("Draft changed during computation. Refresh and try again.")
             rev.update(status="validated" if passed else "taught", report=report)
             self._put(db, rev)
             self._audit(db, key, actor, "validate", "Validate held-out samples", passed=passed)
         return {"version": key[2], "passed": passed}
 
     def approve(self, key, reason, actor):
-        _role(actor, "quality")
+        self._role(actor, "quality")
         reason = _reason(reason)
+        keeper = _confirmation(actor)
         with self.transaction(write=True) as db:
             rev = self._load(db, key)
             _ensure_draft(rev)
             report = rev["report"]
             if not report or not report["passed"] or report["recipe_sha256"] != digest(rev["recipe"]):
                 raise RecipeError("This recipe has not passed blind validation")
-            if report["by"] == actor.actor:
+            criteria = self._acceptance(rev["recipe"])
+            if self.field_mode and report.get("criteria") != criteria:
+                raise RecipeError("Field recipes must use the fixed acceptance criteria")
+            if actor.role != "field" and report["by"] == actor.actor:
                 raise PermissionError("Use a different quality approver")
             rev.update(status="approved", approval={"actor": actor.actor, "at": _now(), "reason": reason,
-                       "recipe_sha256": digest(rev["recipe"]), "report_sha256": digest(report)})
+                       "recipe_sha256": digest(rev["recipe"]), "report_sha256": digest(report), **keeper})
             self._put(db, rev)
-            self._audit(db, key, actor, "approve", reason)
+            self._audit(db, key, actor, "approve", reason, **keeper)
         return {"version": key[2]}
 
     def _activate(self, key, reason, actor, action):
-        _role(actor, "quality")
+        self._role(actor, "quality")
         reason = _reason(reason)
+        keeper = _confirmation(actor)
         with self.transaction(write=True) as db:
             rev = self._load(db, key)
             approval = rev["approval"]
             if not approval or approval["recipe_sha256"] != digest(rev["recipe"]) or approval["report_sha256"] != digest(rev["report"]):
                 raise RecipeError("Only intact approved recipes can be applied")
+            criteria = self._acceptance(rev["recipe"])
+            if self.field_mode and rev["report"].get("criteria") != criteria:
+                raise RecipeError("Field recipes must use the fixed acceptance criteria")
             previous = db.execute("SELECT version FROM active WHERE (model,part)=(?,?)", key[:2]).fetchone()
             if action == "rollback" and (previous is None or previous[0] <= key[2]):
                 raise RecipeError("Choose an earlier approved version")
             if previous != (key[2],):
                 db.execute("INSERT OR REPLACE INTO active VALUES(?,?,?)", key)
-                self._audit(db, key, actor, action, reason, previous_version=previous[0] if previous else None)
+                self._audit(db, key, actor, action, reason, previous_version=previous[0] if previous else None, **keeper)
         return {"version": key[2]}
 
     def apply(self, key, reason, actor):
@@ -460,8 +497,8 @@ class Registry:
     def rollback(self, key, reason, actor):
         return self._activate(key, reason, actor, "rollback")
 
-    def inspect(self, pair, slot, content, part_number, actor, *, expected_version=None):
-        _role(actor, "operator", "engineer", "quality")
+    def inspect(self, pair, slot, content, part_number, actor, *, expected_version=None, verify_shape=False):
+        self._role(actor, "operator", "engineer", "quality")
         if not isinstance(part_number, str) or len(part_number) > 64:
             raise RecipeError("Invalid part number")
         frame = checked_image(content)
@@ -474,6 +511,7 @@ class Registry:
             key = (*pair, active[0])
             revision = self._load(db, key)
             recipe = revision["recipe"]
+            self._acceptance(recipe)
             if revision["approval"]["recipe_sha256"] != digest(recipe):
                 raise RecipeError("Applied recipe no longer matches its approval")
             if slot not in recipe["slots"]:
@@ -485,6 +523,16 @@ class Registry:
                           "overall": "model_mismatch", "reason": "model_mismatch", "items": {}}
             else:
                 result = Engine(recipe).evaluate(slot, frame)
+                if verify_shape and result["capture"]["status"] == "OK":
+                    checked = [result["items"][item["id"]] for item in recipe["slots"][slot]["items"]
+                               if item["type"] == "shape"]
+                    hold = None
+                    if any(item["status"] == "NG" and item.get("class") for item in checked):
+                        hold = "model_mismatch"
+                    elif not checked or any(item["status"] != "OK" for item in checked):
+                        hold = "model_unverified"
+                    if hold:
+                        result = {**result, "overall": hold, "reason": hold}
             entry = {"actor": actor.actor, "at": _now(), "result": result, "mode": "test",
                      "frame_sha256": sha256(content).hexdigest()}
             record = db.execute("INSERT INTO inspection(model,part,version,entry) VALUES(?,?,?,?)",
@@ -492,7 +540,7 @@ class Registry:
         return {"record_id": record, "result": result}
 
     def feedback(self, record_id, reason, actor):
-        _role(actor, "operator", "engineer", "quality")
+        self._role(actor, "operator", "engineer", "quality")
         reason = _reason(reason)
         if type(record_id) is not int or record_id <= 0:
             raise RecipeError("Invalid inspection record ID")
