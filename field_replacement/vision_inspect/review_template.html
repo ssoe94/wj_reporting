@@ -1,0 +1,277 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; style-src 'unsafe-inline'; script-src 'unsafe-inline';">
+<title>부착 상태 검토</title>
+<style>
+  :root { color-scheme: light; font: 15px/1.5 system-ui, sans-serif; color: #172532; background: #eef1f3; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  main { max-width: 1360px; margin: auto; padding: 18px 20px 26px; }
+  h1 { font-size: 1.6rem; margin: 0; }
+  p { margin: 3px 0 12px; color: #415361; }
+  header { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .toolbar { background: #fff; border: 1px solid #d4dce1; padding: 8px 12px; margin: 8px 0; border-radius: 9px; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; }
+  label { display: grid; gap: 3px; }
+  input, select, button { font: inherit; color: inherit; min-height: 37px; border: 1px solid #9aaaae; border-radius: 5px; background: #fff; padding: 3px 9px; }
+  button { cursor: pointer; }
+  button:disabled { cursor: default; opacity: .45; }
+  button:focus-visible, select:focus-visible, input:focus-visible, a:focus-visible { outline: 3px solid #3182ab; outline-offset: 2px; }
+  #export { color: #fff; background: #173952; border-color: #173952; align-self: center; padding-inline: 13px; }
+  #sample-title { font-size: 1rem; margin: 6px 0; }
+  #pair-note { margin: 0; }
+  .pictures { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 8px; }
+  figure { margin: 0; min-width: 0; border: 1px solid #d4dce1; border-radius: 8px; background: #fff; overflow: hidden; }
+  figcaption { padding: 4px 9px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 5px; }
+  a { color: #294c61; }
+  figure > a { display: block; padding: 4px; background: #313639; height: clamp(220px, 40vh, 560px); outline-offset: -3px; }
+  img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  #items { width: 100%; border-collapse: collapse; background: #fff; margin-top: 8px; }
+  #items th, #items td { border: 1px solid #d4dce1; padding: 6px 9px; text-align: left; vertical-align: middle; }
+  #items th { background: #f5f7f9; }
+  #items td:first-of-type { width: 130px; }
+  #items td:last-child { width: 155px; }
+  #items td select { width: 100%; }
+  .judgment { display: block; font-weight: 700; }
+  .present { color: #176348; }
+  .missing { color: #a2372c; }
+  .misplaced { color: #785517; }
+  .undetermined { color: #6e4b22; }
+  .crop-preview { display: grid; place-items: center; min-height: 72px; background: #313639; border-radius: 4px; }
+  .crop-preview img { height: 76px; }
+  .no-crop { color: #415361; }
+  .cue { display: block; }
+  #jump-form { display: flex; align-items: end; gap: 6px; }
+  #jump-id { width: 110px; }
+  #jump-status { color: #873a25; margin: 0; }
+  small, output { color: #415361; }
+  [hidden] { display: none !important; }
+  @media (max-width: 650px) {
+    main { padding: 10px; }
+    .pictures { grid-template-columns: 1fr 1fr; }
+    figure > a { height: 30vh; }
+    .toolbar { padding: 7px; gap: 5px; }
+    .toolbar label { font-size: 14px; }
+    #items { font-size: 14px; }
+    #items th, #items td { padding: 4px; }
+    #items td:first-of-type { width: 74px; }
+    #items td:last-child { width: 100px; }
+  }
+</style>
+<main>
+  <header>
+    <div>
+      <h1>댐퍼·라벨 부착 검토</h1>
+      <p>조각과 원본을 함께 보고 세 항목의 사람 판정을 입력하세요. <a href="../review-sheets/index.html">판정별 모음 보기</a></p>
+    </div>
+    <button id="export" type="button">검토 CSV 저장</button>
+  </header>
+  <div class="toolbar">
+    <label>카메라<select id="camera"><option value="">전체</option><option>Cam1</option><option>Cam2</option></select></label>
+    <label>검토 상태<select id="state"><option value="">전체</option><option value="pending">미완료</option><option value="done">완료</option></select></label>
+    <label>비교<select id="scope"><option value="">전체</option><option value="ng-present">업체 NG · 세 항목 있음</option></select></label>
+    <label>사진<select id="samples"></select></label>
+    <button id="prev" type="button">이전</button>
+    <button id="next" type="button">다음</button>
+    <output id="progress" aria-live="polite"></output>
+    <form id="jump-form">
+      <label>사진 ID<input id="jump-id" placeholder="USB028-001" autocomplete="off"></label>
+      <button type="submit">찾기</button>
+    </form>
+  </div>
+  <p id="jump-status" role="status"></p>
+  <p id="storage-note" role="status">선택은 이 브라우저에 임시 저장됩니다.</p>
+  <p id="empty" hidden>조건에 맞는 사진이 없습니다.</p>
+  <section id="sample-content">
+    <h2 id="sample-title"></h2>
+    <p id="pair-note" hidden></p>
+    <div class="pictures">
+      <figure>
+        <figcaption><strong>원본 BMP</strong><small id="raw-size"></small><a id="raw-link" target="_blank" rel="noopener">원본 열기</a></figcaption>
+        <a id="raw-preview" target="_blank" rel="noopener"><img id="raw-image" alt="원본 검사 사진"></a>
+      </figure>
+      <figure>
+        <figcaption><strong>업체 화면 PNG</strong><small id="capture-size"></small><a id="capture-link" target="_blank" rel="noopener">화면 열기</a></figcaption>
+        <a id="capture-preview" target="_blank" rel="noopener"><img id="capture-image" alt="업체 검사 화면"></a>
+      </figure>
+    </div>
+    <table id="items">
+      <thead><tr><th scope="col">항목</th><th scope="col">보정 조각</th><th scope="col">알고리즘 잠정 판정</th><th scope="col">사람 판정</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <p><small>점수는 알고리즘 근거의 강도입니다. 들뜸·틀어짐 후보는 사진에서 보이는 위치와 외관을 기반으로 합니다.</small></p>
+  </section>
+</main>
+<script id="dataset" type="application/json">__DATA__</script>
+<script>
+  "use strict";
+  const data = JSON.parse(document.getElementById("dataset").textContent);
+  const el = id => document.getElementById(id);
+  const key = "wj-field-review-030/" + data.dataset;
+  const controls = { camera: el("camera"), state: el("state"), scope: el("scope"), samples: el("samples") };
+  const labels = { "": "선택하세요", present: "있음", missing: "없음", misplaced: "들뜸·틀어짐", undetermined: "판단 불가" };
+  let saved = {};
+  function storageUnavailable() {
+    el("storage-note").textContent = "브라우저 임시 저장을 사용할 수 없습니다. 현재 입력은 CSV로 저장하세요.";
+  }
+  try {
+    const prior = JSON.parse(localStorage.getItem(key) || "{}");
+    if (prior && typeof prior === "object" && !Array.isArray(prior)) saved = prior;
+  } catch (_) {
+    storageUnavailable();
+  }
+  const itemKey = item => item.sample_id + "/" + item.item_id;
+  const selected = item => {
+    const value = saved[itemKey(item)];
+    return Object.hasOwn(labels, value) ? value : "";
+  };
+  const finished = row => row.items.every(item => selected(item));
+  let filtered = [];
+  let index = 0;
+
+  function choices(keep, fallback = 0) {
+    el("jump-status").textContent = "";
+    const desired = controls.state.value;
+    filtered = data.rows.filter(row =>
+      (!controls.camera.value || row.camera === controls.camera.value) &&
+      (!controls.scope.value || row.vendor_ng_all_present) &&
+      (!desired || finished(row) === (desired === "done")));
+    controls.samples.replaceChildren();
+    for (const row of filtered) {
+      const option = new Option(row.sample_id + " · " + row.camera + " · " + row.date, row.sample_id);
+      controls.samples.append(option);
+    }
+    const previous = filtered.findIndex(row => row.sample_id === keep);
+    index = previous >= 0 ? previous : Math.min(Math.max(fallback, 0), Math.max(filtered.length - 1, 0));
+    controls.samples.selectedIndex = index;
+    draw();
+  }
+
+  function preview(role, row) {
+    const path = new URL(row[role + "_path"], location.href);
+    el(role + "-image").src = path.href;
+    el(role + "-preview").href = path.href;
+    el(role + "-link").href = path.href;
+    el(role + "-size").textContent = row[role + "_size"];
+  }
+
+  function change(item, value) {
+    if (value) saved[itemKey(item)] = value;
+    else delete saved[itemKey(item)];
+    try { localStorage.setItem(key, JSON.stringify(saved)); } catch (_) { storageUnavailable(); }
+    // Keep the currently viewed photo until navigation. Finishing the last
+    // item must not unexpectedly make the evidence vanish under the reviewer.
+    updateProgress();
+  }
+
+  function updateProgress() {
+    const done = data.rows.filter(finished).length;
+    el("progress").value = (filtered.length ? (index + 1) + " / " + filtered.length + "장 · " : "") +
+      "전체 " + done + " / " + data.rows.length + "장 완료";
+  }
+
+  function draw() {
+    const row = filtered[index];
+    el("sample-content").hidden = !row;
+    el("empty").hidden = Boolean(row);
+    el("prev").disabled = index <= 0;
+    el("next").disabled = !row || index >= filtered.length - 1;
+    controls.samples.disabled = !row;
+    updateProgress();
+    if (!row) return;
+    const t = row.time.match(/.{1,2}/g).join(":");
+    el("sample-title").textContent = [row.sample_id, row.camera, row.date + " " + t,
+      "업체 폴더 " + row.vendor_status, data.splits[row.split]].join(" · ");
+    const offset = row.pair_basis !== "exact_filename";
+    el("pair-note").hidden = !offset;
+    el("pair-note").textContent = offset ? "파일명이 1초 차이인 쌍입니다. 같은 날짜·카메라·카운터를 대조했습니다." : "";
+    preview("raw", row);
+    preview("capture", row);
+    const body = document.querySelector("#items tbody");
+    body.replaceChildren();
+    for (const item of row.items) {
+      const tr = body.insertRow();
+      const name = document.createElement("th");
+      name.scope = "row";
+      name.textContent = data.names[item.item_id];
+      tr.append(name);
+      const crop = tr.insertCell();
+      if (item.crop_path) {
+        const link = document.createElement("a");
+        link.className = "crop-preview";
+        link.href = new URL(item.crop_path, location.href).href;
+        link.target = "_blank";
+        link.rel = "noopener";
+        const image = document.createElement("img");
+        image.src = link.href;
+        image.alt = data.names[item.item_id] + " 검사 조각 열기";
+        link.append(image);
+        crop.append(link);
+      } else {
+        crop.className = "no-crop";
+        crop.textContent = "보정 조각 없음";
+      }
+      const cue = tr.insertCell();
+      const status = document.createElement("span");
+      status.className = "judgment " + item.provisional_status;
+      status.textContent = labels[item.provisional_status];
+      const evidence = document.createElement("small");
+      evidence.className = "cue";
+      evidence.textContent = item.cue_label;
+      cue.append(status);
+      if (item.provisional_score !== "") cue.append(document.createTextNode("점수 " + item.provisional_score));
+      cue.append(evidence);
+      const select = document.createElement("select");
+      select.setAttribute("aria-label", data.names[item.item_id] + " 사람 판정");
+      for (const [value, title] of Object.entries(labels)) select.add(new Option(title, value));
+      select.value = selected(item);
+      select.addEventListener("change", () => change(item, select.value));
+      tr.insertCell().append(select);
+    }
+  }
+
+  function go(step) {
+    const target = filtered[index + step];
+    choices(target && target.sample_id, index + step);
+  }
+
+  controls.camera.addEventListener("change", () => choices(null));
+  controls.state.addEventListener("change", () => choices(null));
+  controls.scope.addEventListener("change", () => choices(null));
+  controls.samples.addEventListener("change", () => choices(controls.samples.value));
+  el("prev").addEventListener("click", () => go(-1));
+  el("next").addEventListener("click", () => go(1));
+  el("jump-form").addEventListener("submit", event => {
+    event.preventDefault();
+    const value = el("jump-id").value.trim().toUpperCase();
+    const target = data.rows.find(row => row.sample_id.toUpperCase() === value);
+    if (!target) {
+      el("jump-status").textContent = "일치하는 사진 ID가 없습니다.";
+      return;
+    }
+    controls.camera.value = "";
+    controls.state.value = "";
+    controls.scope.value = "";
+    choices(target.sample_id);
+  });
+
+  el("export").addEventListener("click", () => {
+    const quote = value => '"' + String(value ?? "").replaceAll('"', '""') + '"';
+    const lines = [data.fields.join(",")];
+    for (const row of data.rows)
+      for (const item of row.items)
+        lines.push(data.fields.map(field => quote(field === "human_status" ? selected(item) : item[field])).join(","));
+    const file = new Blob(["\uFEFF", lines.join("\r\n"), "\r\n"], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(file);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "vision-review-030.csv";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  const focus = new URL(location.href).searchParams.get("focus");
+  if (focus === "vendor-ng-all-present") controls.scope.value = "ng-present";
+  choices(null);
+</script>
+</html>
