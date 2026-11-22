@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
-from field_agent.production_context import CONFIG_PATH, LocalPlanSource
+from field_agent.production_context import CONFIG_PATH, LocalPlanSource, WJClient
 from field_agent.protocol import business_day, timestamp
 from field_replacement.station.central import CentralPoller
 from field_replacement.station.core import Station, plan_comparison
@@ -39,6 +39,23 @@ class UnitLinkTests(TestCase):
                          {"status": "mismatch", "lane": "A", "part_no": "OUT"})
         self.assertIsNone(plan_comparison({**plan, "status": "cached"}, latest, now))
         self.assertIsNone(plan_comparison(plan, latest, now + timedelta(minutes=3)))
+
+    def test_assembly_plan_client_keeps_each_model_and_its_process_binding(self):
+        client = WJClient(SimpleNamespace(station_id="fixture", server="http://127.0.0.1", token="synthetic"))
+        response = {"business_date": business_day(THEN), "status": "planned", "source": "assembly_line_plan",
+                    "production_process": "assembly", "assembly_line": "C",
+                    "parts": [{"part_no": "LEFT", "model_name": "Model One"},
+                              {"part_no": "RIGHT", "model_name": "Model Two"}]}
+        with patch.object(client, "get", return_value=response):
+            plan = client.current(THEN)
+            self.assertEqual((plan["machine_number"], plan["assembly_line"], plan["parts"]),
+                             (None, "C", ("LEFT", "RIGHT")))
+            self.assertEqual([row["model_name"] for row in plan["part_details"]], ["Model One", "Model Two"])
+            a = event("scan.recorded", "barcode", 1, 0)
+            a["part_no"] = "RIGHT"
+            self.assertEqual(plan_comparison(plan, {"barcode": {"lanes": {"A": a}}}, THEN)["status"], "match")
+            response["source"] = "injection_plan_mes_shots"
+            self.assertIsNone(client.current(THEN))
 
     def test_only_a_unique_slot_and_time_match_links(self):
         scan = event("scan.recorded", "barcode", 1, 0, device="A")
@@ -93,7 +110,7 @@ class ConfigTests(TestCase):
                               "preset": "vision_barcode", "modules": ["vision", "barcode"], "language": "zh"},
                    "catalog": catalog}
         plan = {"status": "current", "parts": ("TOY-A", "TOY-B"), "machine_number": machine,
-                "model_name": "TOY", "business_date": day}
+                "model_name": "TOY", "business_date": day, "source": "injection_plan_mes_shots"}
         service = SimpleNamespace(get=lambda path: central if path == CONFIG_PATH else None, current=lambda now: plan)
         with patch("field_replacement.station.central.load_connection", return_value=token):
             poller = CentralPoller(self.directory, now=lambda: THEN, client_factory=lambda _: service)
@@ -131,6 +148,7 @@ p=Path(sys.argv[1])
 with (p/'counter').open('a') as f:
     while not (p/'stop.request').exists():
         if (p/'crash').exists(): raise SystemExit(23)
+        if (p/'stall').exists(): time.sleep(.03); continue
         f.write('work\\n'); f.flush(); time.sleep(.03)
 """
         make_command = lambda name, entry: [sys.executable, "-c", fixture, str(entry["data"])]
@@ -140,6 +158,14 @@ with (p/'counter').open('a') as f:
             self.addCleanup(sw.children[name].wait, timeout=3)
             self.addCleanup(sw.stop, name)
         self._until(lambda: all((entry["data"] / "counter").is_file() for entry in module_map.values()))
+        (module_map["vision"]["data"] / "stall").touch()
+        sleep(.08)
+        frozen = (module_map["vision"]["data"] / "counter").stat().st_size
+        for name in ("barcode", "weigh"):
+            count = (module_map[name]["data"] / "counter").stat().st_size
+            self._until(lambda: (module_map[name]["data"] / "counter").stat().st_size > count)
+        self.assertTrue(sw.alive("vision"))
+        self.assertEqual((module_map["vision"]["data"] / "counter").stat().st_size, frozen)
         (module_map["vision"]["data"] / "crash").touch()
         self._until(lambda: not sw.alive("vision"))
         states = {row["id"]: row for row in sw.tick(module_map)}

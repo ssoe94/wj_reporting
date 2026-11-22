@@ -8,6 +8,7 @@ from threading import Event, RLock, Thread
 
 from field_agent.config import LanguagePreferences
 from field_agent.ledger import Ledger
+from field_agent.production_context import PLAN_STATUS_SOURCES
 from field_agent.protocol import event_time
 from field_agent.transport import Transport
 from field_agent.uploader import Uploader
@@ -47,8 +48,9 @@ class Station:
         if central:
             effective.update({name: owner[name] for name in ("preset", "modules", "language")})
             effective["station_id"] = station
-        effective.update(central=central, display_name=owner.get("display_name") or effective["station_id"],
-                         machine_number=owner.get("machine_number") if "machine_number" in owner else plan.get("machine_number"))
+        binding = {key: owner[key] if key in owner else plan.get(key)
+                   for key in ("production_process", "machine_number", "assembly_line")}
+        effective.update(central=central, display_name=owner.get("display_name") or effective["station_id"], **binding)
         effective["default_language"] = effective["language"]
         if self.preferences.persisted:
             effective["language"] = self.preferences.get()
@@ -154,8 +156,20 @@ class Station:
             combined = {**identity, "devices": values["devices"], "mapping": values["mapping"]}
         else:
             combined = values
+        self._backup_setup(values["expected_revision"], local)
         self.setup.put(combined, values["expected_revision"], values["reason"])
         return {"saved": True}
+
+    def _backup_setup(self, expected, local=None):
+        local = self.setup.read() if local is None else local
+        if type(expected) is not int or local["revision"] != expected:
+            raise SetupError("stale_setup")
+        if expected:
+            destination = self.root / "setup-backups"
+            destination.mkdir(exist_ok=True)
+            target = destination / f"setup-before-{expected + 1}.sqlite3"
+            if not target.exists():
+                self.setup.backup(target)
 
     def _start_module(self, name, config):
         if name not in config["modules"] or name not in self.map or not config["station_id"]:
@@ -184,6 +198,7 @@ class Station:
             if action == "history":
                 return {"history": self.setup.history()}
             if action == "restore_config":
+                self._backup_setup(values["expected_revision"])
                 self.setup.restore(values["revision"], values["expected_revision"], values["reason"])
                 return {"saved": True}
             if action == "start":
@@ -197,7 +212,7 @@ class Station:
 
 def plan_comparison(plan, latest, now):
     """A current WJ group is advisory for a recent accepted barcode."""
-    if plan["status"] != "current" or not plan.get("parts"):
+    if plan["status"] not in PLAN_STATUS_SOURCES or not plan.get("parts"):
         return None
     parts = {part.casefold() for part in plan["parts"]}
     readings = dict(latest.get("barcode", {}).get("lanes", {}))

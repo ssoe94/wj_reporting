@@ -144,3 +144,6 @@ pre { white-space: pre-wrap; word-break: break-word; font-size: 12px; margin: 7p
 .plot-own, .plot-rival { width: 6px; height: 6px; border-radius: 50%; top: calc(3px + var(--row) * 8px); transform: translateX(-50%); opacity: .7; }
 .score-plot .plot-threshold { top: 0; bottom: 0; width: 2px; background: #1a4c79; }
 .plot-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin: 1px 5px 0; }
+.plan-meta { font-size: 14px; margin-top: 4px; }
+.plan-link label { min-width: 138px; }
+.plan-link input, .plan-link select { width: 100%; }

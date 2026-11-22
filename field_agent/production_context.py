@@ -18,6 +18,7 @@ CACHE_LIMIT = 256 * 1024
 PLAN_INTERVAL = 30
 PLAN_METADATA = ("model_name", "part_spec", "product_family_code", "product_family_name")
 PART_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", re.ASCII)
+PLAN_STATUS_SOURCES = {"current": "injection_plan_mes_shots", "planned": "assembly_line_plan"}
 
 
 def normalize_part(value):
@@ -25,6 +26,22 @@ def normalize_part(value):
         return None
     value = value.strip()
     return value if PART_PATTERN.fullmatch(value) else None
+
+
+def _metadata(value):
+    return {key: value[key][:100] if isinstance(value.get(key), str) and value[key].isprintable() else None
+            for key in PLAN_METADATA}
+
+
+def station_binding(value):
+    machine, line, process = (value.get(key) for key in ("injection_machine_number", "assembly_line", "production_process"))
+    if "production_process" not in value and type(machine) is int:
+        process = "injection"
+    return {
+        "production_process": process if process in ("injection", "assembly") else None,
+        "machine_number": machine if process == "injection" and type(machine) is int and 1 <= machine <= 17 else None,
+        "assembly_line": line if process == "assembly" and line in ("A", "B", "C", "D") else None,
+    }
 
 
 def read_cache(path):
@@ -42,13 +59,24 @@ class LocalPlanSource:
         self.path = Path(path)
         self.station_id = station_id
 
+    def binding(self):
+        """Display the last known assignment without granting plan authority."""
+        data = read_cache(self.path)
+        if data.get("station_id") != self.station_id:
+            return {}
+        config = data.get("config") or data.get("wj_plan")
+        if not isinstance(config, dict):
+            return {}
+        return station_binding({**config, "injection_machine_number": config.get("machine_number")})
+
     def current(self, now):
         value = read_cache(self.path)
         plan = value.get("wj_plan")
         try:
             age = (now - datetime.fromisoformat(value["plan_received_at"])).total_seconds()
             if (value.get("station_id") == self.station_id and 0 <= age <= PLAN_INTERVAL * 2
-                    and plan["status"] == "current" and plan["business_date"] == business_day(now)
+                    and PLAN_STATUS_SOURCES.get(plan["status"]) == plan.get("source") and plan["status"] in PLAN_STATUS_SOURCES
+                    and plan["business_date"] == business_day(now)
                     and isinstance(plan.get("parts"), list)
                     and all(normalize_part(part) for part in plan["parts"])):
                 return plan
@@ -82,20 +110,27 @@ class WJClient:
         if not data or data.get("business_date") != business_day(now):
             return None
         status = data.get("status")
-        if status not in ("current", "unavailable"):
+        source = data.get("source")
+        if status not in ("current", "planned", "unavailable"):
             return None
-        parts = ()
-        if status == "current":
+        parts = {}
+        if status in PLAN_STATUS_SOURCES:
             raw = data.get("parts", [data.get("part_no")])
-            if (data.get("source") != "injection_plan_mes_shots" or not isinstance(raw, list)
-                    or not raw or not all(normalize_part(part) for part in raw)):
+            if source != PLAN_STATUS_SOURCES[status] or not isinstance(raw, list) or not raw:
                 return None
-            parts = tuple(sorted({part.strip().upper() for part in raw}))
-        machine = data.get("injection_machine_number")
+            for item in raw:
+                metadata = item if isinstance(item, dict) else data
+                code = normalize_part(item.get("part_no") if isinstance(item, dict) else item)
+                if not code:
+                    return None
+                number = code.upper()
+                row = {"part_no": number, **_metadata(metadata)}
+                if number in parts and parts[number] != row:
+                    return None
+                parts[number] = row
         return {
-            "status": status, "parts": parts, "business_date": data["business_date"],
-            "machine_number": machine if type(machine) is int and 1 <= machine <= 17 else None,
+            "status": status, "parts": tuple(sorted(parts)), "part_details": tuple(parts[code] for code in sorted(parts)),
+            "source": source, "business_date": data["business_date"], **station_binding(data),
             "reason": data.get("reason") if isinstance(data.get("reason"), str) else None,
-            **{key: data[key][:100] if isinstance(data.get(key), str) and data[key].isprintable() else None
-               for key in PLAN_METADATA},
+            **_metadata(data),
         }

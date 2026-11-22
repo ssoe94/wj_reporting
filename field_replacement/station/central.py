@@ -10,7 +10,8 @@ from uuid import uuid4
 
 from field_agent.config import load_connection
 from field_agent.production_context import (
-    CACHE_LIMIT, CONFIG_PATH, PLAN_INTERVAL, PLAN_METADATA, WJClient, normalize_part, read_cache,
+    CACHE_LIMIT, CONFIG_PATH, PLAN_INTERVAL, PLAN_METADATA, PLAN_STATUS_SOURCES,
+    WJClient, normalize_part, read_cache, station_binding,
 )
 from field_agent.protocol import business_day
 
@@ -25,25 +26,21 @@ def _now():
     return datetime.now(timezone.utc)
 
 
-def _machine(value):
-    return value if type(value) is int and 1 <= value <= 17 else None
-
-
 def _metadata(value):
     return {key: text_field(value[key], 100) or None if isinstance(value.get(key), str) else None
             for key in PLAN_METADATA}
 
 
 def empty_plan(reason="wj_unavailable"):
-    return {"status": "unavailable", "machine_number": None, "parts": [], "business_date": None,
+    return {"status": "unavailable", "production_process": None, "machine_number": None,
+            "assembly_line": None, "parts": [], "business_date": None, "source": None,
             "reason": reason, **dict.fromkeys(PLAN_METADATA)}
 
 
 def _profile(data, station_id, now):
     config = data["config"]
-    machine = _machine(config.get("injection_machine_number"))
     name = text_field(config["display_name"], required=True)
-    profile = {"display_name": name, "machine_number": machine}
+    profile = {"display_name": name, **station_binding(config)}
     if config.get("preset") is not None:
         checked = setup_values({**config, "station_id": station_id}, set(MODULES))
         profile.update({key: checked[key] for key in ("preset", "modules", "language")})
@@ -102,7 +99,7 @@ class CentralPoller:
     def snapshot(self):
         data = self._data
         plan = data.get("wj_plan", empty_plan())
-        if plan.get("status") == "current":
+        if plan.get("status") in PLAN_STATUS_SOURCES:
             try:
                 age = (self.now() - datetime.fromisoformat(data["plan_received_at"])).total_seconds()
             except (KeyError, ValueError, TypeError):
@@ -137,7 +134,7 @@ class CentralPoller:
         if plan is not None:
             data["wj_plan"] = {**plan, "parts": list(plan["parts"])}
             data["plan_received_at"] = now.isoformat()
-        elif data.get("wj_plan", {}).get("status") in ("current", "cached"):
+        elif data.get("wj_plan", {}).get("status") in (*PLAN_STATUS_SOURCES, "cached"):
             data["wj_plan"] = {**data["wj_plan"], "status": "cached"}
         try:
             self._save(data)

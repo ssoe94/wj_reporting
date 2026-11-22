@@ -12,7 +12,11 @@ import sqlite3
 import cv2
 import numpy as np
 
+from field_agent.production_context import normalize_part
+
 from .engine import Engine, PoseUnavailable, frame_for, teach_anchors
+from .plan_bindings import SCHEMA as PLAN_BINDINGS_SCHEMA
+from .plan_bindings import lookup, part_sides, plan_bindings
 from .plugins import PLUGINS, calibration_crop
 from .recipe import (DEFAULT_ACCEPTANCE, RECIPE_DRIVER, RecipeError, acceptance, canonical, digest, identifier,
                      identify, validate_recipe)
@@ -117,7 +121,7 @@ class Registry:
         self.database = workspace / "vision-registry.sqlite3"
         with closing(sqlite3.connect(self.database)) as db:
             db.execute("PRAGMA journal_mode=WAL")
-            db.executescript(SCHEMA)
+            db.executescript(SCHEMA + PLAN_BINDINGS_SCHEMA)
 
     @contextmanager
     def transaction(self, *, write=False):
@@ -509,11 +513,51 @@ class Registry:
     def rollback(self, key, reason, actor):
         return self._activate(key, reason, actor, "rollback")
 
-    def inspect(self, pair, slot, content, part_number, actor, *, expected_version=None, verify_shape=False):
-        self._role(actor, "operator", "engineer", "quality")
-        if not isinstance(part_number, str) or len(part_number) > 64:
+    def plan_bindings(self, wj_model_names):
+        with self.transaction() as db:
+            return plan_bindings(db, {name.casefold() for name in wj_model_names})
+
+    def confirm_plan_binding(self, key, wj_model, number, side, actor):
+        self._role(actor, "quality")
+        keeper = _confirmation(actor)
+        if not isinstance(wj_model, str) or not 1 <= len(wj_model) <= 150 or not wj_model.isprintable():
+            raise RecipeError("Invalid WJ model name")
+        if not number or normalize_part(number) != number:
             raise RecipeError("Invalid part number")
-        frame = checked_image(content)
+        with self.transaction(write=True) as db:
+            active = db.execute("SELECT version FROM active WHERE (model,part)=(?,?)", key[:2]).fetchone()
+            if active != (key[2],):
+                raise RecipeError("Applied recipe changed. Refresh the current plan")
+            revision = self._load(db, key)
+            recipe = revision["recipe"]
+            if revision["approval"]["recipe_sha256"] != digest(recipe):
+                raise RecipeError("Applied recipe no longer matches its approval")
+            known_sides = part_sides(recipe, number)
+            if not any(slot["side"] == side for slot in recipe["slots"].values()) or (known_sides and known_sides != {side}):
+                raise RecipeError("Choose the matching side of the approved recipe")
+            current = lookup(db, wj_model, number, key[2])
+            if current:
+                if current[:3] != key or current[4] != side:
+                    raise RecipeError("The part already has a different confirmed link")
+                return
+            old_scope = db.execute("""SELECT DISTINCT model,part FROM vision_plan_binding
+                                     WHERE wj_model_key=? AND number_key=?""",
+                                   (wj_model.casefold(), number.casefold())).fetchall()
+            if old_scope and old_scope != [key[:2]]:
+                raise RecipeError("The part already has a different confirmed link")
+            db.execute("INSERT INTO vision_plan_binding VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                       (wj_model.casefold(), number.casefold(), *key, wj_model, number, side,
+                        actor.actor, keeper.get("confirmed_name", actor.actor), _now()))
+            self._audit(db, key, actor, "plan_part_link", "Confirm WJ model and part number to recipe side",
+                        wj_model_name=wj_model, part_no=number, side=side, **keeper)
+
+    def inspect(self, pair, slot, content, part_number, actor, *, expected_version=None, verify_shape=False,
+                wj_model=None):
+        self._role(actor, "operator", "engineer", "quality")
+        if not isinstance(part_number, str) or (part_number and wj_model is not None and normalize_part(part_number) != part_number):
+            raise RecipeError("Invalid part number")
+        if wj_model is None and len(part_number) > 64:
+            raise RecipeError("Invalid part number")
         with self.transaction(write=True) as db:
             active = db.execute("SELECT version FROM active WHERE (model,part)=(?,?)", pair).fetchone()
             if not active:
@@ -529,12 +573,16 @@ class Registry:
             if slot not in recipe["slots"]:
                 raise RecipeError("Slot is not part of this recipe")
             side = recipe["slots"][slot]["side"]
-            if part_number and not any(binding["number"].casefold() == part_number.casefold()
-                                       and binding["side"] == side for binding in recipe["parts"]):
+            valid_sides = part_sides(recipe, part_number)
+            if part_number and wj_model is not None and not valid_sides:
+                link = lookup(db, wj_model, part_number, key[2])
+                if link and link[:3] == key:
+                    valid_sides.add(link[4])
+            if part_number and side not in valid_sides:
                 result = {"model_id": pair[0], "part_id": pair[1], "version": key[2], "slot": slot,
                           "overall": "model_mismatch", "reason": "model_mismatch", "items": {}}
             else:
-                result = Engine(recipe).evaluate(slot, frame)
+                result = Engine(recipe).evaluate(slot, checked_image(content))
                 if verify_shape and result["capture"]["status"] == "OK":
                     checked = [result["items"][item["id"]] for item in recipe["slots"][slot]["items"]
                                if item["type"] == "shape"]

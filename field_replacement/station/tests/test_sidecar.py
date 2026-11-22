@@ -20,7 +20,7 @@ class SidecarTests(unittest.TestCase):
         state = {"config": {"machine_number": 8}, "token_configured": True,
                  "modules": [{"id": "weigh", "state": "running"}],
                  "wj_plan": {"status": "current", "machine_number": 9, "parts": ["DEMO-12"]}}
-        self.assertEqual(window_state(state, "ko")[2], "사출 호기 · 8호기")
+        self.assertEqual(window_state(state, "ko")[2], "생산 공정 · 사출 · 8호기")
         self.assertIn("호기 확인 필요 · DEMO-12", window_state(state, "ko")[3])
         state["wj_plan"] = {"status": "cached", "parts": ["DEMO-12"]}
         self.assertIn("上次收到的计划 · DEMO-12", window_state(state, "zh")[3])
@@ -30,7 +30,7 @@ class SidecarTests(unittest.TestCase):
         self.assertIn("未查询", window_state(state, "zh")[3])
         self.assertIn("확인 불가", window_state(state, "ko", lost=True)[3])
 
-    def test_compares_recent_scanned_part_only_to_current_plan(self):
+    def test_compares_recent_scanned_part_to_current_or_planned_parts(self):
         plan = {"status": "current", "parts": ["DEMO-12"],
                 "comparison": {"status": "mismatch", "part_no": "DEMO-13"}}
         state = {"config": {"machine_number": 8}, "wj_plan": plan}
@@ -39,6 +39,19 @@ class SidecarTests(unittest.TestCase):
         self.assertNotIn("DEMO-13", window_state(state, "ko", lost=True)[3])
         plan["status"] = "cached"
         self.assertNotIn("DEMO-13", window_state(state, "ko")[3])
+        plan["status"] = "planned"
+        self.assertIn("계획과 다른 스캔 품번 DEMO-13", window_state(state, "ko")[3])
+
+    def test_assembly_binding_distinguishes_plan_and_missing_plan(self):
+        plan = {"status": "planned", "production_process": "assembly", "assembly_line": "B",
+                "source": "assembly_line_plan", "parts": ["DEMO-12"]}
+        state = {"config": {"production_process": "assembly", "assembly_line": "A"}, "wj_plan": plan}
+        self.assertEqual(window_state(state, "zh")[2], "生产工序 · 组装 · A 线")
+        self.assertIn("请核对组装产线 · 组装计划·未确认开工 · DEMO-12", window_state(state, "zh")[3])
+        plan["part_details"] = [{"part_no": "DEMO-12", "model_name": "DEMO-MODEL"}]
+        self.assertIn("DEMO-12 (DEMO-MODEL)", window_state(state, "zh")[3])
+        plan.update(status="unavailable", reason="no_assembly_plan", assembly_line="A", parts=[])
+        self.assertIn("당일 조립 계획 없음", window_state(state, "ko")[3])
 
 
 if __name__ == "__main__":

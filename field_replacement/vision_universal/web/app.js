@@ -6,6 +6,17 @@ const COPY = {
   barcodeCurrent: ["바코드 현재 품번", "扫码当前料号"], reportingPart: ["WJ 품번", "WJ 料号"], wjMatch: ["WJ 품번 일치", "WJ 料号一致"],
   wjMismatch: ["WJ 품번과 다릅니다. 확인하세요.", "与 WJ 料号不一致，请确认。"], acknowledge: ["확인", "确认"],
   wjUnavailable: ["WJ 확인 불가", "无法核对 WJ 料号"], noBarcode: ["바코드 앱에서 품번을 선택해 주세요.", "请在扫码程序中选择料号。"],
+  planTitle: ["WJ 현재 계획", "WJ 当前计划"], processStation: ["연결 공정·설비", "关联工序和设备"],
+  injection: ["사출", "注塑"], assembly: ["조립", "装配"], machine: ["호기", "号机"], line: ["라인", "产线"],
+  noInspection: ["등록된 검사 없음", "暂无已登记检测"],
+  planAmbiguous: ["현재 계획에서 검사할 부품을 확정할 수 없습니다.", "无法从当前计划确定要检测的部件。"],
+  planPending: ["품번과 레시피의 연결을 확인해 주세요.", "请确认料号与配方的绑定。"],
+  newPlanPart: ["새 품번 감지 – 기존 레시피를 적용할까요?", "发现新料号，是否应用现有配方？"],
+  recordPlanModel: ["현재 WJ 모델과 레시피의 연결을 기록할까요?", "是否记录当前 WJ 型号与配方的绑定？"],
+  linkPart: ["품번 연결 확인", "确认料号绑定"], slotForPart: ["이 품번을 촬영하는 카메라·측", "拍摄此料号的相机与侧别"],
+  planChanged: ["계획이 바뀌었거나 측을 선택하지 않았습니다. 현재 계획을 확인해 주세요.", "计划已变更或未选择侧别，请检查当前计划。"],
+  planAlreadyLinked: ["이미 다른 레시피에 연결되었습니다. 적용 이력을 확인해 주세요.", "已绑定到其他配方，请查阅应用记录。"],
+  plan_part_link: ["WJ 품번 연결", "WJ 料号绑定"],
   noBarcodeRecipe: ["바코드 품번의 적용 레시피가 없습니다.", "当前扫码料号没有生效配方。"],
   model_unverified: ["형상 확인 필요", "请确认型号外形"], shapeHeld: ["영상 형상을 확인하지 못했습니다. 판정을 보류합니다.", "无法确认图像外形，检测判定暂停。"],
   shapeMismatch: ["영상 형상이 바코드 레시피와 다릅니다. 판정을 보류합니다.", "图像外形与扫码配方不符，检测判定暂停。"],
@@ -162,6 +173,11 @@ async function api(path, payload) {
       "Only intact approved recipes can be applied": ["검증·승인된 레시피만 적용할 수 있습니다.", "仅能应用已验证且获准的配方。"],
       "Choose an earlier approved version": ["승인된 이전 버전을 선택해 주세요.", "请选择之前已获准的版本。"],
       "No active recipe for the current barcode": COPY.noBarcodeRecipe,
+      "No registered inspection for the current model": COPY.noInspection,
+      "The current WJ plan changed or the side was not selected": COPY.planChanged,
+      "Applied recipe changed. Refresh the current plan": COPY.planChanged,
+      "Choose the matching side of the approved recipe": COPY.planChanged,
+      "The part already has a different confirmed link": COPY.planAlreadyLinked,
       "Barcode selection changed. Refresh the current recipe": ["바코드 품번이 바뀌었습니다. 적용 레시피를 다시 불러오세요.", "扫码料号已切换，请重新读取生效配方。"],
       "Applied recipe changed. Reload the current version before inspection": ["적용 버전이 바뀌었습니다. 새로고침 후 검사해 주세요.", "生效版本已变更，请刷新后重新检测。"],
       "Choose one original image": COPY.picpathOrFile,
@@ -442,9 +458,11 @@ function renderPlan() {
 }
 
 function slotOptions(recipe) {
-  const side = inField() && view === "operator" ? station?.side : null;
-  return Object.entries(recipe.slots).filter(([,row]) => !side || row.side === side)
-    .map(([key, row]) => [key, key + " · " + row.side]);
+  const context = inField() && view === "operator" ? station : null;
+  const planSlots = context?.slot_parts || {};
+  return Object.entries(recipe.slots).filter(([key, row]) => (!context?.side || row.side === context.side) &&
+    (!Object.keys(planSlots).length || Object.hasOwn(planSlots, key)))
+    .map(([key, row]) => [key, [key, row.side, planSlots[key]].filter(Boolean).join(" · ")]);
 }
 
 function originalControl() {
@@ -907,6 +925,20 @@ function renderApply() {
     switchForms) + card("history",table(["at","actor",...(inField() ? ["pcName"] : []),"action","revision","reason"],rows));
 }
 
+function planLinkForms(rows) {
+  return rows.map((row, index) => {
+    const bySide = new Map();
+    row.side_options.forEach(({slot, side}) => bySide.set(side, [...(bySide.get(side) || []), slot]));
+    const options = [["", tr("choose")], ...Array.from(bySide, ([side, slots]) => [side, slots.join(" / ") + " · " + side])];
+    return '<form class="wj-warning plan-link" data-plan-index="' + index + '"><div><strong>' +
+      h(tr(row.anchor ? "recordPlanModel" : "newPlanPart")) + '</strong><div>' +
+      h([row.model_name, row.part_no, row.model_id + " / " + row.part_id + " v" + row.version].join(" · ")) +
+      '</div></div>' + select("slotForPart", "side", options).replace("<select ", "<select required ") +
+      input("confirmedName", "confirmed_name", "", "required maxlength=64") +
+      '<button type="submit" class="secondary small">' + h(tr("linkPart")) + '</button></form>';
+  }).join("");
+}
+
 function stationNotice() {
   if (!inField()) return "";
   const status = station?.status || "unselected";
@@ -923,8 +955,19 @@ function stationNotice() {
   if (status === "unavailable") comparison = tr("wjUnavailable");
   if (station?.error) comparison = [comparison, tr("compareLogUnavailable")].filter(Boolean).join(" · ");
   const barcode = station?.barcode_part || "—";
+  const process = station?.production_process;
+  const equipment = process === "injection" && station.machine_number ? station.machine_number + " " + tr("machine") :
+    process === "assembly" && station.assembly_line ? station.assembly_line + " " + tr("line") : "";
+  const planParts = station?.wj_parts || [];
+  const details = station?.wj_components || [];
+  const plan = station?.wj_model_name ? [station.wj_model_name, ...planParts] :
+    planParts.map((part) => [details.find((row) => row.part_no === part)?.model_name, part].filter(Boolean).join(" / "));
   return '<div class="station-meta"><strong>' + h(tr("barcodeCurrent") + " " + barcode) + '</strong>' +
-    (comparison ? '<span class="small-text muted">' + h(comparison) + "</span>" : "") + "</div>" + message;
+    (comparison ? '<span class="small-text muted">' + h(comparison) + "</span>" : "") + "</div>" +
+    '<div class="station-meta plan-meta"><span>' + h(tr("processStation") + " · " +
+    ([process ? tr(process) : "", equipment].filter(Boolean).join(" ") || "—")) + '</span><span>' +
+    h(tr("planTitle") + " · " + (plan.length ? plan.join(" · ") : "—")) + '</span></div>' + message +
+    planLinkForms(station?.binding_suggestions || []);
 }
 
 function showStationNotice() {
@@ -938,10 +981,24 @@ function showStationNotice() {
     station = await api("/api/action", {action: "acknowledge_wj", alert_id: String(station.alert.id)});
     showStationNotice();
   }));
+  section.querySelectorAll("[data-plan-index]").forEach((form) => form.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const values = formData(form);
+    const row = station.binding_suggestions[Number(form.dataset.planIndex)];
+    if (!row) return;
+    const {model_name, part_no, model_id, part_id, version} = row;
+    perform(async () => {
+      await api("/api/action", {action: "confirm_plan_binding", model_name, part_no, model_id, part_id, version, ...values});
+      decision = null;
+      await refresh();
+      notify(tr("saved"));
+    });
+  }));
 }
 
 function stationKey(value) {
-  return [value?.barcode_part, value?.model_id, value?.part_id, value?.recipe_version, value?.side].join("/");
+  return JSON.stringify([value?.barcode_part, value?.model_id, value?.part_id, value?.recipe_version, value?.side,
+    value?.inspection_status, value?.selected_wj_model, value?.slot_parts]);
 }
 
 async function pollStation() {
@@ -951,8 +1008,10 @@ async function pollStation() {
     if (pending || view !== "operator") return;
     const changed = stationKey(updated) !== stationKey(station);
     station = updated;
-    if (changed) await refresh();
-    else showStationNotice();
+    if (changed) {
+      decision = null;
+      await refresh();
+    } else showStationNotice();
   } catch {
     if (view !== "operator") return;
     station = {...station, status: "unavailable"};
@@ -964,16 +1023,18 @@ function renderOperator() {
   const recipe = recipeData();
   const active = data.versions?.find((row) => row.active);
   const result = decision?.result || decision;
-  const status = result?.overall || "idle";
+  const stateLabels = {unregistered: "noInspection", ambiguous: "planAmbiguous", pending: "planPending", waiting: "noBarcode", plan_unavailable: "wjUnavailable"};
+  const held = inField() && !active ? stateLabels[station?.inspection_status] : null;
+  const status = result?.overall || held || "idle";
   const heading = inField() ? '<div id="station-status" aria-live="polite"></div><p class="muted small-text">' + h(tr("shadowHelp")) + "</p>" : "";
   const other = paired(status);
   const current = heading + '<div class="operator-result" data-status="' + h(status) + '"><div><strong>' + h(tr(status)) + "</strong>" +
     (other && tr(status) !== other ? '<span class="paired-result" aria-hidden="true">' + h(other) + '</span>' : "") + "<p>" +
-    h(recipe ? name(recipe) : tr("noActive")) + (active ? " · v" + active.version : "") + "</p></div>" +
+    h(recipe ? name(recipe) : held ? "" : tr("noActive")) + (active ? " · v" + active.version : "") + "</p></div>" +
     (result ? '<div class="small-text"><span>' + h(tr("elapsed")) + "</span><p><strong style=\"font-size:20px\">" +
       h(number(result.elapsed_ms)) + " ms</strong></p></div>" : "") + "</div>";
   if (!active || !recipe) return current + (inField() && !station?.manual_selection
-    ? '<p>' + h(tr(station?.barcode_part ? "noBarcodeRecipe" : "noBarcode")) + "</p>" : "");
+    && !held ? '<p>' + h(tr(station?.barcode_part ? "noBarcodeRecipe" : "noBarcode")) + "</p>" : "");
   const inspect = form("run","inspect-form",formGrid(select("slot","slot",slotOptions(recipe)) +
     (inField() ? "" : input("partNumber","part_number","", "maxlength=64")) +
     fileInput(!data.picpath), inField() ? "" : "three") + originalControl(),

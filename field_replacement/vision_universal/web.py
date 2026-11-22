@@ -34,7 +34,8 @@ ACTION_ROLES = {
     **{op: ENGINEERING for op in ("register", "clone", "plan", "add_sample", "save_regions", "teach", "validate")},
     **{op: {"quality"} for op in ("approve", "apply", "rollback")},
     **{op: ROLES for op in ("inspect", "feedback")},
-    "acknowledge_wj": {"operator", "engineer", "quality"},
+    "acknowledge_wj": ROLES,
+    "confirm_plan_binding": {"quality"},
     **{f"interview_{op}": ENGINEERING for op in (
         "list", "new", "state", "answer", "back", "continue", "review", "prepare", "sample",
         "suggest", "position", "undo_position", "teach", "more", "validate", "edit",

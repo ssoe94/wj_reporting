@@ -1,4 +1,4 @@
-"""Select a shadow recipe with a read-only barcode source and advisory WJ context."""
+"""Resolve a shadow recipe from local scans and WJ context with explicit side links."""
 
 from contextlib import closing
 from datetime import datetime, timedelta
@@ -14,6 +14,7 @@ from field_agent.production_context import normalize_part
 from field_replacement.barcode.part_registry import PartRegistry, rules_for
 from field_replacement.vision.settings import local_info
 
+from .plan_bindings import describe, part_sides
 from .recipe import RecipeError
 
 
@@ -156,7 +157,7 @@ class ComparisonJournal:
 
 
 class StationContext:
-    """WJ polling stays off the inspection request path and never selects a recipe."""
+    """Poll WJ off the inspection path, and resolve only locally confirmed recipe bindings."""
 
     def __init__(self, source, store, journal, client=None, *, now=None, poll_seconds=15, manual_selection=False):
         self.source, self.store, self.journal, self.client = source, store, journal, client
@@ -183,18 +184,83 @@ class StationContext:
         if self._thread:
             self._thread.join(2)
 
-    def _select(self, local):
-        matches = []
+    def _active_recipes(self):
+        recipes = {}
+        for entry in self.store.list_catalog(applied=True):
+            key = entry["model_id"], entry["part_id"], entry["active_version"]
+            recipes[key] = self.store.get_revision(*key)["recipe"]
+        return recipes
+
+    @staticmethod
+    def _select(local, recipes):
+        if not local:
+            return None
+        matches = [(*key, side) for key, recipe in recipes.items()
+                   if key[0].casefold() == local["model"].casefold()
+                   for side in part_sides(recipe, local["part"])]
+        return matches[0] if len(matches) == 1 else None
+
+    @staticmethod
+    def _plan_details(plan, parts):
+        if not plan or plan.get("source") not in {"injection_plan_mes_shots", "assembly_line_plan"}:
+            return []
+        details = {row["part_no"].casefold(): row for row in plan.get("part_details", ())}
+        return [dict(part_no=part, model_name=details.get(part.casefold(), {}).get("model_name")
+                     or plan.get("model_name")) for part in parts]
+
+    @staticmethod
+    def _link_suggestions(rows, local):
+        out = []
+        for row in rows:
+            if "confirmed" not in row or row["confirmed"]:
+                continue
+            if row["status"] not in {"ready", "pending"} or not row["side_options"]:
+                continue
+            # A scanner rule can cross-check its own SKU's model only. Its lane is not the camera side.
+            if (local and local["part"].casefold() == row["part_no"].casefold()
+                    and local["model"].casefold() != row["model_id"].casefold()):
+                continue
+            if normalize_part(row["part_no"]) != row["part_no"]:
+                continue
+            out.append(row)
+        return out
+
+    def _managed_selection(self, rows, local, recipes, source, configured):
+        original = self._select(local, recipes)
         if local:
-            for entry in self.store.list_catalog(applied=True):
-                if entry["model_id"].casefold() != local["model"].casefold():
-                    continue
-                key = entry["model_id"], entry["part_id"], entry["active_version"]
-                revision = self.store.get_revision(*key)
-                for binding in revision["recipe"]["parts"]:
-                    if binding["number"].casefold() == local["part"].casefold():
-                        matches.append((*key, binding["side"]))
-        return matches[0] if len(matches) == 1 else (None, None, None, None)
+            row = next((item for item in rows if item["part_no"].casefold() == local["part"].casefold()), None)
+            if row is None:
+                return original, {}, None, "ready" if original else "unregistered"
+            if row["status"] in {"ready", "pending"}:
+                if row["model_id"].casefold() != local["model"].casefold():
+                    return None, {}, None, "unregistered"
+                selected = (row["model_id"], row["part_id"], row["version"], row["side"]) if row["status"] == "ready" else None
+                return selected, {}, row["model_name"], row["status"]
+            # Earlier servers may omit model metadata even for a part explicitly sealed in a recipe.
+            if not row["model_name"] and original:
+                return original, {}, None, "ready"
+            return None, {}, None, row["status"]
+
+        if not rows:
+            return None, {}, None, "plan_unavailable" if configured else "manual" if self.manual_selection else "waiting"
+        statuses = {row["status"] for row in rows}
+        if not self.manual_selection or source == "assembly_line_plan":
+            # A line schedule describes candidates, not the unit at the camera.
+            if "ready" in statuses:
+                return None, {}, None, "waiting"
+        elif statuses <= {"ready", "pending"} and "pending" in statuses:
+            return None, {}, None, "pending"
+        if statuses != {"ready"}:
+            status = "ambiguous" if len(statuses) > 1 else next(iter(statuses))
+            return None, {}, None, status
+        keys = {(row["model_id"], row["part_id"], row["version"]) for row in rows}
+        names = {row["model_name"].casefold() for row in rows}
+        sides = {row["side"]: row["part_no"] for row in rows}
+        if len(keys) != 1 or len(names) != 1 or len(sides) != len(rows):
+            return None, {}, None, "ambiguous"
+        key = next(iter(keys))
+        slots = {slot: sides[config["side"]] for slot, config in recipes[key]["slots"].items() if config["side"] in sides}
+        return (*key, None), slots, rows[0]["model_name"], "ready"
 
     def state(self):
         now = self.now()
@@ -204,7 +270,18 @@ class StationContext:
         if day != business_day(now) or monotonic() - read_at > self.poll_seconds * 2:
             plan = None
         wj_parts = plan["parts"] if plan else ()
-        model_id, part_id, recipe_version, side = self._select(local)
+        source = plan.get("source") if plan else None
+        details = self._plan_details(plan, wj_parts)
+        recipes = self._active_recipes()
+        names = {row["model_name"] for row in details if row["model_name"]}
+        lookup_plan_bindings = getattr(self.store, "plan_bindings", None)
+        bindings = lookup_plan_bindings(names) if names and lookup_plan_bindings else ()
+        rows = describe(details, recipes, bindings)
+        binding_source = getattr(self.client, "binding", None)
+        station_binding = binding_source() if binding_source and not (plan or {}).get("production_process") else (plan or {})
+        selected, slot_parts, selected_wj_model, inspection_status = self._managed_selection(
+            rows, local, recipes, source, station_binding.get("production_process"))
+        model_id, part_id, recipe_version, side = selected or (None, None, None, None)
         alert = None
         error = None
         try:
@@ -216,10 +293,28 @@ class StationContext:
                   else "match" if barcode_part.casefold() in {part.casefold() for part in wj_parts} else "mismatch")
         return {"status": status, "barcode_part": barcode_part, "wj_parts": list(wj_parts),
                 "wj_part": ", ".join(wj_parts) or None, "model_id": model_id,
-                "manual_selection": self.manual_selection,
+                "manual_selection": inspection_status == "manual", "inspection_status": inspection_status,
+                "production_process": station_binding.get("production_process"),
+                "machine_number": station_binding.get("machine_number"),
+                "assembly_line": station_binding.get("assembly_line"), "source": source,
+                "wj_model_name": plan.get("model_name") if plan else None, "wj_components": rows,
+                "slot_parts": slot_parts, "selected_wj_model": selected_wj_model,
+                "binding_suggestions": self._link_suggestions(rows, local),
                 "part_id": part_id, "recipe_version": recipe_version, "side": side, "alert": alert,
                 "alert_id": alert["id"] if alert else None, "acknowledged": status == "mismatch" and not alert and not error,
                 "error": error}
+
+    def confirm_binding(self, values, actor):
+        state = self.state()
+        match = next((row for row in state["binding_suggestions"] if
+                      all(values.get(field) == row[field] for field in
+                          ("model_name", "part_no", "model_id", "part_id", "version"))), None)
+        side = values.get("side")
+        if type(values.get("version")) is not int or match is None or side not in {option["side"] for option in match["side_options"]}:
+            raise RecipeError("The current WJ plan changed or the side was not selected")
+        key = match["model_id"], match["part_id"], match["version"]
+        self.store.confirm_plan_binding(key, match["model_name"], match["part_no"], side, actor)
+        return self.state()
 
     def acknowledge(self, alert_id, actor):
         name = actor if isinstance(actor, str) else getattr(actor, "name", None) or getattr(actor, "actor", None)

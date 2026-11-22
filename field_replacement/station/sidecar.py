@@ -13,16 +13,25 @@ from field_agent.transport import _NoRedirect
 BILINGUAL = {
     "title": ("계량 스테이션 · 称重工作站", "称重工作站 · 계량 스테이션"),
     "status": ("계량 작업창", "称重窗口"),
-    "machine": ("사출 호기", "注塑机台"),
+    "process": ("생산 공정", "生产工序"),
+    "injection": ("사출", "注塑"),
+    "assembly": ("조립", "组装"),
     "unmapped": ("호기 미연결", "未关联机台"),
+    "no_line": ("라인 미연결", "未关联产线"),
+    "no_process": ("공정 미연결", "未关联工序"),
     "plan": ("WJ 생산계획", "WJ 生产计划"),
     "cached": ("마지막 수신 계획", "上次收到的计划"),
     "empty": ("현재 계획 없음", "当前无计划"),
+    "no_assembly_plan": ("당일 조립 계획 없음", "当天无组装计划"),
+    "assembly_plan": ("조립 계획·가동 미확인", "组装计划·未确认开工"),
+    "injection_source": ("MES 가동 기준", "基于 MES 运行数据"),
     "skipped": ("조회하지 않음", "未查询"),
     "unavailable": ("확인 불가", "无法确认"),
     "no_verified_current_run": ("현재 확인된 작업 없음", "当前无已确认作业"),
     "ambiguous_current_part": ("현재 품번 확인 필요", "当前料号待确认"),
     "mismatch": ("호기 확인 필요", "请核对机台"),
+    "line_mismatch": ("조립 라인 확인 필요", "请核对组装产线"),
+    "process_mismatch": ("공정 연결 확인 필요", "请核对工序关联"),
     "part_mismatch": ("계획과 다른 스캔 품번", "扫码料号与计划不符"),
     "running": ("실행 중", "运行中"),
     "waiting": ("대기", "等待"),
@@ -165,6 +174,16 @@ def poll(origin, states, languages, stop):
         stop.wait(1.0)
 
 
+def binding(details):
+    number = details.get("machine_number", details.get("injection_machine_number"))
+    number = number if type(number) is int and 1 <= number <= 17 else None
+    process = details.get("production_process", "injection" if number is not None else None)
+    if process == "assembly":
+        line = details.get("assembly_line")
+        return process, line if line in ("A", "B", "C", "D") else None
+    return (process, number) if process == "injection" else (None, None)
+
+
 def window_state(snapshot, language, lost=False):
     config = snapshot.get("config", {})
     plan = snapshot.get("wj_plan", {})
@@ -174,11 +193,14 @@ def window_state(snapshot, language, lost=False):
     def caption(key):
         return BILINGUAL[key][lang]
 
-    machine = config.get("machine_number")
-    if type(machine) is int and 1 <= machine <= 17:
-        machine_label = f"{machine}{'号机' if lang else '호기'}"
+    process, target = binding(config)
+    if process == "injection":
+        target_label = caption("unmapped") if target is None else f"{target}{'号机' if lang else '호기'}"
+    elif process == "assembly":
+        target_label = caption("no_line") if target is None else f"{target} {'线' if lang else '라인'}"
     else:
-        machine_label = caption("unmapped")
+        target_label = caption("no_process")
+    binding_label = f"{caption(process)} · {target_label}" if process else target_label
     status = weigh.get("state", "waiting")
     tone = "#22344d"
     if lost:
@@ -196,32 +218,54 @@ def window_state(snapshot, language, lost=False):
     elif (plan_status in ("skipped", "disabled") or reason in ("station_unmapped", "not_requested", "not_configured")
           or (not snapshot.get("token_configured") and plan_status == "unavailable" and reason == "wj_unavailable")):
         summary = caption("skipped")
-    elif reason == "no_production_plan":
-        summary = caption("empty")
-    elif plan_status not in ("cached", "current", "empty", "no_plan"):
+    elif reason in ("no_production_plan", "no_assembly_plan"):
+        summary = caption("empty" if reason == "no_production_plan" else reason)
+    elif plan_status not in ("cached", "current", "planned", "empty", "no_plan"):
         key = reason if reason in ("no_verified_current_run", "ambiguous_current_part") else "unavailable"
         summary = caption(key)
     elif not parts:
         summary = caption("empty")
     else:
-        summary = " · ".join(parts[:2])
+        model = plan.get("model_name")
+        part_models = {
+            row["part_no"]: row["model_name"]
+            for row in (plan.get("part_details") or [])
+            if isinstance(row, dict) and isinstance(row.get("part_no"), str)
+            and isinstance(row.get("model_name"), str) and row["model_name"].strip()
+        }
+        summary = " · ".join(
+            f"{part} ({part_models[part]})" if not model and part in part_models else part
+            for part in parts[:2]
+        )
         if len(parts) > 2:
             summary += f" +{len(parts) - 2}"
-    if plan_status == "cached" and not lost:
-        summary = f"{caption('cached')} · {summary}"
-    plan_machine = plan.get("machine_number")
-    if type(machine) is int and type(plan_machine) is int and machine != plan_machine:
-        summary = f"{caption('mismatch')} · {summary}"
+        if isinstance(model, str) and model:
+            summary = f"{model} · {summary}"
+    if not lost:
+        if plan_status == "cached":
+            summary = f"{caption('cached')} · {summary}"
+        elif plan_status == "planned":
+            summary = f"{caption('assembly_plan')} · {summary}"
+        elif plan_status == "current" and plan.get("source") == "injection_plan_mes_shots":
+            summary = f"{caption('injection_source')} · {summary}"
+    plan_process, plan_target = binding(plan)
+    mismatch = None
+    if process and plan_process and process != plan_process:
+        mismatch = "process_mismatch"
+    elif target is not None and plan_target is not None and target != plan_target:
+        mismatch = "line_mismatch" if process == "assembly" else "mismatch"
+    if mismatch and not lost:
+        summary = f"{caption(mismatch)} · {summary}"
         tone = "#9a5a00"
     comparison = plan.get("comparison") or {}
     scanned = comparison.get("part_no")
-    if (not lost and plan_status == "current" and parts and
+    if (not lost and plan_status in ("current", "planned") and parts and
             comparison.get("status") == "mismatch" and isinstance(scanned, str) and scanned):
         scanned = (scanned[:24] + "…") if len(scanned) > 24 else scanned
         summary = f"{caption('part_mismatch')} {scanned} · {summary}"
         tone = "#9a5a00"
     return (caption("title"), f"{caption('status')} · {status_label}",
-            f"{caption('machine')} · {machine_label}", f"{caption('plan')} · {summary}", tone)
+            f"{caption('process')} · {binding_label}", f"{caption('plan')} · {summary}", tone)
 
 
 def run(port):

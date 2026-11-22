@@ -29,6 +29,13 @@ Windows 10 x64에서 기존 현장 앱을 모듈별 프로세스로 실행하는
 
 모듈 릴리스와 경로 표는 관리자 소유다. `station-data`만 현장 사용자에게 수정 권한을 준다. `start-station.cmd`는 자동 시작을 등록하지 않는다. 현장 사용자는 설치 확인 후 이 파일로 로컬 셸을 연다. 현장 연결 시험에서 스캐너 COM, 저울, 카메라 시리얼, 프린터를 확인한 뒤 기존 장치 제어 규칙대로 진행한다.
 
+계량 전용 PC에서 기존 작업창과 작은 상태창을 함께 사용하려면 셸을 한 번만 실행한다. 준비된 셸 대신 아래 명령으로 상태창을 열 수 있다. 설정 화면이 필요할 때 같은 셸의 주소 `http://127.0.0.1:8767/`를 브라우저에서 연다.
+
+```powershell
+& (Join-Path $NewRoot 'releases\\shell\\0.4.0\\python\\python.exe') -I -B -m field_replacement.station serve `
+    --data-dir (Join-Path $NewRoot 'station-data') --module-map (Join-Path $NewRoot 'module-map.json') --sidecar --no-browser
+```
+
 제품 이름·설비·프리셋·기본 언어는 WJ에서 스테이션을 관리하는 오너가 정한다. 설치 시 선택은 PC에 어떤 코드 모듈을 둘지 정하기 위한 것이다. 중앙 설정이 배포되기 전 승인된 로컬 대체 설정이 필요할 때만 오너가 설치 명령에 `-StationId $StationId -Language $Language`를 넣는다. WJ 등록 자료는 오너만 취급한다. 설치 도구는 계정이나 토큰을 읽거나 발급하지 않고 WJ 설정을 변경하지 않는다.
 
 오너가 셸을 닫은 상태에서 이미 승인된 WJ 연결 JSON을 제조 PC의 로컬 보호 경로에서 가져온다. 다음 명령은 값 대신 파일 경로를 전달하고 기존 현장 에이전트의 가져오기 코드를 사용한다. 오너는 가져온 뒤 등록 원본을 승인된 보호 저장소에 보관한다.

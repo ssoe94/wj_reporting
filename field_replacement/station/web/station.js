@@ -4,12 +4,18 @@ const words = {
   brand: ['생산 검사 스테이션', '生产检测工作站'],
   work: ['작업 화면', '作业界面'], setup: ['설정', '设置'],
   language: ['표시 언어', '显示语言'], station: ['스테이션', '工作站'],
-  machine: ['사출 호기', '注塑机台'], unmapped: ['호기 미연결', '未关联机台'],
+  process: ['생산 공정', '生产工序'], injection: ['사출', '注塑'], assembly: ['조립', '组装'],
+  unmapped: ['호기 미연결', '未关联机台'], noLine: ['라인 미연결', '未关联产线'], noProcess: ['공정 미연결', '未关联工序'],
   plan: ['WJ 생산계획', 'WJ 生产计划'], cached: ['마지막 수신 계획', '上次收到的计划'],
   emptyPlan: ['현재 계획 없음', '当前无计划'], skippedPlan: ['조회하지 않음', '未查询'],
+  no_assembly_plan: ['당일 조립 계획 없음', '当天无组装计划'],
+  assemblyPlan: ['조립 계획 · 가동 미확인', '组装计划 · 未确认开工'],
+  injectionSource: ['MES 가동 기준', '基于 MES 运行数据'],
   no_verified_current_run: ['현재 확인된 작업 없음', '当前无已确认作业'],
   ambiguous_current_part: ['현재 품번 확인 필요', '当前料号待确认'],
   unavailable: ['확인 불가', '无法确认'], planMismatch: ['사출 호기 연결을 확인해 주세요', '请核对注塑机台关联'],
+  lineMismatch: ['조립 라인 연결을 확인해 주세요', '请核对组装产线关联'],
+  processMismatch: ['생산 공정 연결을 확인해 주세요', '请核对生产工序关联'],
   scannedPartMismatch: ['스캔 품번이 WJ 계획과 다릅니다', '扫码料号与 WJ 计划不符'],
   centralSource: ['WJ 관리 설정', 'WJ 管理设置'], localSource: ['PC 로컬 설정', '电脑本地设置'],
   state_unavailable: ['스테이션과의 연결을 확인해 주세요.', '请检查工作站连接。'],
@@ -78,7 +84,7 @@ const words = {
   out_of_order: ['기록 순서 확인', '请检查记录顺序'],
   settings: ['스테이션 설정', '工作站设置'], identity: ['스테이션 이름과 기본 언어', '工作站名称与默认语言'],
   identityHelp: ['중앙에서 설정을 받기 전에는 로컬 값을 사용합니다.', '收到中央设置前使用本机设置。'],
-  centralHelp: ['이름·호기·기능 묶음은 WJ에서 관리합니다. 이 PC의 연결 장치만 설정하세요.', '名称、机台与功能组合由 WJ 管理。请设置本机连接的设备。'],
+  centralHelp: ['이름·공정 및 설비·기능 묶음은 WJ에서 관리합니다. 이 PC의 연결 장치만 설정하세요.', '名称、工序和设备及功能组合由 WJ 管理。请设置本机连接的设备。'],
   stationId: ['스테이션 ID', '工作站 ID'], displayName: ['표시 이름', '显示名称'],
   languageDefault: ['기본 언어', '默认语言'], preset: ['기능 묶음', '功能组合'],
   choosePreset: ['이 PC에서 사용할 작업을 골라 주세요.', '请选择此电脑执行的作业。'],
@@ -145,7 +151,22 @@ const moduleStates = () => asArray(current?.modules);
 const moduleById = id => moduleStates().find(item => item.id === id) ?? {};
 const chosen = () => asArray(config().modules);
 const presets = () => ({ ...presetDefaults, ...values(current?.presets) });
-const machine = n => Number.isInteger(n) && n >= 1 && n <= 17 ? text(`${n}호기`, `${n}号机`) : message('unmapped');
+const machineNumber = binding => {
+  const number = binding.machine_number ?? binding.injection_machine_number;
+  return Number.isInteger(number) && number >= 1 && number <= 17 ? number : null;
+};
+function productionBinding(binding) {
+  const number = machineNumber(binding);
+  const process = binding.production_process === undefined && number !== null ? 'injection' : binding.production_process;
+  if (process === 'injection') return { process, target: number,
+    name: [message(process), number === null ? message('unmapped') : text(`${number}호기`, `${number}号机`)].join(' · ') };
+  if (process === 'assembly') {
+    const line = ['A', 'B', 'C', 'D'].includes(binding.assembly_line) ? binding.assembly_line : null;
+    return { process, target: line,
+      name: [message(process), line === null ? message('noLine') : text(`${line} 라인`, `${line} 线`)].join(' · ') };
+  }
+  return { process: null, target: null, name: message('noProcess') };
+}
 const isCentral = () => Boolean(config().central);
 function available() {
   return new Set(Array.isArray(current?.available_modules) ? current.available_modules :
@@ -198,7 +219,9 @@ function planStatus(plan) {
   if (status === 'skipped' || status === 'disabled' || ['not_requested','not_configured','disabled','station_unmapped'].includes(plan.reason) ||
     (current && !current.token_configured && status === 'unavailable' && plan.reason === 'wj_unavailable')) return ['skippedPlan', 'neutral'];
   if (status === 'cached') return ['cached', 'warn', parts];
+  if (plan.reason === 'no_assembly_plan') return [plan.reason, 'neutral'];
   if (status === 'empty' || status === 'no_plan' || plan.reason === 'no_production_plan' || (status === 'current' && parts.length === 0)) return ['emptyPlan', 'neutral'];
+  if (status === 'planned') return ['assemblyPlan', 'neutral', parts];
   if (status === 'current') return ['plan', 'ok', parts];
   if (plan.reason === 'no_verified_current_run') return [plan.reason, 'neutral'];
   if (plan.reason === 'ambiguous_current_part') return [plan.reason, 'warn'];
@@ -214,23 +237,35 @@ function renderIdentity() {
     ${linkText}${Number.isInteger(pending) ? `<span class="meta-track">${label('pending')} ${pending}</span>` : ''}`);
   const plan = values(current?.wj_plan);
   const [state, level, parts] = planStatus(plan);
-  const displayParts = (parts ?? []).slice(0, 4);
   const family = plan.product_family_name && plan.product_family_code && plan.product_family_name !== plan.product_family_code
     ? `${plan.product_family_name} (${plan.product_family_code})` : plan.product_family_name || plan.product_family_code;
   const specs = [plan.model_name, plan.part_spec, family]
     .filter(item => typeof item === 'string' && item.trim());
-  const data = [...displayParts, ...(parts?.length > 4 ? [`+${parts.length - 4}`] : []), ...specs];
+  const partModels = new Map(asArray(plan.part_details)
+    .filter(item => typeof item?.part_no === 'string' && typeof item.model_name === 'string' && item.model_name.trim())
+    .map(({part_no, model_name}) => [part_no, model_name]));
+  const partLabels = (parts ?? []).map(part => !plan.model_name && partModels.has(part) ? `${part} (${partModels.get(part)})` : part);
+  const data = [...partLabels, ...specs];
   const summary = data.length ? data.join(' · ') : (state === 'cached' ? message('emptyPlan') : '');
-  const mismatch = Number.isInteger(cfg.machine_number) && Number.isInteger(plan.machine_number) && cfg.machine_number !== plan.machine_number;
+  const stationBinding = productionBinding(cfg);
+  const planBinding = productionBinding(plan);
+  let mismatch = '';
+  if (stationBinding.process && planBinding.process && stationBinding.process !== planBinding.process) mismatch = 'processMismatch';
+  else if (stationBinding.target !== null && planBinding.target !== null && stationBinding.target !== planBinding.target) {
+    mismatch = stationBinding.process === 'assembly' ? 'lineMismatch' : 'planMismatch';
+  }
   const comparison = values(plan.comparison);
-  const scannedMismatch = state === 'plan' && comparison.status === 'mismatch' && comparison.part_no;
-  renderStable('wj-context', `<span class="wj-context-label">${label('machine')}</span>
-    <strong class="wj-machine">${safe(machine(cfg.machine_number))}</strong>
+  const scannedMismatch = ['plan','assemblyPlan'].includes(state) && comparison.status === 'mismatch' && comparison.part_no;
+  const source = plan.source === 'injection_plan_mes_shots' && state === 'plan' ? 'injectionSource'
+    : plan.source === 'assembly_line_plan' && state === 'cached' ? 'assemblyPlan' : '';
+  renderStable('wj-context', `<span class="wj-context-label">${label('process')}</span>
+    <strong class="wj-machine">${safe(stationBinding.name)}</strong>
     <div class="wj-plan"><span class="wj-context-label">${label('plan')}</span>
       ${state === 'plan' ? '' : `<span class="status" data-tone="${level}">${label(state)}</span>`}
+      ${source ? `<small>${label(source)}</small>` : ''}
       ${plan.business_date && !['unavailable','skippedPlan'].includes(state) ? `<small>${safe(plan.business_date)}</small>` : ''}
-      ${summary ? `<span class="wj-plan-data" title="${safe([...(parts ?? []), ...specs].join(' · '))}">${safe(summary)}</span>` : ''}</div>
-    ${mismatch ? `<span class="wj-mismatch">${label('planMismatch')} · WJ ${safe(machine(plan.machine_number))}</span>` : ''}
+      ${summary ? `<span class="wj-plan-data"${data.length > 4 ? ' tabindex="0"' : ''} title="${safe(summary)}">${safe(summary)}</span>` : ''}</div>
+    ${mismatch ? `<span class="wj-mismatch">${label(mismatch)} · WJ ${safe(planBinding.name)}</span>` : ''}
     ${scannedMismatch ? `<span class="wj-mismatch" data-wj="scanned-part-mismatch">${label('scannedPartMismatch')} ·
       ${safe(comparison.part_no)}</span>` : ''}`);
 }
@@ -441,7 +476,7 @@ function reviewStep() {
     ...Object.entries(draft.mapping).map(([lane, slot]) => [safe(lane), safe(slot)])];
   const cfg = config();
   const summary = [[label('station'), safe(cfg.display_name || draft.station_id || '—')],
-    [label('machine'), safe(machine(cfg.machine_number))], [label('preset'), label(draft.preset)],
+    [label('process'), safe(productionBinding(cfg).name)], [label('preset'), label(draft.preset)],
     [label('pickModules'), draft.modules.map(id => label(id)).join(' · ') || '—'],
     [label('languageDefault'), draft.language === 'zh' ? '简体中文' : '한국어'], ...deviceLines];
   return `<h2>${label('confirm')}</h2><dl class="review-list">
@@ -457,7 +492,7 @@ function renderWizard() {
   const cfg = config();
   const source = isCentral() ?
     `<p class="setup-origin"><strong>${label('centralSource')}</strong> · ${safe(cfg.display_name || cfg.station_id || '—')}
-      · ${safe(machine(cfg.machine_number))} · ${label(cfg.preset || 'custom')} ·
+      · ${safe(productionBinding(cfg).name)} · ${label(cfg.preset || 'custom')} ·
       ${(cfg.default_language || cfg.language) === 'zh' ? '简体中文' : '한국어'}<br>${label('centralHelp')}</p>` :
     `<p class="setup-origin">${label('localSource')}${cfg.revision ? ` · ${label('version')} ${cfg.revision}` : ''}</p>`;
   renderStable('wizard', `${source}<ol class="step-list">

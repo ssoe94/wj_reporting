@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 import sqlite3
 
+from field_agent.production_context import normalize_part
+
 from .recipe import RecipeError, contained_file, identify, identifier, validate_recipe
 from .web import uploaded_image
 
@@ -162,19 +164,28 @@ class Workbench:
         slot = identifier(values["slot"], "camera slot")
         version = _version(values["version"])
         part_number = values.get("part_number", "")
-        if self.field_mode and not getattr(self.station_context, "manual_selection", False):
+        options = {}
+        if self.field_mode:
             station = self.current_station()
-            selected = (station.get("model_id"), station.get("part_id"))
-            part_number = station.get("barcode_part")
-            if not all(selected) or not part_number:
-                raise RecipeError("No active recipe for the current barcode")
-            if pair != selected or (station.get("recipe_version") and version != station["recipe_version"]):
-                raise RecipeError("Barcode selection changed. Refresh the current recipe")
+            if not station.get("manual_selection"):
+                selected = (station.get("model_id"), station.get("part_id"))
+                part_number = station.get("barcode_part") or station.get("slot_parts", {}).get(slot)
+                if station.get("inspection_status") == "unregistered":
+                    raise RecipeError("No registered inspection for the current model")
+                if not all(selected) or not part_number:
+                    raise RecipeError("No active recipe for the current barcode")
+                if pair != selected or (station.get("recipe_version") and version != station["recipe_version"]):
+                    raise RecipeError("Barcode selection changed. Refresh the current recipe")
+                if station.get("selected_wj_model"):
+                    options["wj_model"] = station["selected_wj_model"]
         if part_number:
-            identifier(part_number, "part number")
+            if not options:
+                identifier(part_number, "part number")
+            elif normalize_part(part_number) != part_number:
+                raise RecipeError("Invalid part number")
         content = self._image_input(values)
         decision = self.store.inspect(pair, slot, content, part_number, identity,
-                                      expected_version=version, verify_shape=self.field_mode)
+                                      expected_version=version, verify_shape=self.field_mode, **options)
         if hasattr(self.station_context, "record_preview"):
             try:
                 self.station_context.record_preview(decision, part_number)
@@ -268,6 +279,11 @@ class Workbench:
             if not self.field_mode or self.station_context is None or not isinstance(alert, str) or not 1 <= len(alert) <= 128:
                 raise RecipeError("No WJ alert to acknowledge")
             return self.station_context.acknowledge(alert, identity.pc_name or identity.actor)
+        if action == "confirm_plan_binding":
+            if not self.field_mode or not hasattr(self.station_context, "confirm_binding"):
+                raise RecipeError("No WJ plan part to confirm")
+            identity = replace(identity, confirmed_name=values.get("confirmed_name", ""))
+            return self.station_context.confirm_binding(values, identity)
         if action == "inspect":
             return self._inspect(identity, values)
         pair = _key(values)
