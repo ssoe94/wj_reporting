@@ -7,6 +7,17 @@ FONTS = {"ko": "Malgun Gothic", "zh-CN": "Microsoft YaHei UI"}
 
 # Keep identifiers, model names, PART numbers and ZPL content outside translations.
 MESSAGES = {
+    "maintenance_first_byte": ("첫 바이트", "首字节"),
+    "maintenance_received": ("수신 확인", "已接收"),
+    "maintenance_waiting": ("수신 대기", "等待接收"),
+    "maintenance_default": ("설치 기본값", "安装默认值"),
+    "maintenance_unassign": ("레인 해제", "取消分配"),
+    "maintenance_attempt_note": ("시도 기록은 data/logs 폴더의 scanner_attempt 항목입니다.",
+                                 "扫码尝试记录位于 data/logs 文件夹中的 scanner_attempt 条目。"),
+    "maintenance_lane_confirm": ("라벨이 지나가지 않을 때 지정하세요. 스캐너가 잠시 다시 연결됩니다.",
+                                 "请在没有标签经过时保存通道分配。扫码枪将短暂重连。"),
+    "maintenance_save": ("지정 저장", "保存分配"),
+    "maintenance_refresh": ("새로고침", "刷新"),
     "part_quick_add": ("＋ PART NO. 추가", "＋ 添加 PART NO."),
     "part_quick_source": ("복사할 라벨: {model} · {part} · A/B: {side}", "复制标签：{model} · {part} · A/B：{side}"),
     "part_quick_hint": ("현재 라벨의 디자인·문구·위치를 복사합니다. 제품 PART NO.와 바코드는 새 번호로 바뀝니다.", "复制当前标签的版式、文字和位置。产品 PART NO. 与条码将使用新编号。"),

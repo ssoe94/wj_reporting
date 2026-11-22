@@ -6,8 +6,10 @@ from tkinter import ttk, messagebox
 from .device_controls import validate_legacy_devices
 from .tspl_mode_i18n import TEXT as TSPL_COPY
 from .ui_forms import scrollable_body
+from .dialog_language import DialogLanguage
 
 COPY = {
+    "fixed_protocol": ("iF4 · ZPL · 300 DPI (고정)", "iF4 · ZPL · 300 DPI (固定)"),
     "title": ("장비 설정", "设备设置"),
     "printer": ("라벨 프린터 (300 dpi)", "标签打印机（300 dpi）"),
     "mode": ("출력 방식", "输出方式"),
@@ -139,64 +141,66 @@ def idprt_device_summary(language, devices):
     return str(model) + ((" · " + str(serial)) if serial else "")
 
 
-def open_device_settings(parent, settings, language, on_apply, on_seed, part_label="", initial_serial=0):
+def open_device_settings(parent, settings, language, on_apply, on_seed, part_label="", initial_serial=0, *, change_language=None):
     from field_agent.weigh.hardware_io import list_windows_printers, list_signal_devices
+    dialog = tk.Toplevel(parent)
+    locale = DialogLanguage(dialog, language, change_language,
+                            lambda code: COPY["title"][code == "zh-CN"])
+
     def tr(key):
         pair = COPY.get(key)
-        return pair[1 if language == "zh-CN" else 0] if pair else key
-    dialog = tk.Toplevel(parent)
-    dialog.title(tr("title"))
+        return pair[locale.language == "zh-CN"] if pair else key
     dialog.transient(parent)
     dialog.resizable(True, True)
     body = scrollable_body(dialog, width=780, height=730)
-    printer = ttk.LabelFrame(body, text=tr("printer"), padding=12)
+    printer = locale.widget(ttk.LabelFrame, body, lambda: tr("printer"), padding=12)
     printer.pack(fill="x")
     printer.columnconfigure(1, weight=1)
-    mode_options = printer_mode_options(language)
+    mode_options = printer_mode_options(locale.language)
     mode_keys = [mode for mode, _label in mode_options]
     mode_labels = [label for _mode, label in mode_options]
     printer_mode = ttk.Combobox(printer, values=mode_labels, state="readonly", width=43)
     printer_mode.current(mode_keys.index(settings.get("printer_mode", "simulation")))
-    ttk.Label(printer, text=tr("mode")).grid(row=0, column=0, sticky="w", padx=(0, 14))
+    locale.widget(ttk.Label, printer, lambda: tr("mode")).grid(row=0, column=0, sticky="w", padx=(0, 14))
     printer_mode.grid(row=0, column=1, sticky="ew")
     host = tk.StringVar(value=settings.get("printer_host", ""))
     port = tk.StringVar(value=str(settings.get("printer_port", 9100)))
     queue_name = tk.StringVar(value=settings.get("windows_printer", ""))
     for row, key, variable in ((1, "host", host), (2, "port", port)):
-        ttk.Label(printer, text=tr(key)).grid(row=row, column=0, sticky="w", pady=5)
+        locale.widget(ttk.Label, printer, lambda key=key: tr(key)).grid(row=row, column=0, sticky="w", pady=5)
         ttk.Entry(printer, textvariable=variable).grid(row=row, column=1, sticky="ew", pady=5)
-    ttk.Label(printer, text=tr("queue")).grid(row=3, column=0, sticky="w")
+    locale.widget(ttk.Label, printer, lambda: tr("queue")).grid(row=3, column=0, sticky="w")
     queue_box = ttk.Combobox(printer, textvariable=queue_name)
     queue_box.grid(row=3, column=1, sticky="ew")
     idprt_status = tk.StringVar(value=tr("idprt_scan"))
-    ttk.Label(printer, text=tr("idprt_device")).grid(row=4, column=0, sticky="w", pady=(7, 0))
+    locale.widget(ttk.Label, printer, lambda: tr("idprt_device")).grid(row=4, column=0, sticky="w", pady=(7, 0))
     ttk.Label(printer, textvariable=idprt_status).grid(row=4, column=1, sticky="w", pady=(7, 0))
     peel_test = tk.BooleanVar(value=settings.get("peel_test", False))
-    ttk.Checkbutton(printer, text=tr("peel_test"), variable=peel_test).grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
-    ttk.Label(printer, text=tr("label_mode")).grid(row=6, column=0, sticky="w", pady=6)
+    locale.widget(ttk.Checkbutton, printer, lambda: tr("peel_test"), variable=peel_test).grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 0))
+    locale.widget(ttk.Label, printer, lambda: tr("label_mode")).grid(row=6, column=0, sticky="w", pady=6)
     label_mode = ttk.Combobox(printer, state="readonly")
-    label_mode.config(values=[label for _key, label in label_mode_options(language, "simulation")])
+    label_mode.config(values=[label for _key, label in label_mode_options(locale.language, "simulation")])
     label_mode.current(1 if settings.get("label_mode") == "peel" else 0)
     label_mode.grid(row=6, column=1, sticky="ew", pady=6)
-    automatic_policy = ttk.Label(printer, text=tr("idprt_automatic_policy"), wraplength=490, justify="left")
+    automatic_policy = locale.widget(ttk.Label, printer, lambda: tr("idprt_automatic_policy"), wraplength=490, justify="left")
     automatic_policy.grid(row=6, column=1, sticky="ew", pady=6)
     automatic_policy.grid_remove()
     label_help = tk.StringVar(value="")
     ttk.Label(printer, textvariable=label_help, wraplength=700, justify="left").grid(
         row=7, column=0, columnspan=2, sticky="w", pady=(0, 4))
     completion_automatic = tk.BooleanVar(value=settings.get("completion_mode", "manual") == "automatic")
-    ttk.Checkbutton(printer, text=tr("completion_automatic"), variable=completion_automatic).grid(
+    locale.widget(ttk.Checkbutton, printer, lambda: tr("completion_automatic"), variable=completion_automatic).grid(
         row=8, column=0, columnspan=2, sticky="w", pady=(8, 0))
-    ttk.Label(printer, text=tr("completion_help"), wraplength=700, justify="left").grid(
+    locale.widget(ttk.Label, printer, lambda: tr("completion_help"), wraplength=700, justify="left").grid(
         row=9, column=0, columnspan=2, sticky="w", pady=(4, 0))
-    ttk.Label(printer,text=tr('protocol')).grid(row=10,column=0,sticky='w',pady=6)
-    ttk.Label(printer, text='iF4 · ZPL · 300 DPI (' + ('固定' if language == 'zh-CN' else '고정') + ')').grid(
+    locale.widget(ttk.Label, printer, lambda: tr('protocol')).grid(row=10,column=0,sticky='w',pady=6)
+    locale.widget(ttk.Label, printer, lambda: tr('fixed_protocol')).grid(
         row=10,column=1,sticky='w',pady=6)
     darkness = tk.StringVar(value=str(settings.get('zpl_darkness',6)))
-    ttk.Label(printer,text=tr('darkness')).grid(row=11,column=0,sticky='w')
+    locale.widget(ttk.Label, printer, lambda: tr('darkness')).grid(row=11,column=0,sticky='w')
     darkness_box = ttk.Spinbox(printer,textvariable=darkness,from_=0,to=30,width=8)
     darkness_box.grid(row=11,column=1,sticky='w')
-    ttk.Label(printer,text=tr('protocol_note'),wraplength=700,justify='left').grid(row=12,column=0,columnspan=2,sticky='w',pady=6)
+    locale.widget(ttk.Label, printer, lambda: tr('protocol_note'),wraplength=700,justify='left').grid(row=12,column=0,columnspan=2,sticky='w',pady=6)
 
     def sync_printer_mode(_event=None):
         selected_printer = mode_keys[printer_mode.current()]
@@ -212,28 +216,28 @@ def open_device_settings(parent, settings, language, on_apply, on_seed, part_lab
     printer_mode.bind("<<ComboboxSelected>>", sync_printer_mode)
     sync_printer_mode()
 
-    lights = ttk.LabelFrame(body, text=tr("light"), padding=12)
+    lights = locale.widget(ttk.LabelFrame, body, lambda: tr("light"), padding=12)
     lights.pack(fill="x", pady=12)
     lights.columnconfigure(1, weight=1)
-    light_options = light_mode_options(language)
+    light_options = light_mode_options(locale.language)
     light_mode_keys = [key for key, _label in light_options]
     light_mode = ttk.Combobox(lights, values=[label for _key, label in light_options], state="readonly")
     light_mode.current(light_mode_keys.index(settings.get("light_mode", "virtual")))
-    ttk.Label(lights, text=tr("mode")).grid(row=0, column=0, sticky="w", padx=(0, 14))
+    locale.widget(ttk.Label, lights, lambda: tr("mode")).grid(row=0, column=0, sticky="w", padx=(0, 14))
     light_mode.grid(row=0, column=1, sticky="ew")
     device_ids = [settings.get("light_device_path", "")]
     device_box = ttk.Combobox(lights, values=[device_ids[0] or tr("auto")], state="readonly")
     device_box.current(0)
-    ttk.Label(lights, text=tr("device")).grid(row=1, column=0, sticky="w", pady=8)
+    locale.widget(ttk.Label, lights, lambda: tr("device")).grid(row=1, column=0, sticky="w", pady=8)
     device_box.grid(row=1, column=1, sticky="ew", pady=8)
     saved_light_port = settings.get("light_serial_port", "")
-    serial_options = k50l_port_options(language, [], saved_light_port)
+    serial_options = k50l_port_options(locale.language, [], saved_light_port)
     serial_ids = [key for key, _label in serial_options]
     light_port_box = ttk.Combobox(lights, values=[label for _key, label in serial_options], state="readonly")
     light_port_box.current(serial_ids.index(saved_light_port))
-    ttk.Label(lights, text=tr("light_serial_port")).grid(row=2, column=0, sticky="w", pady=5)
+    locale.widget(ttk.Label, lights, lambda: tr("light_serial_port")).grid(row=2, column=0, sticky="w", pady=5)
     light_port_box.grid(row=2, column=1, sticky="ew", pady=5)
-    ttk.Label(lights, text=tr("k50l_protocol")).grid(row=3, column=0, columnspan=2, sticky="w", pady=5)
+    locale.widget(ttk.Label, lights, lambda: tr("k50l_protocol")).grid(row=3, column=0, columnspan=2, sticky="w", pady=5)
 
     def sync_light_mode(_event=None):
         selected = light_mode_keys[light_mode.current()]
@@ -242,6 +246,17 @@ def open_device_settings(parent, settings, language, on_apply, on_seed, part_lab
 
     light_mode.bind("<<ComboboxSelected>>", sync_light_mode)
     sync_light_mode()
+
+    device_scan = {"idprt": None, "error": None}
+
+    def render_idprt():
+        if device_scan["error"]:
+            value = tr("idprt_scan_failed").format(error=device_scan["error"])
+        elif device_scan["idprt"] is None:
+            value = tr("idprt_scan")
+        else:
+            value = idprt_device_summary(locale.language, device_scan["idprt"])
+        idprt_status.set(value)
 
     def refresh_devices():
         try:
@@ -254,9 +269,11 @@ def open_device_settings(parent, settings, language, on_apply, on_seed, part_lab
             # Keep this import lazy so older packaged hardware modules still open
             # the settings dialog and can use the existing printer modes.
             from field_agent.weigh.hardware_io import list_idprt_usb_printers
-            idprt_status.set(idprt_device_summary(language, list_idprt_usb_printers()))
+            device_scan.update(idprt=list_idprt_usb_printers(), error=None)
+            render_idprt()
         except Exception as exc:
-            idprt_status.set(tr("idprt_scan_failed").format(error=str(exc)))
+            device_scan.update(idprt=None, error=str(exc))
+            render_idprt()
         try:
             found = list_signal_devices()
             selected_path = device_ids[max(0, device_box.current())]
@@ -272,21 +289,22 @@ def open_device_settings(parent, settings, language, on_apply, on_seed, part_lab
         try:
             from field_agent.weigh.k50l_signal import list_k50l_ports
             selected_port = serial_ids[max(0, light_port_box.current())]
-            options = k50l_port_options(language, list_k50l_ports(), selected_port)
+            options = k50l_port_options(locale.language, list_k50l_ports(), selected_port)
             serial_ids[:] = [key for key, _label in options]
             light_port_box.config(values=[label for _key, label in options])
             light_port_box.current(serial_ids.index(selected_port))
         except Exception as exc:
             messagebox.showerror(tr("title"), tr("failed") + "\n" + str(exc), parent=dialog)
 
-    ttk.Button(lights, text=tr("refresh"), command=refresh_devices).grid(row=4, column=1, sticky="e")
-    serial = ttk.LabelFrame(body, text=tr("seed"), padding=12)
+    locale.widget(ttk.Button, lights, lambda: tr("refresh"), command=refresh_devices).grid(row=4, column=1, sticky="e")
+    serial = locale.widget(ttk.LabelFrame, body, lambda: tr("seed"), padding=12)
     serial.pack(fill="x")
-    ttk.Label(serial, text=(part_label or tr("part_required")) + "   " + datetime.now().strftime("%Y-%m-%d")).pack(anchor="w")
-    ttk.Label(serial, text=tr("seed_help")).pack(anchor="w", pady=5)
+    date_label = datetime.now().strftime("%Y-%m-%d")
+    locale.widget(ttk.Label, serial, lambda: (part_label or tr("part_required")) + "   " + date_label).pack(anchor="w")
+    locale.widget(ttk.Label, serial, lambda: tr("seed_help")).pack(anchor="w", pady=5)
     serial_row = ttk.Frame(serial)
     serial_row.pack(fill="x")
-    ttk.Label(serial_row, text=tr("last")).pack(side="left")
+    locale.widget(ttk.Label, serial_row, lambda: tr("last")).pack(side="left")
     last_serial = tk.StringVar(value=f"{int(initial_serial or 0):02d}")
     ttk.Entry(serial_row, textvariable=last_serial, width=9).pack(side="left", padx=8)
 
@@ -296,8 +314,8 @@ def open_device_settings(parent, settings, language, on_apply, on_seed, part_lab
             messagebox.showinfo(tr("title"), tr("seed_done"), parent=dialog)
         except Exception as exc:
             messagebox.showerror(tr("title"), tr("failed") + "\n" + tr(str(exc)), parent=dialog)
-    ttk.Button(serial_row, text=tr("seed_button"), command=save_seed).pack(side="right")
-    ttk.Label(body, text=tr("mode_help")).pack(anchor="w", pady=10)
+    locale.widget(ttk.Button, serial_row, lambda: tr("seed_button"), command=save_seed).pack(side="right")
+    locale.widget(ttk.Label, body, lambda: tr("mode_help")).pack(anchor="w", pady=10)
 
     def apply():
         try:
@@ -321,6 +339,22 @@ def open_device_settings(parent, settings, language, on_apply, on_seed, part_lab
             messagebox.showerror(tr("title"), tr("failed") + "\n" + tr(str(exc)), parent=dialog)
     buttons = ttk.Frame(body)
     buttons.pack(fill="x", side="bottom")
-    ttk.Button(buttons, text=tr("cancel"), command=dialog.destroy).pack(side="right")
-    ttk.Button(buttons, text=tr("save"), command=apply).pack(side="right", padx=8)
+    locale.widget(ttk.Button, buttons, lambda: tr("cancel"), command=dialog.destroy).pack(side="right")
+    locale.widget(ttk.Button, buttons, lambda: tr("save"), command=apply).pack(side="right", padx=8)
+    def relabel_choice(widget, labels):
+        selected = widget.current()
+        widget.configure(values=tuple(labels))
+        if selected >= 0:
+            widget.current(selected)
+
+    def relabel_controls():
+        relabel_choice(printer_mode, (label for _, label in printer_mode_options(locale.language)))
+        relabel_choice(label_mode, (label for _, label in label_mode_options(locale.language, "simulation")))
+        relabel_choice(light_mode, (label for _, label in light_mode_options(locale.language)))
+        for widget, keys in ((light_port_box, serial_ids), (device_box, device_ids)):
+            relabel_choice(widget, (label if key else tr("auto") for key, label in zip(keys, widget["values"])))
+        render_idprt()
+        sync_printer_mode()
+
+    locale.add(relabel_controls)
     return dialog

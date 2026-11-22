@@ -8,6 +8,7 @@ from .label_design_i18n import design_text
 from ..native.label_designs import compatible_designs
 from ..native.station_catalog import TEST_MODEL, TEST_PART_NO
 from .ui_forms import scrollable_body
+from .dialog_language import DialogLanguage
 
 
 def _styles(parent, language):
@@ -45,21 +46,25 @@ def _error_text(language, error):
     return detail
 
 
-def request_part_password(parent, language, password_matches):
+def request_part_password(parent, language, password_matches, *, change_language=None):
     """Return true only after the configured local management password matches."""
-    tr = lambda key: translate(language, key)
-    family = _styles(parent, language)
     dialog = tk.Toplevel(parent)
-    dialog.title(tr("part_admin_password_title"))
+    locale = DialogLanguage(dialog, language, change_language,
+                            lambda code: translate(code, "part_admin_password_title"))
+    def tr(key, **values):
+        return translate(locale.language, key, **values)
+    family = _styles(parent, locale.language)
+    locale.add(lambda: _styles(parent, locale.language))
     dialog.transient(parent)
     dialog.resizable(True, False)
     dialog.geometry(f"{min(570, parent.winfo_screenwidth() - 60)}x260")
     body = ttk.Frame(dialog, padding=24)
     body.pack(fill="both", expand=True)
-    ttk.Label(body, text=tr("part_admin_password_prompt"), style="PartManager.TLabel").pack(anchor="w")
+    locale.widget(ttk.Label, body, lambda: tr("part_admin_password_prompt"), style="PartManager.TLabel").pack(anchor="w")
     entered = tk.StringVar(dialog)
     entry = ttk.Entry(body, textvariable=entered, show="*", font=(family, 16))
     entry.pack(fill="x", pady=18, ipady=5)
+    locale.add(lambda: entry.configure(font=(FONTS[locale.language], 16)))
     accepted = False
 
     def unlock(_event=None):
@@ -78,8 +83,8 @@ def request_part_password(parent, language, password_matches):
 
     buttons = ttk.Frame(body)
     buttons.pack(fill="x")
-    ttk.Button(buttons, text=tr("part_admin_unlock"), style="PartManager.TButton", command=unlock).pack(side="right")
-    ttk.Button(buttons, text=tr("part_cancel"), style="PartManager.TButton", command=dialog.destroy).pack(side="right", padx=10)
+    locale.widget(ttk.Button, buttons, lambda: tr("part_admin_unlock"), style="PartManager.TButton", command=unlock).pack(side="right")
+    locale.widget(ttk.Button, buttons, lambda: tr("part_cancel"), style="PartManager.TButton", command=dialog.destroy).pack(side="right", padx=10)
     entry.bind("<Return>", unlock)
     dialog.bind("<Escape>", lambda _event: dialog.destroy())
     dialog.grab_set()
@@ -88,17 +93,20 @@ def request_part_password(parent, language, password_matches):
     return accepted
 
 
-def _part_form(parent, store, language, on_saved, part=None):
-    tr = lambda key: translate(language, key)
-    family = _styles(parent, language)
+def _part_form(parent, store, language, on_saved, part=None, *, change_language=None):
     dialog = tk.Toplevel(parent)
-    dialog.title(tr("part_form_edit" if part else "part_form_add"))
+    locale = DialogLanguage(dialog, language, change_language,
+                            lambda code: translate(code, "part_form_edit" if part else "part_form_add"))
+    def tr(key, **values):
+        return translate(locale.language, key, **values)
+    family = _styles(parent, locale.language)
+    locale.add(lambda: _styles(parent, locale.language))
     dialog.transient(parent)
     dialog.resizable(True, True)
     body = scrollable_body(dialog, width=850, height=800)
     body.columnconfigure(1, weight=1)
     hint = "part_identity_locked" if part else "part_new_weight_hint"
-    ttk.Label(body, text=tr(hint), wraplength=710, justify="left", style="PartManager.TLabel").grid(
+    locale.widget(ttk.Label, body, lambda: tr(hint), wraplength=710, justify="left", style="PartManager.TLabel").grid(
         row=0, column=0, columnspan=2, sticky="ew", pady=(0, 16))
     variables = {}
     entries = {}
@@ -108,8 +116,8 @@ def _part_form(parent, store, language, on_saved, part=None):
     for row, field in enumerate(FORM_FIELDS, start=1):
         value = getattr(part, field) if part else (SUPPORTED_MODELS[0] if field == "size" else "auto" if field == "label_design" else "")
         variables[field] = tk.StringVar(dialog, value=value)
-        field_name = design_text(language, "field" if field == "label_design" else "model_text") if field in ("label_design", "label_model_text") else tr("part_field_" + field)
-        ttk.Label(body, text=field_name, style="PartManager.TLabel").grid(
+        field_name = lambda field=field: design_text(locale.language, "field" if field == "label_design" else "model_text") if field in ("label_design", "label_model_text") else tr("part_field_" + field)
+        locale.widget(ttk.Label, body, field_name, style="PartManager.TLabel").grid(
             row=row, column=0, sticky="w", padx=(0, 20), pady=9)
         if field == "label_design":
             entry = ttk.Combobox(body, textvariable=design_display, state="readonly", font=(family, 16), width=26)
@@ -134,18 +142,18 @@ def _part_form(parent, store, language, on_saved, part=None):
         if disposed:
             return
         from .label_preview import draw_label_preview
-        draw_label_preview(preview, {field: variable.get().strip() for field, variable in variables.items()}, language)
+        draw_label_preview(preview, {field: variable.get().strip() for field, variable in variables.items()}, locale.language)
 
     def refresh_design_summary(*_args):
         if disposed:
             return
         chosen = variables["label_design"].get()
-        text = design_text(language, chosen + "_summary")
+        text = design_text(locale.language, chosen + "_summary")
         if chosen == "auto":
             model = variables["size"].get()
             default = "vertical_ab" if model in ("55", "65") else "small_oled" if model == "OLED 55 - C7/97" else "small_standard"
-            text += "\n" + design_text(language, default + "_summary")
-        text += "\n" + design_text(language, "model_text_hint")
+            text += "\n" + design_text(locale.language, default + "_summary")
+        text += "\n" + design_text(locale.language, "model_text_hint")
         summary.configure(text=text)
         redraw_preview()
 
@@ -161,8 +169,8 @@ def _part_form(parent, store, language, on_saved, part=None):
         choices = compatible_designs(model)
         if variables["label_design"].get() not in choices:
             variables["label_design"].set("auto")
-        entries["label_design"].configure(values=tuple(design_text(language, value) for value in choices))
-        design_display.set(design_text(language, variables["label_design"].get()))
+        entries["label_design"].configure(values=tuple(design_text(locale.language, value) for value in choices))
+        design_display.set(design_text(locale.language, variables["label_design"].get()))
         refresh_design_summary()
 
     def choose_design(_event=None):
@@ -184,7 +192,17 @@ def _part_form(parent, store, language, on_saved, part=None):
         if field not in ("size", "label_design"):
             add_trace(variable, redraw_preview)
     preview.bind("<Configure>", redraw_preview)
+    def localize_preview():
+        family = FONTS[locale.language]
+        for entry in entries.values():
+            entry.configure(font=(family, 16))
+        choices = compatible_designs(variables["size"].get())
+        entries["label_design"].configure(values=tuple(design_text(locale.language, value) for value in choices))
+        design_display.set(design_text(locale.language, variables["label_design"].get()))
+        refresh_design_summary()
+
     refresh_model()
+    locale.add(localize_preview)
     # Stable handles also let UI verification inspect actual form behavior.
     dialog.part_form_variables = variables
     dialog.part_form_entries = entries
@@ -227,7 +245,7 @@ def _part_form(parent, store, language, on_saved, part=None):
                 fields = {key: value for key, value in values.items() if key not in ("size", "part_no")}
                 saved = store.update((part.size, part.part_no), fields)
         except (ValueError, OSError, RuntimeError) as exc:
-            messagebox.showerror(tr("part_operation_error"), _error_text(language, exc), parent=dialog)
+            messagebox.showerror(tr("part_operation_error"), _error_text(locale.language, exc), parent=dialog)
             field = getattr(exc, "field", None)
             if field in entries:
                 entries[field].focus_set()
@@ -237,8 +255,8 @@ def _part_form(parent, store, language, on_saved, part=None):
 
     buttons = ttk.Frame(body)
     buttons.grid(row=len(FORM_FIELDS) + 3, column=0, columnspan=2, sticky="ew", pady=(20, 4))
-    ttk.Button(buttons, text=tr("part_save"), style="PartManager.TButton", command=save).pack(side="right")
-    ttk.Button(buttons, text=tr("part_cancel"), style="PartManager.TButton", command=close).pack(side="right", padx=10)
+    locale.widget(ttk.Button, buttons, lambda: tr("part_save"), style="PartManager.TButton", command=save).pack(side="right")
+    locale.widget(ttk.Button, buttons, lambda: tr("part_cancel"), style="PartManager.TButton", command=close).pack(side="right", padx=10)
     dialog.protocol("WM_DELETE_WINDOW", close)
     dialog.bind("<Escape>", lambda _event: close())
     dialog.grab_set()
@@ -246,14 +264,17 @@ def _part_form(parent, store, language, on_saved, part=None):
     return dialog
 
 
-def _confirm_delete(parent, language, part, on_delete):
-    tr = lambda key, **values: translate(language, key, **values)
+def _confirm_delete(parent, language, part, on_delete, *, change_language=None):
     dialog = tk.Toplevel(parent)
-    dialog.title(tr("part_delete_title"))
+    locale = DialogLanguage(dialog, language, change_language,
+                            lambda code: translate(code, "part_delete_title"))
+    def tr(key, **values):
+        return translate(locale.language, key, **values)
+    locale.add(lambda: _styles(parent, locale.language))
     dialog.transient(parent)
     dialog.resizable(True, True)
     body = scrollable_body(dialog, width=730, height=370)
-    ttk.Label(body, text=tr("part_delete_body", model=part.size, part=part.part_no),
+    locale.widget(ttk.Label, body, lambda: tr("part_delete_body", model=part.size, part=part.part_no),
               style="PartManager.TLabel", wraplength=620, justify="left").pack(fill="x", pady=(0, 24))
 
     def close():
@@ -266,31 +287,33 @@ def _confirm_delete(parent, language, part, on_delete):
 
     buttons = ttk.Frame(body)
     buttons.pack(fill="x")
-    ttk.Button(buttons, text=tr("part_delete_confirm"), style="PartManager.TButton", command=remove).pack(side="right")
-    ttk.Button(buttons, text=tr("part_cancel"), style="PartManager.TButton", command=close).pack(side="right", padx=10)
+    locale.widget(ttk.Button, buttons, lambda: tr("part_delete_confirm"), style="PartManager.TButton", command=remove).pack(side="right")
+    locale.widget(ttk.Button, buttons, lambda: tr("part_cancel"), style="PartManager.TButton", command=close).pack(side="right", padx=10)
     dialog.protocol("WM_DELETE_WINDOW", close)
     dialog.bind("<Escape>", lambda _event: close())
     dialog.grab_set()
     return dialog
 
 
-def open_part_manager(parent, store, language, on_changed):
+def open_part_manager(parent, store, language, on_changed, *, change_language=None):
     """Open a modal manager; caller authenticates and pauses production first.
 
     Returns the Toplevel immediately. on_changed() runs after a stored change;
     closing this dialog does not resume production or modify any print ledger.
     """
-    tr = lambda key: translate(language, key)
-    _styles(parent, language)
     dialog = tk.Toplevel(parent)
-    dialog.title(tr("part_manager_title"))
+    locale = DialogLanguage(dialog, language, change_language,
+                            lambda code: translate(code, "part_manager_title"))
+    def tr(key, **values):
+        return translate(locale.language, key, **values)
+    locale.add(lambda: _styles(parent, locale.language))
     dialog.transient(parent)
     width, height = min(1160, parent.winfo_screenwidth() - 60), min(780, parent.winfo_screenheight() - 110)
     dialog.geometry(f"{width}x{height}")
     dialog.minsize(min(width, 820), min(height, 450))
     body = ttk.Frame(dialog, padding=18)
     body.pack(fill="both", expand=True)
-    ttk.Label(body, text=tr("part_manage_hint"), style="PartManager.TLabel", wraplength=1040).pack(anchor="w", pady=(0, 15))
+    locale.widget(ttk.Label, body, lambda: tr("part_manage_hint"), style="PartManager.TLabel", wraplength=1040).pack(anchor="w", pady=(0, 15))
     table_area = ttk.Frame(body)
     table_area.pack(fill="both", expand=True)
     table_area.columnconfigure(0, weight=1)
@@ -300,7 +323,7 @@ def open_part_manager(parent, store, language, on_changed):
     tree.grid(row=0, column=0, sticky="nsew")
     for field, column_width in zip(columns, (160, 260, 100, 220, 230, 130)):
         key = "part_table_color" if field == "color" else "part_field_" + field
-        tree.heading(field, text=tr(key))
+        locale.add(lambda field=field, key=key: tree.heading(field, text=tr(key)))
         tree.column(field, width=column_width, minwidth=column_width, stretch=True)
     vertical = ttk.Scrollbar(table_area, orient="vertical", command=tree.yview)
     vertical.grid(row=0, column=1, sticky="ns")
@@ -318,13 +341,19 @@ def open_part_manager(parent, store, language, on_changed):
                 continue
             iid = "part-" + str(len(rows))
             rows[iid] = part
-            color = part.color_zh if normalize_language(language) == "zh-CN" else part.color_ko
+            color = part.color_zh if locale.language == "zh-CN" else part.color_ko
             tree.insert("", "end", iid=iid, values=(part.size, part.part_no, part.side,
                                                     color, part.label_part_no, part.revision))
             if selected == (part.size, part.part_no):
                 tree.selection_set(iid)
                 tree.see(iid)
         selection_changed()
+
+    def localize_rows():
+        for iid, part in rows.items():
+            tree.set(iid, "color", part.color_zh if locale.language == "zh-CN" else part.color_ko)
+
+    locale.add(localize_rows)
 
     def publish_change(selected=None):
         try:
@@ -340,7 +369,7 @@ def open_part_manager(parent, store, language, on_changed):
     def edit():
         part = selected_part()
         if part is not None:
-            _part_form(dialog, store, language, publish_change, part)
+            _part_form(dialog, store, language, publish_change, part, change_language=change_language)
 
     def delete():
         part = selected_part()
@@ -350,20 +379,20 @@ def open_part_manager(parent, store, language, on_changed):
             try:
                 store.delete((part.size, part.part_no))
             except (ValueError, OSError, RuntimeError) as exc:
-                messagebox.showerror(tr("part_operation_error"), _error_text(language, exc), parent=dialog)
+                messagebox.showerror(tr("part_operation_error"), _error_text(locale.language, exc), parent=dialog)
                 return
             publish_change()
-        _confirm_delete(dialog, language, part, remove)
+        _confirm_delete(dialog, language, part, remove, change_language=change_language)
 
     buttons = ttk.Frame(body)
     buttons.pack(fill="x", pady=(18, 0))
-    ttk.Button(buttons, text=tr("part_add"), style="PartManager.TButton",
-               command=lambda: _part_form(dialog, store, language, publish_change)).pack(side="left")
-    edit_button = ttk.Button(buttons, text=tr("part_edit"), style="PartManager.TButton", command=edit)
+    locale.widget(ttk.Button, buttons, lambda: tr("part_add"), style="PartManager.TButton",
+               command=lambda: _part_form(dialog, store, language, publish_change, change_language=change_language)).pack(side="left")
+    edit_button = locale.widget(ttk.Button, buttons, lambda: tr("part_edit"), style="PartManager.TButton", command=edit)
     edit_button.pack(side="left", padx=10)
-    delete_button = ttk.Button(buttons, text=tr("part_delete"), style="PartManager.TButton", command=delete)
+    delete_button = locale.widget(ttk.Button, buttons, lambda: tr("part_delete"), style="PartManager.TButton", command=delete)
     delete_button.pack(side="left")
-    ttk.Button(buttons, text=tr("part_close"), style="PartManager.TButton", command=dialog.destroy).pack(side="right")
+    locale.widget(ttk.Button, buttons, lambda: tr("part_close"), style="PartManager.TButton", command=dialog.destroy).pack(side="right")
 
     def selection_changed(_event=None):
         state = "normal" if selected_part() is not None else "disabled"

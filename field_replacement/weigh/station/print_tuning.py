@@ -1,10 +1,14 @@
 """Operator print adjustments without reconnecting hardware or resetting counts."""
 import tkinter as tk
 from tkinter import ttk
+
+from .dialog_language import DialogLanguage
+from .i18n import translate
 from ..native.print_offsets import OFFSET_KEYS, normalize_offset
 
 
 TEXT = {
+    'label_editor': ('라벨 배치 편집', '编辑标签布局'),
     'title': ('인쇄 조절', '打印调整'),
     'density': ('인쇄 농도 · 작을수록 연함', '打印浓度 · 数值越小越浅'),
     'hint': ('다음 계량부터 적용 · 대기분은 이전 설정으로 먼저 출력 · 시리얼과 누적 유지', '从下一次称重生效 · 待打印标签先按原设置打印 · 保留序列号和累计数量'),
@@ -35,7 +39,8 @@ class PrintTuning:
             return
         dialog = tk.Toplevel(self.window)
         self.device_dialog = dialog  # Pause weighing while an operator edits.
-        dialog.title(self.tuning_text('title'))
+        locale = DialogLanguage(dialog, lambda: self.language, self.change_language,
+                                lambda language: TEXT['title'][language == 'zh-CN'])
         dialog.transient(self.window)
         dialog.grab_set()
         body = ttk.Frame(dialog, padding=20)
@@ -43,12 +48,12 @@ class PrintTuning:
         def edit_layout():
             dialog.destroy()
             self.open_label_layout()
-        self.label_editor_button = ttk.Button(body, text=self.tr('라벨 배치 편집', '编辑标签布局'),
+        self.label_editor_button = locale.widget(ttk.Button, body, lambda: self.tuning_text('label_editor'),
                    command=edit_layout)
         self.label_editor_button.pack(fill='x', pady=(0, 12))
         maximum = 30
         density = tk.StringVar(value=str(self.settings.get('zpl_darkness', 6)))
-        ttk.Label(body, text=self.tuning_text('density')).pack(anchor='w')
+        locale.widget(ttk.Label, body, lambda: self.tuning_text('density')).pack(anchor='w')
         line = ttk.Frame(body)
         line.pack(fill='x', pady=12)
         def step(delta):
@@ -61,22 +66,31 @@ class PrintTuning:
         ttk.Button(line, text='+', command=lambda: step(1)).pack(side='left')
         selected_model = self.active_part.size if self.active_part else self.model_var.get()
         if self.settings.get('small_label_revision_by_model', {}).get(str(selected_model)) == 'scan-v2':
-            ttk.Label(body, text=self.tuning_text('design_origin'), wraplength=420).pack(anchor='w')
+            locale.widget(ttk.Label, body, lambda: self.tuning_text('design_origin'), wraplength=420).pack(anchor='w')
         width = tk.StringVar(value=str(self.settings.get('barcode_width_by_model', {}).get(selected_model,100))+'%')
         offsets = [tk.StringVar(value=normalize_offset(self.settings.get(name, '0'))) for name in OFFSET_KEYS]
-        ttk.Label(body, text=self.tuning_text('offset_hint'), wraplength=420).pack(anchor='w')
+        locale.widget(ttk.Label, body, lambda: self.tuning_text('offset_hint'), wraplength=420).pack(anchor='w')
         for label, variable in zip(('x', 'y'), offsets):
             row = ttk.Frame(body)
             row.pack(fill='x', pady=6)
-            ttk.Label(row, text=self.tuning_text(label)).pack(side='left')
+            locale.widget(ttk.Label, row, lambda label=label: self.tuning_text(label)).pack(side='left')
             ttk.Spinbox(row, from_=-10, to=10, increment=0.1, width=6,
                         textvariable=variable, font=('Microsoft YaHei UI', 20)).pack(side='right')
-        ttk.Label(body, text=self.tuning_text('width')+' · '+selected_model).pack(anchor='w')
+        locale.widget(ttk.Label, body, lambda: self.tuning_text('width')+' · '+selected_model).pack(anchor='w')
         ttk.Combobox(body, textvariable=width, values=('100%', '120%'), state='readonly', width=8).pack(anchor='w', pady=6)
-        ttk.Label(body, text=self.tuning_text('trial'), wraplength=420).pack(anchor='w')
-        ttk.Label(body, text=self.tuning_text('hint'), wraplength=420).pack(anchor='w')
+        locale.widget(ttk.Label, body, lambda: self.tuning_text('trial'), wraplength=420).pack(anchor='w')
+        locale.widget(ttk.Label, body, lambda: self.tuning_text('hint'), wraplength=420).pack(anchor='w')
+        def text_in(language, value):
+            for key in ('invalid', 'busy', 'overflow', 'offset_invalid'):
+                ko, zh = (message.format(maximum=maximum) for message in TEXT[key])
+                if value in (ko, zh):
+                    return zh if language == 'zh-CN' else ko
+            if value in (translate('ko', 'select_part_first'), translate('zh-CN', 'select_part_first')):
+                return translate(language, 'select_part_first')
+            return value
         error = ttk.Label(body, text='', foreground='#b42b3a', wraplength=420)
         error.pack(fill='x', pady=8)
+        locale.add(lambda: error.configure(text=text_in(self.language, error.cget('text'))))
         def apply():
             try:
                 try: value = int(density.get())
@@ -88,7 +102,7 @@ class PrintTuning:
                 error.configure(text=str(exc))
                 return
             dialog.destroy()
-        ttk.Button(body, text=self.tuning_text('apply'), command=apply).pack(fill='x')
+        locale.widget(ttk.Button, body, lambda: self.tuning_text('apply'), command=apply).pack(fill='x')
         def closed(event):
             if event.widget is dialog:
                 self.device_dialog = None

@@ -10,6 +10,8 @@ from ..native.label_output import LabelOutputError, get_label_output_spec
 from field_agent.weigh.serials import make_barcode
 
 from .part_catalog import PartCatalog
+from .dialog_language import DialogLanguage
+from .i18n import FONTS
 from ..native.zpl_native import render_zpl_row_parts
 
 TEXT = {
@@ -78,7 +80,6 @@ class LabelEditor:
     def __init__(self, app, manager, on_close=None):
         self.app = app
         self.manager, self.on_close = manager, on_close
-        self.zh = app.language == 'zh-CN'
         raw = manager.raw()
         if raw['render']['language'] != 'zpl':
             raise ValueError(self.t('mode'))
@@ -91,12 +92,13 @@ class LabelEditor:
         self.elements = []
         self.dialog = tk.Toplevel(app.window)
         app.device_dialog = self.dialog  # Existing weighing gate pauses while open.
-        self.dialog.title(self.t('title'))
+        locale = DialogLanguage(self.dialog, lambda: app.language, app.change_language,
+                                lambda code: TEXT['title'][code == 'zh-CN'])
         self.dialog.transient(app.window)
         self.dialog.grab_set()
         self.dialog.geometry(f'{min(1080, self.dialog.winfo_screenwidth()-60)}x{min(790, self.dialog.winfo_screenheight()-100)}')
         self.dialog.minsize(740, 640)
-        family = 'Microsoft YaHei UI' if self.zh else 'Malgun Gothic'
+        family = FONTS[app.language]
         style = ttk.Style(self.dialog)
         # The production screen intentionally uses very large global styles.
         # Keep this tool usable at 1366x768 without clipping its Save button.
@@ -113,24 +115,24 @@ class LabelEditor:
         if current is None and 0 <= app.part_box.current() < len(app.part_options):
             current = app.part_options[app.part_box.current()]
         self.part_box.current(next((i for i, p in enumerate(self.parts) if current is not None and p.part_no == current.part_no), 0))
-        ttk.Label(body, text=self.t('scope')).grid(row=1, column=0, sticky='w', pady=4)
+        locale.widget(ttk.Label, body, lambda: self.t('scope')).grid(row=1, column=0, sticky='w', pady=4)
         self.dimensions = ttk.Label(body)
         self.dimensions.grid(row=2, column=0, sticky='w')
         text_row = ttk.Frame(body)
         text_row.grid(row=3, column=0, sticky='ew', pady=5)
         text_row.columnconfigure(1, weight=1)
-        ttk.Label(text_row, text=self.t('text')).grid(row=0, column=0, sticky='w', padx=(0,8))
+        locale.widget(ttk.Label, text_row, lambda: self.t('text')).grid(row=0, column=0, sticky='w', padx=(0,8))
         self.text_value = tk.StringVar()
         self.text_entry = ttk.Entry(text_row, textvariable=self.text_value, font=(family,12))
         self.text_entry.grid(row=0, column=1, sticky='ew', padx=(0,8))
-        self.text_apply_button = ttk.Button(text_row, text=self.t('text_apply'), command=self.apply_text)
+        self.text_apply_button = locale.widget(ttk.Button, text_row, lambda: self.t('text_apply'), command=self.apply_text)
         self.text_apply_button.grid(row=0, column=2, padx=(0,6))
-        self.text_reset_button = ttk.Button(text_row, text=self.t('text_reset'), command=self.reset_text)
+        self.text_reset_button = locale.widget(ttk.Button, text_row, lambda: self.t('text_reset'), command=self.reset_text)
         self.text_reset_button.grid(row=0, column=3)
         self.text_hint = ttk.Label(text_row, wraplength=940)
         self.text_hint.grid(row=1, column=0, columnspan=4, sticky='w', pady=(3,0))
         self.text_entry.bind('<Return>', lambda e:self.apply_text())
-        self._text_context = None
+        self._text_context = self._size_context = None
         content = ttk.Frame(body)
         content.grid(row=4, column=0, sticky='nsew', pady=6)
         self.canvas = tk.Canvas(content, background='#dbe5ef', highlightthickness=0, width=450)
@@ -154,7 +156,7 @@ class LabelEditor:
         self.position.pack(fill='x', pady=8)
         row = ttk.Frame(controls)
         row.pack(fill='x')
-        ttk.Label(row, text=self.t('step')).pack(side='left')
+        locale.widget(ttk.Label, row, lambda: self.t('step')).pack(side='left')
         self.step = tk.StringVar(value='0.1')
         ttk.Combobox(row, textvariable=self.step, values=('0.1', '0.5', '1.0'), state='readonly', width=5).pack(side='right')
         arrows = ttk.Frame(controls)
@@ -165,21 +167,21 @@ class LabelEditor:
         for key, var in (('height', self.height), ('width', self.font_width)):
             row = ttk.Frame(controls)
             row.pack(fill='x', pady=2)
-            ttk.Label(row, text=self.t(key)).pack(side='left')
+            locale.widget(ttk.Label, row, lambda key=key: self.t(key)).pack(side='left')
             widget = ttk.Spinbox(row, from_=1, to=1500, textvariable=var, width=7)
             widget.pack(side='right')
             if key == 'width': self.width_box = widget
-        ttk.Button(controls, text=self.t('size'), command=self.resize).pack(fill='x', pady=4)
-        ttk.Button(controls, text=self.t('reset'), command=self.reset_element).pack(fill='x', pady=2)
-        ttk.Button(controls, text=self.t('reset_model'), command=self.reset_model).pack(fill='x', pady=2)
-        ttk.Label(body, text=self.t('hint')).grid(row=5,column=0,sticky='w')
-        ttk.Label(body, text=self.t('footer'), wraplength=950).grid(row=6,column=0,sticky='w',pady=3)
+        locale.widget(ttk.Button, controls, lambda: self.t('size'), command=self.resize).pack(fill='x', pady=4)
+        locale.widget(ttk.Button, controls, lambda: self.t('reset'), command=self.reset_element).pack(fill='x', pady=2)
+        locale.widget(ttk.Button, controls, lambda: self.t('reset_model'), command=self.reset_model).pack(fill='x', pady=2)
+        locale.widget(ttk.Label, body, lambda: self.t('hint')).grid(row=5,column=0,sticky='w')
+        locale.widget(ttk.Label, body, lambda: self.t('footer'), wraplength=950).grid(row=6,column=0,sticky='w',pady=3)
         self.error = ttk.Label(body, foreground='#b42b3a', wraplength=950)
         self.error.grid(row=7,column=0,sticky='ew')
         buttons = ttk.Frame(body)
         buttons.grid(row=8,column=0,sticky='ew',pady=(8,0))
-        ttk.Button(buttons, text=self.t('cancel'), command=self.dialog.destroy).pack(side='left')
-        self.save_button = ttk.Button(buttons, text=self.t('save'), command=self.save)
+        locale.widget(ttk.Button, buttons, lambda: self.t('cancel'), command=self.dialog.destroy).pack(side='left')
+        self.save_button = locale.widget(ttk.Button, buttons, lambda: self.t('save'), command=self.save)
         self.save_button.pack(side='right')
         def local_styles(widget):
             for child in widget.winfo_children():
@@ -195,6 +197,26 @@ class LabelEditor:
             self.canvas.bind('<'+key+'>', lambda e,x=x,y=y:self.nudge(x,y))
         self.dialog.bind('<Destroy>', self.closed, add='+')
         self.refresh()
+
+        def relabel():
+            family = FONTS[app.language]
+            for kind in ('TLabel', 'TButton', 'TCombobox', 'TSpinbox'):
+                style.configure('LabelEditor.' + kind, font=(family, 11))
+            self.text_entry.configure(font=(family, 12))
+            self.listbox.configure(font=(family, 11))
+            current = self.error.cget('text')
+            for key in ('invalid', 'text_invalid', 'number'):
+                if current in TEXT[key]:
+                    self.error.configure(text=self.t(key))
+                    break
+            self.relabel_elements()
+            self.draw()
+
+        locale.add(relabel)
+
+    @property
+    def zh(self):
+        return self.app.language == 'zh-CN'
 
     def t(self, key, **values):
         return TEXT[key][self.zh].format(**values)
@@ -212,14 +234,17 @@ class LabelEditor:
         self.spec, self.elements = preview_elements(self.part, code, config)
         self.scope = scope_key(self.part, self.spec)
         self._part_index = self.part_box.current()
+        if self.selected not in [e['id'] for e in self.elements]:
+            self.selected = self.elements[0]['id']
+        self.relabel_elements()
+        self.draw()
+
+    def relabel_elements(self):
         self.listbox.delete(0, 'end')
         for element in self.elements:
             self.listbox.insert('end', NAMES[element['id']][self.zh])
-        if self.selected not in [e['id'] for e in self.elements]:
-            self.selected = self.elements[0]['id']
         w, h = canvas_dots(self.spec)
         self.dimensions.configure(text=self.t('dimensions', w=round(w/DOTS_MM,1), h=round(h/DOTS_MM,1), cols=self.spec.columns))
-        self.draw()
 
     def draw(self):
         if not self.elements: return
@@ -267,8 +292,11 @@ class LabelEditor:
         delta = self.draft.get(self.scope,{}).get(self.selected,{})
         self.position.configure(text=self.t('position',x=selected['origin_x']/DOTS_MM,y=selected['y']/DOTS_MM,
             dx=delta.get('dx_01mm',0)/10,dy=delta.get('dy_01mm',0)/10,w=selected['width']/DOTS_MM,h=selected['height']/DOTS_MM))
-        self.height.set(str(selected['height']))
-        self.font_width.set(str(selected.get('font_width','')))
+        size_context = (part_text_key(self.part), self.selected, selected['height'], selected.get('font_width', ''))
+        if size_context != self._size_context:
+            self.height.set(str(size_context[2]))
+            self.font_width.set(str(size_context[3]))
+            self._size_context = size_context
         self.width_box.configure(state='disabled' if self.selected=='barcode' else 'normal')
         self.listbox.selection_clear(0,'end')
         self.listbox.selection_set(next(i for i,e in enumerate(self.elements) if e['id']==self.selected))

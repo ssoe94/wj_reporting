@@ -18,6 +18,7 @@ from field_agent.weigh.serial_authority import local_admin_actor
 from field_pilot.diagnostics import write_json
 
 from .i18n import FONTS, KO_KEYS, LANGUAGES, part_display, translate
+from .dialog_language import DialogLanguage, window_title
 from .device_controls import change_devices, legacy_values
 from .print_tuning import PrintTuning
 from ..native.print_offsets import normalize_offset
@@ -64,6 +65,7 @@ class OperatorWindow(PrintTuning):
         self.auto_setup_busy = False
         self.test_thread = None
         self.test_report = None
+        self.device_test_message = 'device_auto_connect'
         self.pending_request = None
         self.maintenance = None
         self.initial_port = app.settings.devices.get('scale', {}).get('port', '')
@@ -99,13 +101,16 @@ class OperatorWindow(PrintTuning):
 
     def apply_language(self):
         family = FONTS[self.language]
-        self.window.title(self.trans('app_title'))
+        self.window.title(window_title(self.window, lambda language: translate(language, 'app_title'),
+                                       self.language))
         self.language_var.set(LANGUAGES[self.language])
         style = ttk.Style(self.window)
         for name, size, weight in (('TLabel', 12, 'normal'), ('TButton', 12, 'normal'),
                                    ('TCheckbutton', 12, 'normal'), ('TCombobox', 14, 'normal'),
                                    ('Treeview', 11, 'normal'), ('Treeview.Heading', 11, 'bold')):
             style.configure(name, font=(family, size, weight))
+        style.configure('Operator.TNotebook.Tab', font=(family, 15, 'bold'))
+        style.map('Operator.TNotebook.Tab', font=[('selected', (family, 16, 'bold'))])
         self.window.option_add('*TCombobox*Listbox.font', (family, 15))
         for widget, size, weight in self.font_widgets:
             widget.configure(font=(family, size, weight))
@@ -126,7 +131,7 @@ class OperatorWindow(PrintTuning):
             self.queue_tree.heading(column, text=self.trans(key))
         self.source_display_var.set(self.tr('USB 저울', 'USB 电子秤'))
         self.station_title.configure(text=self.scan_trans('title'))
-        self.auto_connect_status.configure(text=self.trans('device_auto_connect'))
+        self.auto_connect_status.configure(text=self.trans(self.device_test_message))
         no_hardware = self.app.settings.mode != 'production'
         self.output_banner.configure(text=self.trans('simulation_banner' if no_hardware else 'auto_mode_banner'),
                                      bg='#dceaf9' if no_hardware else '#deeee9',
@@ -142,9 +147,21 @@ class OperatorWindow(PrintTuning):
             self.part_box.current(self.part_options.index(part))
         self.display_signature = self.history_signature = None
         self.update_view(self.snapshot())
+        self._refresh_dialog_languages(self.window)
 
-    def change_language(self):
-        selection = next((key for key, label in LANGUAGES.items() if self.language_var.get() == label), self.language)
+    def _refresh_dialog_languages(self, window):
+        for child in window.winfo_children():
+            if isinstance(child, tk.Toplevel):
+                refresh = getattr(child, 'refresh_language', None)
+                if refresh is not None:
+                    refresh()
+                self._refresh_dialog_languages(child)
+
+    def change_language(self, selection=None):
+        if selection not in LANGUAGES:
+            selection = next((key for key, label in LANGUAGES.items()
+                              if self.language_var.get() == label), self.language)
+        focus = self.window.focus_get()
         try:
             self.prefs.set('zh' if selection == 'zh-CN' else 'ko')
         except OSError:
@@ -152,6 +169,8 @@ class OperatorWindow(PrintTuning):
         else:
             self.language = selection
         self.apply_language()
+        if focus is self.language_box and self.scan_input.winfo_ismapped():
+            self.scan_input.focus_set()
 
     def selected_part(self):
         i = self.part_box.current()
@@ -374,8 +393,10 @@ class OperatorWindow(PrintTuning):
 
         self.app.set_operator_active(False)
         try:
-            dialog = open_device_settings(self.window, self.settings, self.language, self._change_devices,
-                                          protected_seed, part_label=self.app.store.product.profile.part_no)
+            dialog = open_device_settings(self.window, self.settings, lambda: self.language,
+                                          self._change_devices, protected_seed,
+                                          part_label=self.app.store.product.profile.part_no,
+                                          change_language=self.change_language)
             self.device_dialog = dialog
             dialog.grab_set()
             dialog.bind('<Destroy>', lambda event: self._dialog_closed(event, dialog, 'device_dialog'), add='+')
@@ -399,15 +420,16 @@ class OperatorWindow(PrintTuning):
             self.maintenance.lift()
             return
         dialog = self.maintenance = tk.Toplevel(self.window)
-        dialog.title(self.trans('operator_device_section'))
         dialog.geometry('710x310')
+        locale = DialogLanguage(dialog, lambda: self.language, self.change_language,
+                                lambda language: translate(language, 'operator_device_section'))
         table = ttk.Treeview(dialog, columns=('lane', 'port', 'received', 'first'), show='headings', height=3)
         for key, label, width in (
-            ('lane', self.scan_trans('lane'), 85), ('port', 'COM', 90),
-            ('received', self.scan_trans('time'), 200),
-            ('first', self.tr('첫 바이트', '首字节'), 150),
+            ('lane', lambda: self.scan_trans('lane'), 85), ('port', lambda: 'COM', 90),
+            ('received', lambda: self.scan_trans('time'), 200),
+            ('first', lambda: self.trans('maintenance_first_byte'), 150),
         ):
-            table.heading(key, text=label)
+            locale.add(lambda key=key, label=label: table.heading(key, text=label()))
             table.column(key, width=width)
         table.pack(fill='x', padx=12, pady=12)
         controls = ttk.Frame(dialog, padding=12)
@@ -425,36 +447,40 @@ class OperatorWindow(PrintTuning):
             status = self.snapshot().get('weigh', {}).get('scanner_lanes', {})
             lanes = status.get('lanes', {})
             rows = [(key, item.get('port') or '—', show_time(item.get('last_receive_at'), True),
-                     self.tr('수신 확인', '已接收') if item.get('first_byte_received') else
-                     self.tr('수신 대기', '等待接收') if item.get('port_open') else '—')
+                     self.trans('maintenance_received') if item.get('first_byte_received') else
+                     self.trans('maintenance_waiting') if item.get('port_open') else '—')
                     for key, item in lanes.items()]
             self._table(table, rows)
             choices = [(item['id'], item['port']) for item in lanes.get(lane.get(), {}).get('choices', ())]
-            choices.extend((('default', self.tr('설치 기본값', '安装默认值')),
-                            ('unassigned', self.tr('레인 해제', '取消分配'))))
+            choices.extend((('default', self.trans('maintenance_default')),
+                            ('unassigned', self.trans('maintenance_unassign'))))
             labels = tuple(label for _, label in choices)
             if tuple(choice['values']) != labels:
+                index = choice.current()
+                chosen = binding['choices'][index][0] if 0 <= index < len(binding['choices']) else None
                 choice.configure(values=labels)
-                choice.set('')
+                updated = next((index for index, row in enumerate(choices) if row[0] == chosen), None)
+                if updated is None:
+                    choice.set('')
+                else:
+                    choice.current(updated)
             binding.update(revision=status.get('revision'), choices=choices)
-            notice.configure(text=self.tr('시도 기록은 data/logs 폴더의 scanner_attempt 항목입니다.',
-                                          '扫码尝试记录位于 data/logs 文件夹中的 scanner_attempt 条目。'))
+            notice.configure(text=self.trans('maintenance_attempt_note'))
 
         def save():
             index = choice.current()
             if index < 0 or not binding['revision']:
                 return
             if messagebox.askyesno(self.trans('operator_device_section'),
-                self.tr('라벨이 지나가지 않을 때 지정하세요. 스캐너가 잠시 다시 연결됩니다.',
-                        '请在没有标签经过时保存通道分配。扫码枪将短暂重连。'), parent=dialog):
+                self.trans('maintenance_lane_confirm'), parent=dialog):
                 self._act('scanner_lane', {'lane': lane.get(), 'choice': binding['choices'][index][0],
                                            'revision': binding['revision']})
                 refresh()
 
-        ttk.Button(controls, text=self.tr('지정 저장', '保存分配'), command=save).pack(side='left', padx=8)
-        ttk.Button(controls, text=self.tr('새로고침', '刷新'), command=refresh).pack(side='right')
+        locale.widget(ttk.Button, controls, lambda: self.trans('maintenance_save'), command=save).pack(side='left', padx=8)
+        locale.widget(ttk.Button, controls, lambda: self.trans('maintenance_refresh'), command=refresh).pack(side='right')
         lane.bind('<<ComboboxSelected>>', refresh)
-        refresh()
+        locale.add(refresh)
 
     def auto_connect_all_devices(self):
         if self.device_dialog or self.part_dialog or self.auto_setup_busy or self.calibration_part or self.has_pending_batch():
@@ -462,7 +488,7 @@ class OperatorWindow(PrintTuning):
         with self.app.lock:
             queue = self.app.snapshot()['queue']
             if queue['dispatching']:
-                self.auto_connect_status.configure(text=self.trans('device_auto_wait_idle'))
+                self._device_status('device_auto_wait_idle')
                 return
             self.app.set_operator_active(False)
             if (queue['waiting'] or queue['peel_wait']) and not queue['paused']:
@@ -472,12 +498,12 @@ class OperatorWindow(PrintTuning):
         try:
             self.owners.stop()
         except RuntimeError:
-            self.auto_connect_status.configure(text=self.trans('device_auto_handles_busy'))
+            self._device_status('device_auto_handles_busy')
             return
         self.auto_setup_busy = True
         self.active_part = None
         self.test_report = None
-        self.auto_connect_status.configure(text=self.trans('device_auto_busy'))
+        self._device_status('device_auto_busy')
         self.render()
         from .automatic_devices import connect_and_test
 
@@ -524,8 +550,12 @@ class OperatorWindow(PrintTuning):
                 'steps': [{key: row.get(key) for key in ('device', 'status', 'code')}
                           for row in report.get('steps', ())],
             })
-            self.auto_connect_status.configure(text=self.trans('device_auto_ready' if ready else 'device_auto_failed'))
+            self._device_status('device_auto_ready' if ready else 'device_auto_failed')
             self._rearm()
+
+    def _device_status(self, key):
+        self.device_test_message = key
+        self.auto_connect_status.configure(text=self.trans(key))
 
     def finish_test(self):
         if self.test_thread and self.test_thread.is_alive():
@@ -591,11 +621,12 @@ class OperatorWindow(PrintTuning):
         try:
             local_admin_actor(self.app.settings.data)
         except (OSError, ValueError):
-            if not request_part_password(self.window, self.language,
-                    lambda pin: can_manage_parts(self.app.settings.data, pin)):
+            if not request_part_password(self.window, lambda: self.language,
+                    lambda pin: can_manage_parts(self.app.settings.data, pin), change_language=self.change_language):
                 self._rearm()
                 return
-        dialog = open_part_manager(self.window, PartCatalog(self.manager), self.language, self._refresh_catalog)
+        dialog = open_part_manager(self.window, PartCatalog(self.manager), lambda: self.language,
+                                   self._refresh_catalog, change_language=self.change_language)
         self.part_dialog = dialog
         dialog.bind('<Destroy>', lambda event: self._dialog_closed(event, dialog, 'part_dialog'), add='+')
 
@@ -670,6 +701,10 @@ class OperatorWindow(PrintTuning):
         if self.stop.is_set():
             self.window.quit()
             return
+        language = 'zh-CN' if self.prefs.get() == 'zh' else 'ko'
+        if language != self.language:
+            self.language = language
+            self.apply_language()
         state = self.snapshot()
         if state:
             self.update_view(state)
