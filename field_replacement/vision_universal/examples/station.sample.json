@@ -1,0 +1,12 @@
+{
+  "station_id": "sim-bench",
+  "slots": {
+    "Top": {
+      "side": "front",
+      "camera_serial": "SIM-CAMERA",
+      "trigger_input": "Line1",
+      "ng_output": "Line2",
+      "ng_pulse_ms": 120
+    }
+  }
+}

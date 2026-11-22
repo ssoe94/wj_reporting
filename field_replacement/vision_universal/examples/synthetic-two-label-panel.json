@@ -1,0 +1,111 @@
+{
+  "schema_version": 1,
+  "model_id": "demo-rail",
+  "part_id": "two-label-panel",
+  "version": 1,
+  "labels": {
+    "ko": "합성 레일",
+    "zh": "合成导轨"
+  },
+  "part_labels": {
+    "ko": "라벨 2면 패널",
+    "zh": "双标签面板"
+  },
+  "parts": [
+    {
+      "number": "SIM-2LABEL",
+      "side": "front"
+    }
+  ],
+  "slots": {
+    "Top": {
+      "side": "front",
+      "frame_size": [
+        320,
+        240
+      ],
+      "alignment": {
+        "method": "translation",
+        "anchors": [
+          {
+            "id": "locator",
+            "box": [
+              80,
+              62,
+              28,
+              24
+            ],
+            "search": [
+              66,
+              48,
+              56,
+              52
+            ]
+          }
+        ]
+      },
+      "items": [
+        {
+          "id": "capture",
+          "type": "capture",
+          "labels": {
+            "ko": "촬영 상태",
+            "zh": "拍摄状态"
+          },
+          "anchor": "locator",
+          "roi": [
+            -24,
+            -12,
+            95,
+            96
+          ],
+          "critical": true,
+          "criteria": "시험용 지그가 프레임에 보임",
+          "params": {}
+        },
+        {
+          "id": "label_left",
+          "type": "presence",
+          "labels": {
+            "ko": "좌측 라벨",
+            "zh": "左侧标签"
+          },
+          "anchor": "locator",
+          "roi": [
+            38,
+            25,
+            59,
+            48
+          ],
+          "critical": true,
+          "criteria": "시험 설치 위치 안의 라벨 부착",
+          "params": {}
+        },
+        {
+          "id": "label_right",
+          "type": "presence",
+          "labels": {
+            "ko": "우측 라벨",
+            "zh": "右侧标签"
+          },
+          "anchor": "locator",
+          "roi": [
+            114,
+            57,
+            80,
+            49
+          ],
+          "critical": true,
+          "criteria": "시험 설치 위치 안의 라벨 부착",
+          "params": {}
+        }
+      ]
+    }
+  },
+  "acceptance": {
+    "min_defect_recall": 1.0,
+    "max_good_rejects": 0,
+    "require_invalid_retake": true,
+    "p95_ms": 20
+  }
+}
