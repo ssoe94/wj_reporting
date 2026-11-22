@@ -29,6 +29,14 @@ export function exceptionRecordFilters(day: string, station: string, filters: Re
 }
 
 
+export type WorkstationModule = 'barcode' | 'vision' | 'weigh' | 'companion';
+export type WorkstationPreset = 'barcode' | 'vision' | 'vision_barcode' | 'weigh' | 'vision_weigh' | 'custom';
+export type WorkstationConfig = {
+  preset: WorkstationPreset;
+  modules: WorkstationModule[];
+  language: 'ko' | 'zh';
+};
+
 export type FieldStationDraft = {
   station_id: string;
   display_name: string;
@@ -36,6 +44,7 @@ export type FieldStationDraft = {
   location: string;
   line_note: string;
   injection_machine_number?: number | null;
+  workstation?: WorkstationConfig | null;
   enabled: boolean;
 };
 
