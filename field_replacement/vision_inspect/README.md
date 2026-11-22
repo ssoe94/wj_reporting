@@ -44,6 +44,23 @@ python -B -m field_replacement.vision_inspect.review \
 
 업체 NG 중 세 항목이 있음인 표본은 검토 목록으로 저장한다. 업체 레시피와 사람이 확인한 실제 판정이 있어야 과검과 미검을 계산할 수 있다. 처리 시간은 변환·분류와 읽기·디코딩을 따로 집계하며 모음 그림 작성 시간은 제외한다.
 
+## 031 촬영 유효성과 업체 화면 대조
+
+검사 대상이 비어 있거나, 잘렸거나, 가려졌거나, 이웃 제품과 이어져 있거나, 영상 자체가 이상하면 촬영 무효로 기록한다. 촬영 무효는 재촬영 요청이다. 세 검사 위치의 구조와 화면 내 범위가 모두 확인된 정상 위치에서만 부착을 판정한다. 기준은 작업 자료 `profiles/capture-031/`에 두며 회색 벨트의 조명 변화와 어두운 제품 윤곽, 큰 밝은 전경을 구분한다. 정합 근거가 부족한 경우 위치 벗어남으로 잠정 분류하고 사유를 남긴다.
+
+```sh
+python -B -m field_replacement.vision_inspect.replay_capture --workspace LOCAL-WORKSPACE --crops
+python -B -m field_replacement.vision_inspect.vendor_colors --workspace LOCAL-WORKSPACE \
+  --profile LOCAL-WORKSPACE/vendor-031/profile.json --manifest LOCAL-WORKSPACE/data/samples.csv \
+  --output LOCAL-WORKSPACE/vendor-031
+python -B -m field_replacement.vision_inspect.compare_vendor --workspace LOCAL-WORKSPACE
+python -B -m field_replacement.vision_inspect.montage --workspace LOCAL-WORKSPACE
+```
+
+업체 화면 추출 결과를 `vendor-031/vendor-items.csv`에 둔다. 글자 모양과 글자색이 모두 충분한 경우에 결과 줄의 OK/NG를 읽는다. 정상 위치와 업체 줄이 충분히 보이는 표본에서 비교한다. 확인된 라벨, 실제 댐퍼 범위가 불명확한 패드 검사, 별도 A/B형 검사를 구분해 집계한다. A/B형 줄을 댐퍼 2의 업체 판정으로 쓰려면 업체 레시피의 범위를 확인해야 한다.
+
+**교대 촬영 계약.** 센서로 한 제품이 검사 위치에 들어왔음을 확인한 후 하드웨어 트리거로 해당 제품의 새 프레임을 얻는다. 동일 제품의 촬영 ID와 검사 결정 ID를 구분한다. 촬영 무효에서는 재촬영 상태와 사유를 기록하고 제품 OK/NG 및 공정 수량을 확정하지 않는다. 정해진 시간 내 정상 위치 프레임이 없을 때는 재시도 실패 상태로 남겨 조치한다. 합격·불합격 출력선, 재촬영 신호, 시간 제한과 운전 재개 동작은 현장 PLC 계약과 시험으로 확인한다.
+
 ## 다음 단계 설계
 
 **그림자 운영.** 0.3.3a 비전 동반 모니터 옆에서 확정된 새 원본 파일만 처리한다. 파일 크기·수정 시각이 안정됐을 때 열고 날짜·카메라·파일 ID로 중복을 막는다. 작업자 창과 별도 실행 경로와 한 테스크로 CPU를 제한하며 대기 초과·저장 누락·판단 불가를 센다. 원래 RecordData의 카메라·시각·작업 대응을 현장에서 검증한 뒤 WJ에는 매칭 ID, 업체/자체 판정, 항목 상태, 사유, 시간, 프로필 버전만 보낸다. 이미지와 로컬 경로는 중앙 전송 대상에서 제외한다. 카메라·PLC는 그림자 단계에서 기존 앱이 소유한다.

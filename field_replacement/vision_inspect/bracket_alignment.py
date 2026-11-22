@@ -131,14 +131,21 @@ class BracketAligner:
                           self.centers[self.zone_indices["lower"][-1], 1]]
         if not self.control_y[0] < self.control_y[1] < self.control_y[2]:
             raise ValueError("bracket zones must be ordered vertically")
-        self.output_y, self.output_x = np.indices((height, width), dtype=np.float32)
+        self._prepare_warp()
+
+    def _prepare_warp(self):
+        self.output_y, self.output_x = np.indices(self.size[::-1], dtype=np.float32)
+
+    def _coarse_responses(self, feature):
+        for _, template, mask, _ in self.coarse_templates:
+            yield _correlation(feature, template, mask)
 
     def _coarse_poses(self, gray):
         small = cv2.resize(gray, self.coarse_size, interpolation=cv2.INTER_AREA)
         feature = _edge_map(small)
         peaks = []
-        for angle, template, mask, anchor in self.coarse_templates:
-            response = _correlation(feature, template, mask)
+        templates = zip(self.coarse_templates, self._coarse_responses(feature), strict=True)
+        for (angle, _, _, anchor), response in templates:
             for _ in range(3):
                 _, score, _, (x, y) = cv2.minMaxLoc(response)
                 if score < self.coarse_min:
@@ -160,6 +167,10 @@ class BracketAligner:
             pose = cv2.getRotationMatrix2D(tuple(origin), angle, 1)
             pose[:, 2] += observed - origin
             yield score, pose
+
+    def _responses_at_pose(self, gray, pose):
+        work = cv2.warpAffine(gray, pose, self.size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
+        return self._anchor_responses(work)
 
     def _anchor_responses(self, warped):
         feature = _edge_map(warped)
@@ -201,12 +212,16 @@ class BracketAligner:
         x, y = offset + (self.margin_x, self.margin_y)
         return offset, {rim: float(rim_scores[y, x]), rail: float(support[y, x])}
 
-    def _fit(self, responses):
+    def _mounting_group(self, responses):
         center = {i: self._peak(responses[i]) for i in self.zone_indices["center"]}
         keys = [i for i, (score, _) in center.items() if score >= self.anchor_min]
         groups = [[k for k in keys if np.linalg.norm(center[i][1] - center[k][1]) <= self.max_residual]
                   for i in keys]
         group = max(groups, key=lambda values: (len(values), sum(center[i][0] for i in values)), default=[])
+        return center, group
+
+    def _fit(self, responses):
+        center, group = self._mounting_group(responses)
         if len(group) < 2:
             return None, "mounting_structure_not_confirmed", len(group)
         mid = np.median([center[i][1] for i in group], axis=0)
@@ -305,8 +320,7 @@ class BracketAligner:
         reasons = []
         for score, pose in self._coarse_poses(gray):
             truncated = not _limits(self.bounds @ pose.T, w, h)
-            work = cv2.warpAffine(gray, pose, self.size, flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP)
-            responses = self._anchor_responses(work)
+            responses = self._responses_at_pose(gray, pose)
             result, reason, count = self._fit(responses)
             if result is None:
                 reasons.append(("inspection_area_truncated" if truncated else reason, score, count))

@@ -153,13 +153,14 @@ class PresenceItem:
 class PresenceProfile:
     """Evaluate one camera's registered frame and three local item profiles."""
 
-    def __init__(self, profile_path):
+    def __init__(self, profile_path, aligner_class=None):
         from .bracket_alignment import BracketAligner
 
         profile_path = Path(profile_path)
         config = load_settings(profile_path)
         directory = profile_path.parent
-        self.aligner = BracketAligner(load_reference(directory, config["reference"]), config)
+        aligner_class = aligner_class or BracketAligner
+        self.aligner = aligner_class(load_reference(directory, config["reference"]), config)
         self.camera = config["camera"]
         if set(config["items"]) != set(ITEMS):
             raise ValueError("Presence profile needs both damper positions and the label")
@@ -178,6 +179,9 @@ class PresenceProfile:
 
     def inspect(self, image):
         matrix, diagnostics = self.aligner.align(image)
+        return matrix, diagnostics, self.assess_aligned(matrix, diagnostics)
+
+    def assess_aligned(self, matrix, diagnostics):
         assessments = {}
         for key, item in self.items.items():
             reason = self.exclusion_reason(matrix, diagnostics, key, item.box)
@@ -185,7 +189,7 @@ class PresenceProfile:
                 assessments[key] = Assessment("undetermined", None, reason)
             else:
                 assessments[key] = item.assess(crop_box(self.aligner.aligned, item.box))
-        return matrix, diagnostics, assessments
+        return assessments
 
     def crops(self, matrix, diagnostics):
         if matrix is None:
