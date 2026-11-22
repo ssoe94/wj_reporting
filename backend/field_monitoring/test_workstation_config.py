@@ -7,6 +7,8 @@ from django.utils import timezone
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIClient
 
+from production.models import ProductionPlan
+
 from .models import FieldStationChange
 from .test_device_api import ROOT, authenticate
 from . import test_production_context as context_fixture
@@ -40,11 +42,13 @@ class WorkstationConfigTests(TestCase):
         authenticate(user_client, self.viewer)
         self.assertEqual(user_client.patch(self.station_url, {'workstation': PRESET}, format='json').status_code, 403)
         updated = self.management.patch(self.station_url, {
-            'display_name': 'Test bench', 'injection_machine_number': 4, 'workstation': PRESET,
+            'display_name': 'Test bench', 'production_process': 'injection',
+            'injection_machine_number': 4, 'workstation': PRESET,
         }, format='json')
         self.assertEqual(updated.status_code, 200, updated.data)
         self.assertEqual(self.get_config().data['config'], {
-            'display_name': 'Test bench', 'injection_machine_number': 4,
+            'display_name': 'Test bench', 'production_process': 'injection',
+            'injection_machine_number': 4, 'assembly_line': None,
             'preset': 'vision_barcode', 'modules': ['barcode', 'vision'], 'language': 'ko',
         })
         self.assertEqual(FieldStationChange.objects.latest('pk').changes['workstation']['before'], None)
@@ -68,7 +72,7 @@ class WorkstationConfigTests(TestCase):
         self.plan('PAIR-A', sequence=2, model_name='Model X', part_spec='Different')
         self.plan('PAIR-B', sequence=3, model_name='Model X', product_family_code='S')
         self.plan('OTHER-MACHINE', machine=3)
-        _, other_token = self.create_station('other-cabinet', injection_machine_number=3)
+        _, other_token = self.create_station('other-cabinet', production_process='injection', injection_machine_number=3)
         self.assertEqual(APIClient().get(CONFIG).status_code, 401)
         self.assertEqual(self.get_config(path=CONFIG + '?machine=3').status_code, 400)
         self.assertEqual(self.get_config(token=other_token).data['catalog']['parts'][0]['part_no'], 'OTHER-MACHINE')
@@ -89,3 +93,18 @@ class WorkstationConfigTests(TestCase):
         self.assertIsNone(catalog['parts'][0]['part_spec'])
         self.management.patch(self.station_url, {'enabled': False}, format='json')
         self.assertEqual(self.get_config().status_code, 403)
+
+    def test_assembly_station_gets_only_its_line_catalog_and_defaults(self):
+        updated = self.management.patch(self.station_url, {
+            'production_process': 'assembly', 'assembly_line': 'C', 'workstation': PRESET,
+        }, format='json')
+        self.assertEqual(updated.status_code, 200, updated.data)
+        for line in ('B', 'C'):
+            ProductionPlan.objects.create(
+                plan_type='machining', plan_date=BUSINESS_START.date(), machine_name=f'{line} LINE',
+                part_no=f'FIXTURE-{line}', model_name='DEMO-MODEL', planned_quantity=10,
+            )
+        payload = self.get_config().data
+        self.assertEqual(payload['config']['assembly_line'], 'C')
+        self.assertIsNone(payload['config']['injection_machine_number'])
+        self.assertEqual([row['part_no'] for row in payload['catalog']['parts']], ['FIXTURE-C'])

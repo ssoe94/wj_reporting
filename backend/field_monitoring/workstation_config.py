@@ -11,6 +11,7 @@ from production.models import ProductionPlan
 from .base import FieldAPIView
 from .contract import CONTRACT, ContractError
 from .device_views import _device_identity
+from .production_context import station_assembly_parts
 
 
 PRESETS = {
@@ -43,7 +44,10 @@ class WorkstationInput(serializers.Serializer):
         return {**values, 'modules': [name for name in MODULES if name in modules]}
 
 
-def planned_products(day, machine):
+def planned_products(day, station):
+    if station.production_process == 'assembly' and station.assembly_line is not None:
+        return station_assembly_parts(day, station.assembly_line)[:CATALOG_LIMIT]
+    machine = station.injection_machine_number
     if machine is None:
         return []
     plans = ProductionPlan.objects.filter(plan_date=day, plan_type='injection', planned_quantity__gt=0)
@@ -82,11 +86,13 @@ class WorkstationConfigView(FieldAPIView):
                 'contract': CONTRACT, 'station_id': station.station_id,
                 'config': {
                     'display_name': station.display_name,
+                    'production_process': station.production_process,
                     'injection_machine_number': station.injection_machine_number,
+                    'assembly_line': station.assembly_line,
                     **(station.workstation or {'preset': None, 'modules': [], 'language': None}),
                 },
                 'catalog': {'business_date': day.isoformat(),
-                            'parts': planned_products(day, station.injection_machine_number)},
+                            'parts': planned_products(day, station)},
             })
         except ContractError as exc:
             headers = {'WWW-Authenticate': 'WJField'} if exc.status == 401 else None
