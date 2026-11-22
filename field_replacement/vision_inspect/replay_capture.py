@@ -59,7 +59,8 @@ def run_gate(profile, gate, frame):
     return capture, matrix, registration, assessments, measures
 
 
-def summarize(results, item_rows):
+def summarize(results, item_rows, *, head_type=False):
+    stages = STAGES + (("frame_resize_ms", "type_ms", "type_recovery_ms") if head_type else ())
     summary = {}
     for camera in ("all", "Cam1", "Cam2"):
         rows = [row for row in results if camera in ("all", row["camera"])]
@@ -78,13 +79,13 @@ def summarize(results, item_rows):
                                          if label == state} for state in CAPTURE_STATES},
             "normal_items": {key: {state: items[key, state] for state in ("present", "missing", "misplaced", "undetermined")}
                              for key in ITEMS},
-            "timing": {stage: timings([row[stage] for row in rows if stage in row]) for stage in STAGES},
-            "normal_timing": {stage: timings([row[stage] for row in normal if stage in row]) for stage in STAGES},
+            "timing": {stage: timings([row[stage] for row in rows if stage in row]) for stage in stages},
+            "normal_timing": {stage: timings([row[stage] for row in normal if stage in row]) for stage in stages},
         }
     return summary
 
 
-def replay(workspace, manifest, split_file, profile_dir, output, engine, save_crops):
+def replay(workspace, manifest, split_file, profile_dir, output, engine, save_crops, *, head_type=False):
     workspace = workspace.resolve(strict=True)
     output = output.resolve()
     profile_dir = profile_dir.resolve(strict=True)
@@ -96,6 +97,11 @@ def replay(workspace, manifest, split_file, profile_dir, output, engine, save_cr
     else:
         aligner_class = None
     samples = load_manifest(manifest)
+    type_replay = None
+    recovery = {}
+    if head_type:
+        from .type_replay import TypeReplay, inspection_result
+        type_replay = TypeReplay(workspace, samples)
     split = partition(split_file)
     if {sample.sample_id for sample in samples} != set(split):
         raise ValueError("Manifest and split ledger must contain identical sample IDs")
@@ -103,6 +109,10 @@ def replay(workspace, manifest, split_file, profile_dir, output, engine, save_cr
     profiles = {camera: PresenceProfile(profile_dir / f"{camera}.json", aligner_class) for camera in cameras}
     if any(name != profile.camera for name, profile in profiles.items()):
         raise ValueError("Profile camera does not match filename")
+    if type_replay and engine == "fast":
+        from .type_recovery import TypePoseRecovery
+        recovery = {camera: TypePoseRecovery(camera, profile, type_replay.profile)
+                    for camera, profile in profiles.items()}
     gates = {camera: CaptureGate.from_path(profile_dir / "capture-031" / f"{camera}.json") for camera in cameras}
     output.mkdir(parents=True, exist_ok=True)
     crop_dir = output / "crops"
@@ -128,13 +138,46 @@ def replay(workspace, manifest, split_file, profile_dir, output, engine, save_cr
             observed = {}
         else:
             start = perf_counter_ns()
-            capture, matrix, registration, assessed, observed = run_gate(profile, gates[sample.camera], raw)
+            frame = raw
+            width, height = profile.aligner.size
+            if type_replay and raw.shape == (height * 2, width * 2):
+                frame = cv2.resize(raw, (width, height), interpolation=cv2.INTER_AREA)
+            resize_ms = elapsed(start) if frame is not raw else None
+            capture, matrix, registration, assessed, observed = run_gate(profile, gates[sample.camera], frame)
+            if resize_ms is not None:
+                observed["frame_resize_ms"] = resize_ms
+            if type_replay:
+                type_start = perf_counter_ns()
+                retry = recovery.get(sample.camera)
+                if retry and retry.eligible(capture, registration):
+                    recovered = retry.recover(capture, registration, frame)
+                    observed["type_recovery_ms"] = elapsed(type_start)
+                else:
+                    recovered = None
+                if recovered is not None:
+                    capture, matrix, registration = recovered.capture, recovered.matrix, recovered.registration
+                    item_start = perf_counter_ns()
+                    assessed = profile.assess_aligned(matrix, registration)
+                    observed["item_ms"] = elapsed(item_start)
+                    decision, patch = recovered.decision, recovered.patch
+                else:
+                    type_start = perf_counter_ns()
+                    decision, patch = type_replay.profile.inspect(sample.camera, capture.state, matrix, profile.aligner)
+                    if capture.state == "normal":
+                        observed["type_ms"] = elapsed(type_start)
             observed["processing_ms"] = elapsed(start)
         observed["decode_processing_ms"] = elapsed(decode_start)
+        extra = {}
+        if type_replay:
+            if "processing_ms" not in observed:
+                decision, patch = type_replay.profile.inspect(sample.camera, capture.state, None, profile.aligner)
+            type_replay.record(base, capture.state, decision, patch, output, save_crops)
+            extra = {"inspection_result": inspection_result(capture.state, assessed, decision.type_result),
+                     "type_pose_source": "mirrored" if registration.get("source_is_mirrored") else ""}
         results.append({**base, "raw_path": os.path.relpath(sample.raw_path.resolve(), output),
                         "validity": capture.state, "validity_reason": capture.reason,
                         "foreground_components": capture.support, "bright_area": capture.bright_area,
-                        "registration_reason": registration["reason"],
+                        "registration_reason": registration["reason"], **extra,
                         **{stage: round(value, 4) for stage, value in observed.items()}})
         crops = profile.crops(matrix, registration) if save_crops and capture.state == "normal" else {}
         for key, result in assessed.items():
@@ -146,11 +189,14 @@ def replay(workspace, manifest, split_file, profile_dir, output, engine, save_cr
                     raise OSError("Cannot write crop")
                 row["crop_path"] = path.relative_to(output).as_posix()
             items.append(row)
-    write_csv(output / "results.csv", RESULT_COLUMNS, results)
+    fields = RESULT_COLUMNS + (("inspection_result", "type_pose_source", "frame_resize_ms", "type_ms", "type_recovery_ms") if type_replay else ())
+    write_csv(output / "results.csv", fields, results)
     write_csv(output / "item-results.csv", ITEM_COLUMNS, items)
+    if type_replay:
+        type_replay.write(output)
     summary = {
         "engine": engine, "opencv_threads": cv2.getNumThreads(),
-        "cameras": summarize(results, items),
+        "cameras": summarize(results, items, head_type=head_type),
         "timing_note": "Processing excludes file read/decode and outputs; sub-stage percentiles are not additive.",
     }
     (output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
@@ -163,12 +209,14 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--engine", choices=("fast", "legacy"), default="fast")
     parser.add_argument("--crops", action="store_true")
+    parser.add_argument("--head-type", action="store_true", help="Also run the A/B head check")
     args = parser.parse_args()
     cv2.setNumThreads(1)
     work = args.workspace
     profiles = work / "profiles"
     summary = replay(work, work / "data/samples.csv", profiles / "split-030.csv", profiles,
-                     args.output or work / "replay-031", args.engine, args.crops)
+                     args.output or work / ("replay-032" if args.head_type else "replay-031"),
+                     args.engine, args.crops, head_type=args.head_type)
     print(json.dumps(summary["cameras"]["all"]["validity"]))
 
 
