@@ -2,6 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import replace
+from datetime import date
 from hashlib import file_digest, sha256
 import json
 import os
@@ -51,8 +52,22 @@ def cached_wj_parts():
         current = payload.get("wj_plan")
         if isinstance(current, dict) and isinstance(current.get("parts"), list):
             meta = {key: current.get(key) for key in ("model_name", "part_spec", "product_family_code", "product_family_name")}
-            rows = [dict(meta, part_no=part) if isinstance(part, str) else part for part in current["parts"]]
-    return rows if isinstance(rows, list) else []
+            details = {row.get("part_no"): row for row in current.get("part_details") or []
+                       if isinstance(row, dict) and isinstance(row.get("part_no"), str)}
+            rows = [details.get(part, dict(meta, part_no=part)) if isinstance(part, str) else part
+                    for part in current["parts"]]
+    rows = rows if isinstance(rows, list) else []
+    current_rows = [row for row in rows if isinstance(row, dict)]
+    names = {model_key(row["model_name"]) for row in current_rows
+             if isinstance(row.get("model_name"), str) and row["model_name"]}
+    history = payload.get("registration_history")
+    if len(names) != 1 or not isinstance(history, list):
+        return rows
+    current_codes = {row["part_no"].casefold() for row in current_rows if isinstance(row.get("part_no"), str)}
+    earlier = [row for row in history[:60] if isinstance(row, dict)
+               and isinstance(row.get("part_no"), str) and row["part_no"].casefold() not in current_codes
+               and isinstance(row.get("model_name"), str) and model_key(row["model_name"]) in names]
+    return [*rows, *earlier]
 
 
 def _valid_catalog(rows):
@@ -66,11 +81,17 @@ def _valid_catalog(rows):
             code = identifier(row.get("part_no"), "SKU")
         except RecipeError:
             continue
-        out.setdefault(code.casefold(), {"part_no": code, **{
+        item = {"part_no": code, **{
             key: row[key][:150].strip() if isinstance(row.get(key), str) and row[key].isprintable() else ""
             for key in ("model_name", "part_spec", "product_family_code", "product_family_name")
-        }})
-    return sorted(out.values(), key=lambda row: (row["model_name"], row["part_no"]))
+        }}
+        if "observed_on" in row:
+            try:
+                item["observed_on"] = date.fromisoformat(row["observed_on"]).isoformat()
+            except (ValueError, TypeError):
+                continue
+        out.setdefault(code.casefold(), item)
+    return sorted(out.values(), key=lambda row: ("observed_on" in row, row["model_name"], row["part_no"]))
 
 
 def _model_hint(plan, mapping):

@@ -11,7 +11,6 @@ from time import monotonic
 
 from field_agent.protocol import SHANGHAI, business_day, timestamp
 from field_agent.production_context import normalize_part
-from field_replacement.barcode.part_registry import PartRegistry, rules_for
 from field_replacement.vision.settings import local_info
 
 from .plan_bindings import describe, part_sides
@@ -50,6 +49,8 @@ class BarcodeSource:
         self._lock = Lock()
 
     def _rules(self):
+        from field_replacement.barcode.part_registry import PartRegistry, rules_for
+
         config = self.root / "config.json"
         raw = _bounded(config, 256 * 1024)
         registry_revision, overrides = PartRegistry(self.barcode_data).read()

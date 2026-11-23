@@ -1,6 +1,6 @@
 """Read the station's WJ defaults and expose an offline plan snapshot locally."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -54,6 +54,30 @@ def _profile(data, station_id, now):
         for row in parts if isinstance(row, dict) and normalize_part(row.get("part_no"))
     ]}
     return profile, catalog
+
+
+def registration_history(data, profile, catalog):
+    """Keep a bounded record of received variant names for this injection station."""
+    machine = profile.get("machine_number")
+    if profile.get("preset") != "vision_weigh" or profile.get("production_process") != "injection" or machine is None:
+        return []
+    current_day = date.fromisoformat(catalog["business_date"])
+    prior = data.get("config", {})
+    previous = data.get("registration_history", [])
+    if (not isinstance(prior, dict) or prior.get("machine_number") != machine
+            or prior.get("production_process") != "injection" or not isinstance(previous, list)):
+        previous = []
+    oldest = (current_day - timedelta(days=48)).isoformat()
+    latest = current_day.isoformat()
+    rows = {row["part_no"].casefold(): {**row, "observed_on": latest}
+            for row in catalog["parts"] if row.get("model_name")}
+    for row in previous[:60]:
+        if not isinstance(row, dict):
+            continue
+        part, day = normalize_part(row.get("part_no")), row.get("observed_on")
+        if part and isinstance(day, str) and oldest <= day <= latest:
+            rows.setdefault(part.casefold(), {"part_no": part, "observed_on": day, **_metadata(row)})
+    return sorted(rows.values(), key=lambda row: row["observed_on"], reverse=True)[:60]
 
 
 class CentralPoller:
@@ -127,7 +151,9 @@ class CentralPoller:
             self._last_config = mark
             if response is not None:
                 try:
-                    data["config"], data["catalog"] = _profile(response, identity.station_id, now)
+                    profile, catalog = _profile(response, identity.station_id, now)
+                    data["registration_history"] = registration_history(data, profile, catalog)
+                    data["config"], data["catalog"] = profile, catalog
                 except (KeyError, AttributeError, TypeError, ValueError):
                     pass
         plan = client.current(now)

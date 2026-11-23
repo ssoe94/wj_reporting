@@ -24,6 +24,9 @@ PRIVATE_MEMBER = re.compile(r"^data(?:/|$)|(?:^|/)\.(?:env|git|_)[^/]*(?:/|$)|(?
 CORE = "components/barcode-companion.zip"
 MODULES = {"shell": "components/shell.zip", "barcode": CORE, "companion": CORE,
            "weigh": "components/weigh.zip", "vision": "components/vision.zip"}
+IMM11_MODULES = {"shell": MODULES["shell"], "companion": MODULES["shell"],
+                 "weigh": MODULES["weigh"], "vision": MODULES["vision"]}
+PROFILES = {"full": MODULES, "imm11": IMM11_MODULES}
 
 
 def _read_checks(archive):
@@ -114,7 +117,14 @@ def _shared_module_files(name):
     )
 
 
-def _derive(base, folder):
+def _without_barcode(name):
+    relative = name.removeprefix(f"{SITE}/")
+    return name != "start.cmd" and not relative.startswith((
+        "field_replacement/barcode/", "field_agent/barcode_", "field_pilot/barcode_observer.py",
+    ))
+
+
+def _derive(base, folder, profile):
     version = {"APP.txt": b"station\r\n", "VERSION.txt": (VERSION + "\r\n").encode("ascii")}
     shell = dict(source_tree("field_replacement/station", {".py", ".js", ".css", ".html", ".json"}))
     if f"{SITE}/field_replacement/station/__main__.py" not in shell:
@@ -125,13 +135,23 @@ def _derive(base, folder):
     uploader = {f"{SITE}/{uploader_path}": (ROOT / uploader_path).read_bytes()}
     browser_path = "field_replacement/browser.py"
     browser = {f"{SITE}/{browser_path}": (ROOT / browser_path).read_bytes()}
-    _rewrite(base, folder / "shell.zip", _shell_files, shell | version | shared | uploader | browser)
-    barcode_path = "field_replacement/barcode/app.py"
-    barcode = {f"{SITE}/{barcode_path}": (ROOT / barcode_path).read_bytes()}
     companion = dict(source_tree("field_replacement/vision", {".py"}))
-    _rewrite(base, folder / "barcode-companion.zip", _shared_module_files, barcode | companion)
+    shell_sources = shell | version | shared | uploader | browser
     vision = dict(source_tree("field_replacement/vision_universal", {".py", ".js", ".css", ".html", ".json"}))
-    _rewrite(base, folder / "vision.zip", lambda name: True, vision | shared | browser)
+    vision_sources = vision | shared | browser
+    shell_target = folder / "shell.zip"
+    vision_target = folder / "vision.zip"
+    if profile == "imm11":
+        # The shell and companion use the same portable Python in the transfer.
+        _rewrite(base, shell_target, lambda name: _shell_files(name) and _without_barcode(name),
+                 shell_sources | companion)
+        _rewrite(base, vision_target, _without_barcode, vision_sources | companion | {"APP.txt": b"vision\r\n"})
+    else:
+        _rewrite(base, shell_target, _shell_files, shell_sources)
+        barcode_path = "field_replacement/barcode/app.py"
+        barcode = {f"{SITE}/{barcode_path}": (ROOT / barcode_path).read_bytes()}
+        _rewrite(base, folder / "barcode-companion.zip", _shared_module_files, barcode | companion)
+        _rewrite(base, vision_target, lambda name: True, vision_sources)
 
 
 def _windows_artifacts():
@@ -139,27 +159,30 @@ def _windows_artifacts():
             if path.is_file() and not path.name.startswith("._") and path.suffix in {".ps1", ".md"}}
 
 
-def build(approved_root, output):
+def build(approved_root, output, *, profile="full"):
+    if profile not in PROFILES:
+        raise ValueError("Unknown station package profile")
+    modules = PROFILES[profile]
     approved_root = Path(approved_root)
     output = Path(output)
     barcode_source = pinned(approved_root / "0.3.4/field-035" / OLD_VISION, VISION_HASH)
     weigh_source = pinned(approved_root / "0.3.2b" / OLD_WEIGH, WEIGH_HASH)
     inputs = {"0.3.4": VISION_HASH, "0.3.2b": WEIGH_HASH}
     counts = {}
-    with TemporaryDirectory(prefix="station-040-", dir=output.parent) as working:
+    with TemporaryDirectory(prefix="station-release-", dir=output.parent) as working:
         directory = Path(working)
-        _derive(barcode_source, directory)
-        sources = {role: (weigh_source if role == "weigh" else directory / Path(member).name)
-                   for role, member in MODULES.items()}
+        _derive(barcode_source, directory, profile)
         payload = {}
-        for role, source in sources.items():
-            if MODULES[role] not in payload:
-                with ZipFile(source) as zip_source:
-                    checks = _check_inner(zip_source)
-                payload[MODULES[role]] = hash_file(source), source
-                counts[MODULES[role]] = len(checks)
-        release = {"schema": 1, "version": VERSION, "modules": MODULES,
+        for member in sorted(set(modules.values())):
+            source = weigh_source if member == modules["weigh"] else directory / Path(member).name
+            with ZipFile(source) as zip_source:
+                checks = _check_inner(zip_source)
+            payload[member] = hash_file(source), source
+            counts[member] = len(checks)
+        release = {"schema": 1, "version": VERSION, "modules": modules,
                    "sha256": {name: checksum for name, (checksum, _) in payload.items()}, "bases": inputs}
+        if profile != "full":
+            release["profile"] = profile
         with ZipFile(output, "x") as archive:
             outer_hashes = {}
             artifacts = _windows_artifacts()
@@ -179,7 +202,7 @@ def build(approved_root, output):
         if verified.testzip() is not None:
             raise ValueError("Failed package CRC check")
     return {"file": output.name, "sha256": hash_file(output), "bytes": output.stat().st_size,
-            "component_paths": MODULES, "checked_inner_entries": counts,
+            "component_paths": modules, "checked_inner_entries": counts,
             "imm11_zip_byte_identical": True, "bases": inputs}
 
 
@@ -208,8 +231,9 @@ def main(argv=None):
     argument.add_argument("--packages", type=Path, required=True)
     argument.add_argument("--output", type=Path, required=True)
     argument.add_argument("--sidecars", action="store_true")
+    argument.add_argument("--profile", choices=PROFILES, default="full")
     args = argument.parse_args(argv)
-    result = build(args.packages, args.output)
+    result = build(args.packages, args.output, profile=args.profile)
     if args.sidecars:
         result["delivery_files"] = write_delivery_sidecars(args.output)
     print(json.dumps(result, ensure_ascii=False))

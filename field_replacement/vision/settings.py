@@ -75,6 +75,7 @@ class Settings:
     restart_exe_sha256: str | None
     log_policy: dict | None
     image_policy: dict | None
+    log_format: str = "dual_camera"
 
 
 def load(data):
@@ -84,7 +85,8 @@ def load(data):
     raw = json.loads(_limited_read(config, 8192).decode("utf-8-sig"), object_pairs_hook=_object)
     required = {"schema", "station_id", "language", "legacy_exe", "record_dir", "image_dir",
                 "restart_enabled", "log_policy", "image_policy"}
-    if (not isinstance(raw, dict) or not required <= raw.keys() or raw.keys() - required - {"restart_exe_sha256"}
+    optional = {"restart_exe_sha256", "log_format"}
+    if (not isinstance(raw, dict) or not required <= raw.keys() or raw.keys() - required - optional
             or type(raw["schema"]) is not int or raw["schema"] != 1):
         raise ValueError("Invalid companion settings format")
     identity, language = raw["station_id"], raw["language"]
@@ -109,4 +111,9 @@ def load(data):
     })
     if image_policy is not None and images is None:
         raise ValueError("Image retention requires a separate Pic folder")
-    return Settings(identity, language, exe, records, images, enabled, digest, log_policy, image_policy)
+    log_format = raw.get("log_format", "dual_camera")
+    if log_format not in ("dual_camera", "single_camera"):
+        raise SettingsError("log_format_invalid", "Unknown companion log format")
+    if log_format == "single_camera" and (enabled or log_policy is not None or image_policy is not None):
+        raise SettingsError("single_camera_readonly", "Single-camera observation is read-only")
+    return Settings(identity, language, exe, records, images, enabled, digest, log_policy, image_policy, log_format)

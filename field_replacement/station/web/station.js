@@ -2,6 +2,12 @@
 
 const words = {
   brand: ['생산 검사 스테이션', '生产检测工作站'],
+  vendorVision: ['업체 비전', '设备视觉'], vision_running: ['실행 중', '运行中'],
+  vision_stalled: ['응답 없음 · 촬영 이후 로그 정지', '无响应 · 拍照后日志停止'],
+  vision_hung: ['창 응답 없음', '窗口无响应'], vision_stopped: ['종료됨', '未运行'],
+  vision_unknown: ['상태 확인 중', '确认状态中'], visionSyncing: ['오늘 로그 읽는 중', '正在读取当日日志'],
+  visionMissing: ['동반 모니터 상태 확인', '请检查伴随监控'], visionTodayNg: ['오늘 NG 신호 / 촬영', '今日 NG 信号 / 拍照'],
+  visionTime: ['처리 시간', '处理时间'], visionIndex: ['목록 500 오류', '列表 500 错误'],
   browser: ['브라우저', '浏览器'], browserMissing: ['Edge 또는 Chrome 109 이상 필요', '需要 Edge 或 Chrome 109 以上版本'],
   work: ['작업 화면', '作业界面'], setup: ['설정', '设置'],
   language: ['표시 언어', '显示语言'], station: ['스테이션', '工作站'],
@@ -228,7 +234,27 @@ function planStatus(plan) {
   if (plan.reason === 'ambiguous_current_part') return [plan.reason, 'warn'];
   return ['unavailable', 'warn'];
 }
+function renderVisionStatus() {
+  const row = el('vision-monitor');
+  row.hidden = config().preset !== 'vision_weigh' || !chosen().includes('companion');
+  if (row.hidden) return;
+  const summary = values(current?.vision_status);
+  const state = ['running', 'stalled', 'hung', 'stopped', 'unknown'].includes(summary.state)
+    ? `vision_${summary.state}` : 'visionMissing';
+  const status = ['stalled', 'hung'].includes(summary.state) ? 'bad' : summary.state === 'running' ? 'ok' : 'warn';
+  const number = value => Number.isFinite(value) ? value : '—';
+  const rate = Number.isFinite(summary.ng_rate_percent) ? ` · ${summary.ng_rate_percent.toFixed(1)}%` : '';
+  const statistics = summary.coverage === 'ready'
+    ? `<span>${label('visionTodayNg')} ${number(summary.ng_signals)}/${number(summary.triggers)}${rate}</span>
+       <span>${label('visionTime')} p50 ${number(summary.p50_ms)} · p95 ${number(summary.p95_ms)} ms</span>
+       <span>${label('visionIndex')} ${number(summary.index_500_errors)}</span>`
+    : (summary.coverage === 'syncing' ? `<span>${label('visionSyncing')}</span>` : '');
+  renderStable('vision-monitor', `<span class="wj-context-label">${label('vendorVision')}</span>
+    <span class="status" data-tone="${status}">${label(state)}</span>${statistics}`);
+}
+
 function renderIdentity() {
+  renderVisionStatus();
   const cfg = config();
   const registered = Boolean(current?.token_configured);
   const linkText = `<span class="status" data-tone="${registered ? 'ok' : 'warn'}">${label(registered ? 'tokenOn' : 'tokenOff')}</span>`;

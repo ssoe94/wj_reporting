@@ -15,6 +15,7 @@ const T = {
   manual:["직접 입력하기","手动输入"], edit:["관리 화면","管理页面"], work:["작업자 검사 화면","操作检测页面"],
   later:["저장하고 나가기","保存并退出"], back:["이전 질문","上一个问题"], next:["다음","下一步"], again:["계속하기","继续"],
   fresh:["새 모델 추가","新增型号"], catalog:["WJ 생산계획에서 어떤 품번을 고를까요?","从 WJ 生产计划选择哪个料号？"],
+  historicalPlan:["이전 WJ 계획","历史 WJ 计划"],
   catalogHint:["WJ 계획이 먼저 표시됩니다. 필요한 품번이 없으면 직접 넣으세요.","先显示 WJ 计划。找不到料号时可手动输入。"],
   mismatch:["바코드의 모델과 다릅니다","与扫码目录的型号不一致"], barcodeModel:["바코드 모델","扫码型号"], confirmSku:["바코드 목록에서 품번을 확인하세요.","请从扫码目录确认料号。"],
   model:["어떤 모델인가요?","是什么型号？"], newModel:["새 모델 코드는 무엇인가요?","新型号代码是什么？"],
@@ -50,6 +51,8 @@ const T = {
   photoHint:["지금 화면이 요청한 상태가 사진에 자동으로 기록됩니다.","此照片会自动记录为屏幕所示的情况。"],
   photoSource:["저장 사진을 선택하세요. 직접 촬영과 PLC 출력은 이 버전에서 꺼져 있습니다.","请选择已保存的照片。此版本关闭直接拍摄和 PLC 输出。"],
   picHint:["업체 앱에서 저장한 원본(PicPath), 또는 로컬 사진을 선택할 수 있습니다.","可选择原检验程序保存的原图（PicPath）或本地照片。"],
+  originHint:["원본 저장이 꺼져 있으면 오너가 현장 승인한 방법으로 원본을 별도 저장한 후 불러오세요.",
+              "如未开启原图保存，请按现场负责人批准的方法另存原图后导入。"],
   choosePic:["업체 원본 선택","选择设备原图"], localFile:["사진 파일 선택","选择照片文件"],
   physical:["같은 실물을 다시 쓰나요?","是否重复使用同一实物？"], physicalFresh:["다른 실물","不同实物"],
   confirmPhysical:["앞서 올린 것과 다른 실물입니다.","这个实物与之前上传的不同。"], savePhoto:["사진 추가","加入照片"],
@@ -226,7 +229,7 @@ function renderQuestion() {
   }
   if (kind === "catalog") {
     const choices = (screen.wj||[]).map(row=>choice(row.part_no,row.part_no,row.part_no===screen.current,
-      [row.model_name,row.part_spec,row.product_family_name,row.mismatch?q("mismatch"):""].filter(Boolean).join(" · "),row.mismatch));
+      [row.model_name,row.part_spec,row.product_family_name,row.observed_on?q("historicalPlan")+" "+row.observed_on:"",row.mismatch?q("mismatch"):""].filter(Boolean).join(" · "),row.mismatch));
     body = '<div class="choices vertical draft-limit">'+choices.join("")+choice(q("manual"),"manual")+'</div>';
     help = q("catalogHint");
   }
@@ -314,7 +317,7 @@ function renderTake() {
     '<label class="confirm"><input id="confirm-physical" type="checkbox"> '+h(q("confirmPhysical"))+'</label></div></div>';
   node.innerHTML=card(headline,body,{progress:statsBar(screen.received,screen.total_samples,
     screen.case.slot+" · "+screen.current+"/"+screen.required),
-    help:q("photoHint")+" "+q(screen.picpath?"picHint":"photoSource"),
+    help:q("photoHint")+" "+q(screen.picpath?"picHint":"photoSource")+" "+q("originHint"),
     foot:workflowFooter(button("savePhoto","save_photo"))});
 }
 function renderLocate() {

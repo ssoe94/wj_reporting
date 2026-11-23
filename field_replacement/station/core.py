@@ -18,6 +18,7 @@ from .central import CentralPoller
 from .processes import Supervisor, atomic_json
 from .setup import MODULES, PRESETS, SetupError, SetupStore, normalize_devices
 from .units import UnitJournal
+from .vision_status import read_vision_status
 
 
 class Station:
@@ -142,9 +143,12 @@ class Station:
             comparison = plan_comparison(plan, self.latest, datetime.now(timezone.utc))
             if comparison:
                 plan = {**plan, "comparison": comparison}
+            companion = self.map.get("companion")
+            vision_status = (read_vision_status(companion["data"])
+                             if companion and states.get("companion", {}).get("state") == "running" else None)
             return {
                 "config": config, "wj_plan": plan, "modules": list(states.values()), "parts": self.parts,
-                "browser": self.browser,
+                "browser": self.browser, "vision_status": vision_status,
                 "available_modules": list(self.map), "presets": {name: list(items) for name, items in PRESETS.items()},
                 "outbox": self.uploader.status() if self.uploader is not None else {},
                 "token_configured": self.central.token_configured(), "setup_required": not config["revision"],

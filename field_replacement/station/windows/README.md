@@ -7,7 +7,7 @@ Windows 10 x64에서 기존 현장 앱을 모듈별 프로세스로 실행하는
 | 현장 | 설치 범위와 구성 |
 | --- | --- |
 | imm10 · 65인치 | 비전 + 바코드(`vision_barcode`) |
-| imm11 | 계량·인쇄·리딩(`weigh`) |
+| 단일 카메라 계량 현장 | 비전 + 계량·인쇄·리딩(`vision_weigh`), 읽기 전용 동반 모니터 |
 | 55인치 조립 라인 | 65인치와 같은 비전 + 바코드(`vision_barcode`). 실제 라인과 카메라 측은 현장에서 확인한다. |
 | 세 번째 PC | 지그 조립 검사 시스템이다. 오너가 연결 후 안내할 때까지 설치 대상에서 제외한다. |
 
@@ -37,8 +37,20 @@ Windows 10 x64에서 기존 현장 앱을 모듈별 프로세스로 실행하는
 | `vision` | 비전 | `VisionData`를 생략하면 새 로컬 데이터 폴더를 사용한다. 동반 모니터가 필요하면 `-Modules vision,companion`과 `CompanionData` |
 | `vision_barcode` | 비전·바코드 | `BarcodeData`, 필요 시 동반 모니터와 해당 데이터 |
 | `weigh` | 계량·인쇄·재리딩 | `WeighData` |
-| `vision_weigh` | 비전·계량·인쇄·재리딩 | `WeighData`, 필요 시 동반 모니터와 해당 데이터 |
+| `vision_weigh` | 비전·계량·인쇄·재리딩 | `WeighData`, 단일 카메라 동반 모니터는 아래 예시 |
 | `custom` | `-Modules`에 열거한 모듈 | 각 모듈의 기존 데이터 |
+
+단일 카메라용 패키지는 바코드 운영 모듈을 제외한다. 기존 계량 데이터와 업체 실행 파일·로그를 그대로 사용한다. 아래 경로와 스테이션 ID는 현장 확인 값으로 지정한다.
+
+```powershell
+.\install.ps1 -InstallRoot $NewRoot -PackageZip $VerifiedZip -PackageSha256 $TrustedSha256 `
+  -OperatorSid $OperatorSid -Preset vision_weigh -Modules vision,weigh,companion `
+  -WeighData $ExistingWeighData -CompanionStationId $VisionStationId `
+  -CompanionLegacyExe $VendorExe -CompanionRecordDirectory $VendorRecordData
+.\verify.ps1 -InstallRoot $NewRoot -SelfTest
+```
+
+설치기는 단일 카메라 동반 모니터 데이터를 `station-data\companion\vision`에 준비한다. 필요하면 검증된 `Pic` 폴더를 `-CompanionImageDirectory`로 전달한다. 업체 설정, 재시작, 로그와 사진 보존 동작은 설치기가 바꾸지 않는다. 오너는 동반 모니터에 별도 연결을 직접 입력한다. 비전 상태줄은 촬영 대비 NG 송신과 처리 시간을 표시한다. 레시피는 새 사진과 블라인드 검증 후 승인하며, 비전 상태는 라벨 발급 조건에 들어가지 않는다.
 
 모듈 릴리스와 경로 표는 관리자 소유다. `station-data`만 현장 사용자에게 수정 권한을 준다. `start-station.cmd`는 자동 시작을 등록하지 않는다. 현장 사용자는 설치 확인 후 이 파일로 로컬 셸을 연다. 현장 연결 시험에서 스캐너 COM, 저울, 카메라 시리얼, 프린터를 확인한 뒤 기존 장치 제어 규칙대로 진행한다.
 

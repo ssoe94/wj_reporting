@@ -20,7 +20,9 @@ _TEXT = {
         "waiting_for_process_exit": "프로세스가 완전히 끝날 때까지 대기",
         "waiting_for_confirmed_absence": "장비 소유 프로세스 부재 확인 중", "launched": "승인된 SLV 재실행 요청",
         "blocked": "안전 조건 미충족", "identity_unconfirmed": "종료한 앱 신원 미확인", "attempt_used": "세션 한도 도달",
-        "source_unavailable": "RecordData 읽기 확인 필요",
+        "source_unavailable": "RecordData 읽기 확인 필요", "stalled": "촬영 후 응답 없음",
+        "todays_ng": "오늘 NG 송신율", "processing": "처리 시간 p50 / p95 / 최대",
+        "index_errors": "목록 500 오류", "last_processed": "마지막 처리",
     },
     "zh": {
         "title": "WJ 视觉伴随监控", "process": "SLV 窗口状态", "responsive": "响应正常",
@@ -36,7 +38,9 @@ _TEXT = {
         "waiting_for_process_exit": "等待进程完全退出",
         "waiting_for_confirmed_absence": "正在确认没有设备占用进程", "launched": "已请求启动获准的 SLV",
         "blocked": "安全条件未满足", "identity_unconfirmed": "无法确认已退出进程身份", "attempt_used": "已达本次运行次数上限",
-        "source_unavailable": "请检查 RecordData 读取",
+        "source_unavailable": "请检查 RecordData 读取", "stalled": "拍照后无响应",
+        "todays_ng": "今日 NG 信号率", "processing": "处理耗时 p50 / p95 / 最大",
+        "index_errors": "列表 500 错误", "last_processed": "最近处理",
     },
 }
 
@@ -143,9 +147,24 @@ class Window:
                 (source.get("unavailable") or source.get("unreadable_files"), lang["source_unavailable"]),
             ) if show),
         }
+        problem = proc["state"] == "hung"
+        if self.vision.single_camera:
+            summary = self.vision.public_status()
+            daily = summary if summary["coverage"] == "ready" else {}
+            stalled = summary["state"] == "stalled"
+            if stalled:
+                data["process"] = f"{lang['process']}   {lang['stalled']}"
+            problem |= stalled
+            data["camera"] = (f"{lang['todays_ng']}   {_value(daily.get('ng_rate_percent'), percent=True)}  "
+                              f"({_value(daily.get('ng_signals'))} / {_value(daily.get('triggers'))})")
+            data["diagnostic"] = f"{lang['processing']}   " + " / ".join(
+                _value(daily.get(key)) for key in ("p50_ms", "p95_ms", "max_ms")
+            ) + " ms"
+            data["last"] = f"{lang['last_processed']}   {_value(source.get('last_processed_at'))}"
+            data["signals"] = f"{lang['index_errors']}   {_value(daily.get('index_500_errors'))}"
         for name, value in data.items():
             self.rows[name].configure(text=value)
-        self.rows["process"].configure(foreground="#a21525" if proc["state"] == "hung" else "#202b36")
+        self.rows["process"].configure(foreground="#a21525" if problem else "#202b36")
         self.rows["pressure"].configure(foreground="#a21525")
         if schedule:
             self.root.after(800, self.render)

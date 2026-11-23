@@ -8,6 +8,8 @@ param(
     [ValidateSet('barcode','weigh','vision','companion')][string[]]$Modules,
     [ValidateSet('barcode','weigh','vision','companion')][string]$Module,
     [string]$BarcodeData, [string]$WeighData, [string]$VisionData, [string]$CompanionData,
+    [string]$CompanionStationId,[string]$CompanionLegacyExe,
+    [string]$CompanionRecordDirectory,[string]$CompanionImageDirectory,
     [string]$StationId, [ValidateSet('ko','zh')][string]$Language='zh',
     [switch]$SelfTest
 )
@@ -171,10 +173,9 @@ function Verify-Release([string]$Path) {
     return $checks.Count
 }
 
-function Stage-Component($Outer, $Hashes, $Release, [string]$Role, [string]$Stage) {
-    $nested = $entries[$Role]
+function Stage-Component($Outer, $Hashes, $Release, [string]$Role, [string]$Nested, [string]$Stage) {
     $archivePath = Join-Path $Stage 'component.zip'
-    Copy-Checked $Outer[$nested] $archivePath $Hashes[$nested]
+    Copy-Checked $Outer[$Nested] $archivePath $Hashes[$Nested]
     $final = Join-Path $Stage 'payload'
     [void][IO.Directory]::CreateDirectory($final)
     $zip = [IO.Compression.ZipFile]::OpenRead($archivePath)
@@ -272,8 +273,18 @@ function Checked-Package([string[]]$Selected, [string]$Stage) {
         try {
             if ((Hash-Stream $releaseStream) -cne $checks['release.json']) { throw 'Release manifest checksum differs.' }
         } finally { $releaseStream.Dispose() }
-        foreach ($role in $entries.Keys) {
-            $nested = $entries[$role]
+        $layout = $entries
+        if ($release.PSObject.Properties['profile']) {
+            if ($release.profile -cne 'imm11') { throw 'Invalid package profile.' }
+            $layout = @{shell=$entries.shell; companion=$entries.shell; vision=$entries.vision; weigh=$entries.weigh}
+        }
+        if (@($release.modules.PSObject.Properties).Count -ne $layout.Count -or
+            @($release.sha256.PSObject.Properties).Count -ne @($layout.Values | Select-Object -Unique).Count -or
+            @($Selected | Where-Object { -not $layout.ContainsKey($_) }).Count) {
+            throw 'Components do not match the package profile.'
+        }
+        foreach ($role in $layout.Keys) {
+            $nested = $layout[$role]
             if (-not $files.ContainsKey($nested) -or $release.modules.$role -cne $nested -or
                 $release.sha256.PSObject.Properties[$nested].Value -cne $checks[$nested]) { throw 'Invalid component manifest.' }
         }
@@ -281,7 +292,7 @@ function Checked-Package([string[]]$Selected, [string]$Stage) {
         foreach ($role in $Selected) {
             $candidate = Join-Path $Stage $role
             [void][IO.Directory]::CreateDirectory($candidate)
-            $paths[$role] = Stage-Component $files $checks $release $role $candidate
+            $paths[$role] = Stage-Component $files $checks $release $role ($layout[$role]) $candidate
         }
         [IO.Directory]::Delete($Stage)
         return @{version=$release.version; roots=$paths}
@@ -324,6 +335,32 @@ if ($Action -eq 'install') {
     $expected = @($recipe[$Preset])
     if (-not $requested.Count) { $requested = $expected }
     $paths = @{barcode=$BarcodeData; weigh=$WeighData; vision=$VisionData; companion=$CompanionData}
+    $companionSetup = $null
+    if ($CompanionStationId -or $CompanionLegacyExe -or $CompanionRecordDirectory -or $CompanionImageDirectory) {
+        if ($state -or 'companion' -notin $requested -or $CompanionData -or
+            $CompanionStationId -cnotmatch '^[A-Za-z0-9][A-Za-z0-9_-]{0,55}-vision$' -or
+            -not $CompanionLegacyExe -or -not $CompanionRecordDirectory) {
+            throw 'Provide a dedicated vision station ID, vendor executable and record path for a fresh companion.'
+        }
+        $vendorExe = Local-Path $CompanionLegacyExe
+        $vendorRecords = Local-Path $CompanionRecordDirectory
+        if ([IO.Path]::GetFileName($vendorExe) -ine 'SLV_Standard.exe' -or -not [IO.File]::Exists($vendorExe) -or
+            [IO.Path]::GetFileName($vendorRecords) -ine 'RecordData' -or -not [IO.Directory]::Exists($vendorRecords)) {
+            throw 'Select the vendor SLV_Standard.exe and RecordData folder.'
+        }
+        $vendorImages = $null
+        if ($CompanionImageDirectory) {
+            $vendorImages = Local-Path $CompanionImageDirectory
+            if ([IO.Path]::GetFileName($vendorImages) -ine 'Pic' -or -not [IO.Directory]::Exists($vendorImages)) {
+                throw 'Select the vendor Pic folder.'
+            }
+        }
+        $companionSetup = @{
+            schema=1; station_id=$CompanionStationId; language=$Language; log_format='single_camera'
+            legacy_exe=$vendorExe; record_dir=$vendorRecords; image_dir=$vendorImages
+            restart_enabled=$false; log_policy=$null; image_policy=$null
+        }
+    }
     if (-not $state) {
         if ($OperatorSid -notmatch '^S-1-5-21-(?:\d+-){3}\d+$' -and $OperatorSid -notmatch '^S-1-12-1-(?:\d+-){3}\d+$') {
             throw 'Supply the intended Windows operator account SID.'
@@ -340,6 +377,7 @@ if ($Action -eq 'install') {
             if ([IO.Directory]::Exists($priorVision)) { $paths['vision'] = $priorVision }
         }
         foreach ($role in $requested) {
+            if ($role -eq 'companion' -and $companionSetup) { continue }
             if ($role -ne 'vision' -or $paths[$role]) { $paths[$role] = Read-NativeData $role $paths[$role] }
         }
         $finalRoot = $root
@@ -356,6 +394,13 @@ if ($Action -eq 'install') {
             $paths['vision'] = Join-Path $stationData 'vision'
         }
         $payload = Checked-Package (@('shell')+$requested) (Join-Path $stage 'incoming')
+        if ($companionSetup) {
+            $companionStage = Join-Path $stageData 'companion\vision'
+            [void][IO.Directory]::CreateDirectory($companionStage)
+            Write-JsonAtomic (Join-Path $companionStage 'vision.json') $companionSetup
+            Run-Python $payload.roots['companion'] @('-m','field_replacement.vision','--data-dir',$companionStage,'--check-config')
+            $paths['companion'] = Join-Path $stationData 'companion\vision'
+        }
         $selected = @{}
         foreach ($role in $requested) {
             $relative = $payload.roots[$role].Substring($stage.Length+1)
@@ -427,6 +472,9 @@ if ($Action -eq 'verify') {
                 vision { @('-m','field_replacement.vision_universal.field_launcher','--selftest') }
             }
             Run-Python $installed[$role].root $argumentsForRole
+            if ($role -eq 'companion') {
+                Run-Python $installed[$role].root @('-m','field_replacement.vision','--data-dir',$installed[$role].data,'--check-config')
+            }
         }
     }
     $browser = (Run-Python $shellCode @('-m','field_replacement.station','browser-info') | Out-String) |

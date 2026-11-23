@@ -9,6 +9,8 @@ param(
     [ValidateSet('barcode','weigh','vision','companion')][string[]]$Modules,
     [ValidateSet('barcode','weigh','vision','companion')][string]$Module,
     [string]$BarcodeData,[string]$WeighData,[string]$VisionData,[string]$CompanionData,
+    [string]$CompanionStationId,[string]$CompanionLegacyExe,
+    [string]$CompanionRecordDirectory,[string]$CompanionImageDirectory,
     [string]$StationId,[ValidateSet('ko','zh')][string]$Language='zh'
 )
 & (Join-Path $PSScriptRoot 'station-deploy.ps1') -Action install @PSBoundParameters

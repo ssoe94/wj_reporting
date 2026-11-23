@@ -21,6 +21,7 @@ from field_agent.protocol import SHANGHAI
 from field_pilot.diagnostics import write_json
 
 from field_replacement.vision.__main__ import main
+from field_replacement.vision.daily import SUMMARY_FILE
 from field_replacement.vision.process import HUNG_SAMPLES, RESTART_DELAY, RestartGate, _start_exact
 from field_replacement.vision.records import Records
 from field_replacement.vision.retention import review
@@ -235,6 +236,105 @@ class CompanionTests(unittest.TestCase):
         vision._monitor()
         self.assertTrue(vision.stop.is_set())
         self.assertEqual(self.probe.samples, before)
+
+    @staticmethod
+    def vendor_lines(*rows):
+        return ("\n".join(f"{DAY.isoformat()} {moment}---{body}" for moment, body in rows) + "\n").encode("gb18030")
+
+    def test_single_camera_counts_calendar_day_without_replaying_verdicts(self):
+        previous = self.logs / "20260101_RecordLog.txt"
+        previous.write_bytes(b"prior day fixture\n")
+        self.append_log(self.vendor_lines(
+            *(("08:01:01 020", "执行|synthetic unrelated row") for _ in range(430)),
+            ("08:50:00 000", "执行|相机1接收到拍照信号！"),
+            ("08:50:00 064", "执行|相机1VPP运行完成"),
+            ("08:50:00 241", "执行|相机1图像处理完成，时间：241"),
+            ("08:50:00 360", "执行|相机1发送NG信号,线号为：1"),
+            ("08:50:01 403", "执行|相机1检测到产品挪开，停止发送NG信号"),
+            ("08:51:00 000", "执行|相机1接收到拍照信号！"),
+            ("08:51:00 260", "执行|相机1图像处理完成，时间：260"),
+            ("08:52:00 053", "执行|相机1接收到拍照信号！"),
+            ("08:52:00 452", "执行|相机1图像处理完成，时间：399"),
+        ))
+        (self.logs / "20260102_ERR.txt").write_bytes(self.vendor_lines(
+            ("08:50:00 600", 'InvalidArgument=“500”的值对于“index”无效。'),
+            ("08:50:01 000", '参数名: index'),
+            ("08:50:02 000", 'InvalidArgument="500"的值对于"index"无效。'),
+            ("08:50:03 000", 'InvalidArgument=“501”的值对于“index”无效。'),
+        ))
+        database = self.data / "vision-events.sqlite3"
+        with closing(Ledger(database, STATION)) as ledger:
+            metrics = Records(ledger, self.logs, clock=lambda: MOMENT, single_camera=True)
+            self.assertEqual(metrics.poll()["daily"]["coverage"], "syncing")
+            observed = metrics.poll()
+            self.assertEqual(observed["daily"], {
+                "day": "2026-01-02", "coverage": "ready", "triggers": 3, "ng_signals": 1,
+                "ng_rate_percent": 33.33, "processing_samples": 3, "p50_ms": 260, "p95_ms": 400,
+                "max_ms": 399, "index_500_errors": 2,
+            })
+            self.assertFalse(observed["log_stalled"])
+            self.assertFalse(self.read_events(ledger))
+        with closing(Ledger(database, STATION)) as ledger:
+            self.assertEqual(Records(ledger, self.logs, clock=lambda: MOMENT, single_camera=True).poll()["daily"],
+                             observed["daily"])
+
+    def test_pending_trigger_requires_log_silence_and_clears_on_completion(self):
+        at = [MOMENT]
+        with closing(Ledger(self.data / "vision-events.sqlite3", STATION)) as ledger:
+            metrics = Records(ledger, self.logs, clock=lambda: at[0], single_camera=True)
+            self.assertFalse(metrics.poll()["log_stalled"])
+            self.append_log(self.vendor_lines(
+                ("09:00:00 000", "执行|相机1接收到拍照信号！"),
+                ("09:00:01 000", "执行|相机1VPP运行完成"),
+                ("09:00:05 000", "错误|线路状态获取失败"),
+            ))
+            at[0] = MOMENT + timedelta(seconds=14)
+            self.assertFalse(metrics.poll()["log_stalled"])
+            at[0] = MOMENT + timedelta(seconds=15)
+            self.assertTrue(metrics.poll()["log_stalled"])
+            self.append_log(self.vendor_lines(("09:00:16 000", "执行|相机1图像处理完成，时间：16000")))
+            at[0] = MOMENT + timedelta(minutes=30)
+            observed = metrics.poll()
+            self.assertFalse(observed["log_stalled"])
+            self.assertEqual(observed["daily"]["max_ms"], 16000)
+            self.assertIsNone(observed["daily"]["p95_ms"])
+            self.assertFalse(self.read_events(ledger))
+
+    def test_daily_summary_marks_replaced_history_incomplete_and_rolls_day(self):
+        at = [MOMENT]
+        self.append_log(self.vendor_lines(("08:00:00 000", "执行|相机1接收到拍照信号！")))
+        with closing(Ledger(self.data / "vision-events.sqlite3", STATION)) as ledger:
+            metrics = Records(ledger, self.logs, clock=lambda: at[0], single_camera=True)
+            self.assertEqual(metrics.poll()["daily"]["coverage"], "ready")
+            self.log.write_bytes(b"")
+            observed = metrics.poll()
+            self.assertEqual(observed["daily"]["coverage"], "unavailable")
+            self.assertFalse(observed["log_stalled"])
+            at[0] += timedelta(days=1)
+            (self.logs / "20260103_RecordLog.txt").touch()
+            observed = metrics.poll()
+            self.assertEqual(observed["daily"]["coverage"], "ready")
+            self.assertEqual(observed["daily"]["triggers"], 0)
+
+    def test_single_camera_read_only_settings_and_redacted_shared_summary(self):
+        with self.assertRaisesRegex(ValueError, "read-only"):
+            self.configure(log_format="single_camera", log_policy={"keep_days": 7, "max_bytes": 100})
+        settings = self.configure(log_format="single_camera")
+        self.append_log(self.vendor_lines(("08:59:30 000", "执行|相机1接收到拍照信号！")))
+        with closing(Vision(self.data, settings, self.probe)) as vision:
+            vision.collector.clock = lambda: MOMENT
+            with patch("field_replacement.vision.runtime.timestamp", return_value="2026-01-02T09:00:00.000+08:00"):
+                vision.poll()
+                path = self.data / SUMMARY_FILE
+                result = json.loads(path.read_bytes())
+                self.assertEqual(result["schema"], 1)
+                self.assertEqual((result["state"], result["coverage"]), ("stalled", "ready"))
+                self.assertEqual((result["triggers"], result["ng_signals"]), (1, 0))
+                self.assertEqual(result["ng_rate_percent"], 0)
+                self.assertEqual(vision.heartbeat()["apps"][0]["state"], "fault")
+                self.assertNotIn(STATION, path.read_text())
+                self.assertNotIn(str(self.legacy), path.read_text())
+                self.assertFalse(self.read_events(vision.ledger))
 
     def test_hung_restart_requires_verified_absence_and_is_opt_in(self):
         now, launches = [0], []

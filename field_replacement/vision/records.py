@@ -12,6 +12,7 @@ import stat
 from field_agent.protocol import SHANGHAI, timestamp
 from field_pilot.vision_observer import _anchor, _files, _open_read
 
+from .daily import DailyMetrics
 from .settings import local_info
 from . import VERSION
 
@@ -49,7 +50,7 @@ def _decode(line):
         return line.decode("gb18030").rstrip("\r")
 
 
-def parse(line):
+def _timed(line):
     try:
         timed = _TIMED.fullmatch(_decode(line))
     except UnicodeError:
@@ -61,6 +62,14 @@ def parse(line):
         at = timestamp(datetime.fromisoformat(f"{day}T{time}.{millis.zfill(3)}").replace(tzinfo=SHANGHAI))
     except ValueError:
         return "invalid_time"
+    return at, text
+
+
+def parse(line):
+    timed = _timed(line)
+    if not isinstance(timed, tuple):
+        return timed
+    at, text = timed
     if text.partition("|")[-1] == "线路状态获取失败" or text == "线路状态获取失败":
         return Observation("line_status_fetch_failed", at)
     if _INDEX.fullmatch(text):
@@ -135,8 +144,9 @@ def _scan(path, previous, from_start):
 class Records:
     """One SQLite commit for parsed rows, aggregate counts and cursor advancement."""
 
-    def __init__(self, ledger, root, *, clock=None):
+    def __init__(self, ledger, root, *, clock=None, single_camera=False):
         self.ledger, self.root = ledger, root
+        self.single_camera = single_camera
         self.source_key = sha256(os.fsencode(os.path.normcase(root))).hexdigest()
         self.clock = clock or (lambda: datetime.now(SHANGHAI))
         with ledger.transaction() as conn:
@@ -155,7 +165,8 @@ class Records:
         activity = Counter()
         observed, last = [], self.state["last_result_at"]
         backlog = unreadable = 0
-        earliest = self.clock().astimezone(SHANGHAI).date() - timedelta(days=1)
+        now = self.clock().astimezone(SHANGHAI)
+        earliest = now.date() - timedelta(days=1)
         for path in paths:
             try:
                 day = date.fromisoformat(f"{path.name[:4]}-{path.name[4:6]}-{path.name[6:8]}")
@@ -202,6 +213,13 @@ class Records:
                     last = max(last or at, at)
         next_state = {"source_key": self.source_key, "files": dict(sorted(files.items(), reverse=True)[:32]),
                       "counts": dict(counts), "last_result_at": last, "timeline": timeline, "signals": dict(signals)}
+        daily = {}
+        if self.single_camera:
+            totals = DailyMetrics(now.date(), self.state.get("daily"))
+            totals.poll(paths, _scan, _timed)
+            next_state["daily"] = totals.state
+            daily = {"daily": totals.public(), "log_stalled": totals.stalled(now),
+                     "last_processed_at": totals.state["last_processed_at"]}
         if next_state != self.state:
             with self.ledger.transaction() as conn:
                 for event in observed:
@@ -212,4 +230,4 @@ class Records:
             self.state = next_state
         return {"accepted": len(observed), "quality": dict(quality), "activity": dict(activity),
                 "unreadable_files": unreadable, "backlog_bytes": backlog, "counts": self.state["counts"],
-                "last_result_at": last, "timeline": timeline, "signals": dict(signals)}
+                "last_result_at": last, "timeline": timeline, "signals": dict(signals), **daily}

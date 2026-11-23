@@ -1,4 +1,4 @@
-"""Synthetic archive fixtures for the local 0.4.0 delivery tools."""
+"""Synthetic archive fixtures for the local station delivery tools."""
 
 from hashlib import sha256
 from io import BytesIO
@@ -36,6 +36,8 @@ class StationPackagingTests(TestCase):
         self.barcode_name = f"{self.site}/field_replacement/barcode/__main__.py"
         self.barcode_app = f"{self.site}/field_replacement/barcode/app.py"
         self.companion_name = f"{self.site}/field_replacement/vision/__main__.py"
+        self.observer_name = f"{self.site}/field_pilot/vision_observer.py"
+        self.barcode_agent = f"{self.site}/field_agent/barcode_legacy.py"
         self.cv2_name = f"{self.site}/cv2/cv2.pyd"
         self.serial_name = f"{self.site}/serial/__init__.py"
         self.device_runtime = {"python/python.exe": b"fixture Windows executable", "VERSION.txt": b"0.3.4"}
@@ -44,6 +46,9 @@ class StationPackagingTests(TestCase):
             self.barcode_name: b"original barcode bytes",
             self.barcode_app: b"original barcode app bytes",
             self.companion_name: b"original companion bytes",
+            self.observer_name: b"original vision log reader bytes",
+            self.barcode_agent: b"original barcode agent bytes",
+            "start.cmd": b"native barcode launcher",
             self.companion_name.replace("/__main__.py", "/.___main__.py"): b"AppleDouble fixture",
             self.cv2_name: b"fixture OpenCV binary",
             self.serial_name: b"fixture PySerial",
@@ -53,7 +58,7 @@ class StationPackagingTests(TestCase):
             release.PINNED_WEIGH_TEST_IGNORE: b"approved inert wheel fixture",
         })
 
-    def build_fixture(self, output):
+    def build_fixture(self, output, **options):
         def sources(package, _):
             name, payload = {
                 "field_replacement/station": (self.shell_name, b"station fixture"),
@@ -68,7 +73,7 @@ class StationPackagingTests(TestCase):
             VISION_HASH=release.hash_file(self.base), WEIGH_HASH=release.hash_file(self.imm11),
             source_tree=sources,
         ):
-            return release.build(self.root, output)
+            return release.build(self.root, output, **options)
 
     def test_assembly_keeps_imm11_exact_and_selects_each_runtime(self):
         outer_path = self.root / "synthetic.zip"
@@ -110,6 +115,38 @@ class StationPackagingTests(TestCase):
                         self.assertNotIn(self.cv2_name, names)
             self.assertIn("station-deploy.ps1", outer.namelist())
             self.assertFalse(any(name.startswith("data/") for name in outer.namelist()))
+
+    def test_imm11_shares_one_runtime_with_companion_and_excludes_barcode(self):
+        path = self.root / "imm11.zip"
+        evidence = self.build_fixture(path, profile="imm11")
+        with ZipFile(path) as outer:
+            metadata = json.loads(outer.read("release.json"))
+            self.assertEqual(metadata["profile"], "imm11")
+            self.assertEqual(metadata["modules"], {
+                "shell": "components/shell.zip",
+                "companion": "components/shell.zip",
+                "vision": "components/vision.zip",
+                "weigh": "components/weigh.zip",
+            })
+            members = set(metadata["modules"].values())
+            self.assertEqual(set(evidence["checked_inner_entries"]), members)
+            self.assertEqual(set(metadata["sha256"]), members)
+            self.assertEqual({name for name in outer.namelist() if name.startswith("components/")}, members)
+            self.assertEqual(outer.read(metadata["modules"]["weigh"]), self.imm11.read_bytes())
+            for role in ("shell", "vision"):
+                with self.subTest(role=role):
+                    member = metadata["modules"][role]
+                    packed = outer.read(member)
+                    self.assertEqual(sha256(packed).hexdigest(), metadata["sha256"][member])
+                    with ZipFile(BytesIO(packed)) as component:
+                        names = release._check_inner(component)
+                        self.assertEqual(component.read(self.companion_name), b"new companion fixture")
+                        self.assertIn(self.observer_name, names)
+                        self.assertNotIn(self.barcode_name, names)
+                        self.assertNotIn(self.barcode_app, names)
+                        self.assertNotIn(self.barcode_agent, names)
+                        self.assertNotIn("start.cmd", names)
+                        self.assertEqual(self.cv2_name in names, role == "vision")
 
     def test_sidecars_are_exactly_the_zip_members_and_cannot_replace_existing_delivery(self):
         archive = self.root / "synthetic.zip"

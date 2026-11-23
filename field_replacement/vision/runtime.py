@@ -17,6 +17,7 @@ from field_agent.uploader import Uploader
 from field_pilot.diagnostics import Diagnostics, LoggedTransport, write_json
 
 from . import VERSION
+from .daily import SUMMARY_FILE
 from .process import RestartGate
 from .records import APP, Records
 from .retention import review
@@ -65,11 +66,13 @@ class Vision:
         self.last_state = "unknown"
         self.next_summary = self.clock() + SUMMARY_SECONDS
         self.next_review = 0
-        self.next_status = 0
+        self.next_status = self.next_daily_status = 0
+        self.last_daily_state = None
+        self.single_camera = settings.log_format == "single_camera"
         self.log = _LocalDiagnostics(self.data / "logs")
         self.ledger = Ledger(self.data / "vision-events.sqlite3", settings.station_id)
         try:
-            self.collector = Records(self.ledger, settings.record_dir)
+            self.collector = Records(self.ledger, settings.record_dir, single_camera=self.single_camera)
             self.resources = Resources(self.ledger.path, every=30)
             self.gate = RestartGate(settings, probe, clock=clock)
             self.config_hash = sha256(encode({key: str(value) if isinstance(value, Path) else value
@@ -86,11 +89,14 @@ class Vision:
 
     def heartbeat(self):
         with self.lock:
-            state, last = self.process["state"], self.source.get("last_result_at")
+            state = self.process["state"]
+            last = self.source.get("last_processed_at" if self.single_camera else "last_result_at")
+            stalled = self.source.get("log_stalled", False)
             return {
                 "agent_version": VERSION,
                 "apps": [{"app": APP, "version": None, "mode": "unknown",
-                          "state": _STATE.get(state, "unknown"), "last_work_at": last}],
+                          "state": "fault" if stalled and state == "responsive" else _STATE.get(state, "unknown"),
+                          "last_work_at": last}],
                 "devices": [{"app": APP, "device": "slv_window", "state": _DEVICE.get(state, "unknown"),
                              "last_input_at": last}],
                 "resources": dict(self.health), "storage_pressure": self._pressure(self.health),
@@ -112,6 +118,24 @@ class Vision:
                 "network": "offline" if self.uploader.transport is None else
                 "fault" if self.uploader.heartbeat_error or outbox["state"] in ("backoff", "blocked") else
                 "waiting" if self.uploader.clock_offset_seconds is None else "acknowledged",
+            }
+
+    def public_status(self):
+        with self.lock:
+            source = self.source
+            moment = timestamp()
+            daily = source.get("daily", {})
+            coverage = (daily.get("coverage", "unavailable") if daily.get("day") == moment[:10]
+                        and not source.get("unavailable") else "unavailable")
+            process = self.process["state"]
+            state = {"responsive": "running", "hung": "hung", "absent": "stopped"}.get(process, "unknown")
+            if coverage == "ready" and source.get("log_stalled") and state == "running":
+                state = "stalled"
+            return {
+                "day": moment[:10], "triggers": 0, "ng_signals": 0, "ng_rate_percent": None,
+                "processing_samples": 0, "p50_ms": None, "p95_ms": None, "max_ms": None, "index_500_errors": 0,
+                **(daily if coverage != "unavailable" else {}), "schema": 1,
+                "written_at": moment, "state": state, "coverage": coverage,
             }
 
     def _device_event(self, sample):
@@ -165,9 +189,9 @@ class Vision:
                 if not self.unreadable:
                     self.log.fault("program", "slv_records_unavailable", exc)
                 self.unreadable = True
-                observed = {**self.source, "unavailable": True}
+                observed = {**self.source, "unavailable": True, "log_stalled": False}
         else:
-            observed = self.source
+            observed = {**self.source, "unavailable": True, "log_stalled": False} if self.single_camera else self.source
         at = self.clock()
         if at >= self.next_summary:
             if any(self.quality.values()) or self.activity:
@@ -191,6 +215,17 @@ class Vision:
             self.health, self.source, self.process, self.retention = health, observed, sample, retention
         if activity or changed:
             self.uploader.wake(state_changed=changed)
+        if self.single_camera:
+            daily_status = self.public_status()
+            daily_state = daily_status["state"], daily_status["coverage"]
+            if daily_state != self.last_daily_state or at >= self.next_daily_status:
+                try:
+                    write_json(self.data / SUMMARY_FILE, daily_status)
+                except OSError as exc:
+                    self.log.fault("storage", "slv_daily_status_write_failed", exc)
+                else:
+                    self.last_daily_state = daily_state
+                self.next_daily_status = at + 10
         if changed or at >= self.next_status:
             self.next_status = at + 30
             try:
