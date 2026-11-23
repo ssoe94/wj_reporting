@@ -1,7 +1,10 @@
 from io import BytesIO
 import json
+import os
+import sys
 from unittest.mock import Mock
 
+from field_replacement.jig import launcher
 from field_replacement.jig.launcher import heartbeat_snapshot, read_owned_snapshot
 
 
@@ -47,3 +50,28 @@ def test_heartbeat_is_bounded_and_offers_devices_and_integer_metrics():
     assert "raw" not in metrics["counts"] and "unused" not in metrics
     offline = heartbeat_snapshot(None, {}, child_alive=False)["apps"][0]
     assert offline["state"] == "stopped" and "jig_metrics" not in offline
+
+
+def test_both_app_children_ignore_inherited_python_paths(monkeypatch, tmp_path):
+    monkeypatch.setenv("PYTHONHOME", "runtime")
+    monkeypatch.setenv("PythonPath", "other-application")
+    monkeypatch.setenv("WJ_TEST_KEEP", "preserved")
+    selftest = Mock(return_value=Mock(returncode=0))
+    live = Mock()
+    monkeypatch.setattr(launcher.subprocess, "run", selftest)
+    monkeypatch.setattr(launcher.subprocess, "Popen", live)
+    assert launcher.main(["--selftest"]) == 0
+    launcher._new_child(tmp_path, tmp_path / "aravis", "instance")
+
+    for call in (selftest.call_args, live.call_args):
+        assert call.args[0][:6] == [
+            sys.executable, "-B", "-E", "-s", "-m", "field_replacement.jig.app_simple",
+        ]
+        assert call.kwargs["cwd"] == launcher.ROOT
+        env = call.kwargs["env"]
+        assert {"PYTHONHOME", "PYTHONPATH"}.isdisjoint(key.upper() for key in env)
+        assert env["WJ_TEST_KEEP"] == "preserved"
+    assert selftest.call_args.args[0][-1] == "--selftest"
+    assert live.call_args.kwargs["env"]["WJ_JIG_ARAVIS_BIN"] == str(tmp_path / "aravis")
+    assert live.call_args.kwargs["env"]["WJ_JIG_INSTANCE"] == "instance"
+    assert os.environ["PYTHONHOME"] == "runtime"

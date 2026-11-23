@@ -204,15 +204,20 @@ def validate_layout(root, values):
     return paths
 
 
+def run_python(paths, folder, args, *, check):
+    env = {key: value for key, value in os.environ.items() if key.upper() not in {"PYTHONPATH", "PYTHONHOME"}}
+    return subprocess.run([str(paths["python"]), "-B", "-E", "-s", *args],
+                          cwd=folder, env=env, check=check)
+
+
 def launch_command(paths, folder, args):
-    return subprocess.run([str(paths["python"]), "-B", "-E", "-s", "-m", ENTRY, *args],
-                          cwd=folder, check=True)
+    return run_python(paths, folder, ["-m", ENTRY, *args], check=True)
 
 
 def preflight(paths, folder):
-    probe = subprocess.run([str(paths["python"]), "-B", "-E", "-s", "-c",
-                            "import struct,sys; assert sys.version_info[:2] == (3,12) and struct.calcsize('P') == 8"],
-                           cwd=folder, check=False)
+    probe = run_python(paths, folder, [
+        "-c", "import struct,sys; assert sys.version_info[:2] == (3,12) and struct.calcsize('P') == 8",
+    ], check=False)
     if probe.returncode:
         raise ValueError("Python 3.12 x64 is required")
     launch_command(paths, folder, ["--selftest"])

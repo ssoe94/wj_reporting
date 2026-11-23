@@ -4,7 +4,9 @@ from hashlib import sha256
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 from types import SimpleNamespace
+from unittest.mock import Mock
 from zipfile import ZipFile
 
 import pytest
@@ -130,6 +132,50 @@ def test_bad_previous_release_does_not_discard_working_pointer(environment):
     with pytest.raises(ValueError, match="Release member hash"):
         deploy.operate("rollback", install, SimpleNamespace())
     assert deploy.read_state(install)["active"]["version"] == "1.2.4"
+
+
+def test_preflight_isolates_probe_and_launcher_from_inherited_python_paths(tmp_path, monkeypatch):
+    monkeypatch.setenv("PyThOnHoMe", "runtime")
+    monkeypatch.setenv("PYTHONPATH", "other-application")
+    monkeypatch.setenv("WJ_TEST_KEEP", "preserved")
+    run = Mock(return_value=SimpleNamespace(returncode=0))
+    monkeypatch.setattr(deploy.subprocess, "run", run)
+    python = tmp_path / "python.exe"
+    deploy.preflight({"python": python}, tmp_path)
+
+    probe, launcher = run.call_args_list
+    assert probe.args[0][:5] == [str(python), "-B", "-E", "-s", "-c"]
+    assert launcher.args[0] == [str(python), "-B", "-E", "-s", "-m", deploy.ENTRY, "--selftest"]
+    assert probe.kwargs["check"] is False and launcher.kwargs["check"] is True
+    for call in (probe, launcher):
+        assert call.kwargs["cwd"] == tmp_path
+        env = call.kwargs["env"]
+        assert {"PYTHONHOME", "PYTHONPATH"}.isdisjoint(key.upper() for key in env)
+        assert env["WJ_TEST_KEEP"] == "preserved"
+
+
+def test_failed_first_selftest_allows_retry_in_same_root_and_keeps_data(environment, monkeypatch):
+    root, layout, snapshots = environment
+    install = root / "jig-test"
+    old = root / "old.zip"
+    old_sum = make_zip(old, "0.4.2")
+    preflight = Mock(side_effect=subprocess.CalledProcessError(1, ["python", "--selftest"]))
+    monkeypatch.setattr(deploy, "preflight", preflight)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        deploy.install(install, old, old_sum, layout)
+    state = deploy.read_state(install)
+    assert state["active"] is None and state["previous"] is None
+    assert list((install / "releases").iterdir()) == []
+    assert list(install.glob(".jig-stage-*")) == []
+
+    patched = root / "patched.zip"
+    patched_sum = make_zip(patched, "0.4.3")
+    preflight.side_effect = None
+    assert deploy.install(install, patched, patched_sum, layout)["Started"] is False
+    assert deploy.operate("verify", install, SimpleNamespace())["Version"] == "0.4.3"
+    assert deploy.read_state(install)["previous"] is None
+    assert {path: path.read_bytes() for path in snapshots} == snapshots
 
 
 def test_dws_parts_are_ordered_validated_and_reassemble_exactly(tmp_path):

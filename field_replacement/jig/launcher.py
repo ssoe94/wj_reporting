@@ -103,11 +103,19 @@ def read_owned_snapshot(opener, identity):
         return None
 
 
+def _app_command(*args):
+    return [sys.executable, "-B", "-E", "-s", "-m", "field_replacement.jig.app_simple", *args]
+
+
+def _app_environment():
+    # Python's -E applies to one interpreter and does not clear inherited variables.
+    return {key: value for key, value in os.environ.items() if key.upper() not in {"PYTHONPATH", "PYTHONHOME"}}
+
+
 def _new_child(data, aravis, name):
-    env = {key: value for key, value in os.environ.items() if key not in {"PYTHONPATH", "PYTHONHOME"}}
-    env.update(WJ_JIG_ARAVIS_BIN=str(aravis), WJ_JIG_INSTANCE=name, PYTHONNOUSERSITE="1")
-    return subprocess.Popen([sys.executable, "-B", "-m", "field_replacement.jig.app_simple",
-                             "--data-dir", str(data), "--managed"],
+    env = _app_environment()
+    env.update(WJ_JIG_ARAVIS_BIN=str(aravis), WJ_JIG_INSTANCE=name)
+    return subprocess.Popen(_app_command("--data-dir", str(data), "--managed"),
                             cwd=ROOT, env=env, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL)
 
@@ -215,8 +223,8 @@ def main(argv=None):
     actions.add_argument("--selftest", action="store_true")
     args = parser.parse_args(argv)
     if args.selftest:
-        return subprocess.run([sys.executable, "-B", "-m", "field_replacement.jig.app_simple", "--selftest"],
-                              cwd=ROOT, check=False).returncode
+        return subprocess.run(_app_command("--selftest"), cwd=ROOT,
+                              env=_app_environment(), check=False).returncode
     if not args.data_dir or not args.data_dir.is_absolute() or not args.data_dir.is_dir():
         parser.error("Choose an existing absolute local jig data directory")
     data = args.data_dir.resolve(strict=True)
