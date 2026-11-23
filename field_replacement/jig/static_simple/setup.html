@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>검사 설정 V60</title>
+<link rel="stylesheet" href="/ui/style.css">
+<main class="setup">
+  <header><h1>검사 설정 / 检查设置</h1><a id="back" href="/">작업 화면 / 返回</a></header>
+  <h2 id="step"></h2><p id="help"></p>
+  <label><input id="rotate-display" type="checkbox" disabled> 화면 180° 회전 / 画面旋转180°</label>
+  <fieldset class="sound-settings">
+    <legend>PC 소리 / 电脑提示音</legend>
+    <label><input id="sound-enabled" type="checkbox" disabled> 소리 켜기 / 开启声音</label>
+    <label for="sound-volume">음량 / 音量</label>
+    <input id="sound-volume" type="range" min="0" max="100" value="70" disabled>
+    <output id="sound-value" for="sound-volume">70%</output>
+  </fieldset>
+  <fieldset id="exposure-controls" hidden>
+    <legend>고정 노출 / 固定曝光</legend>
+    <label>노출 µs / 曝光 µs <input id="fixed-exposure" type="number" min="200" max="20010" step="any" required></label>
+    <label>게인 dB / 增益 dB <input id="fixed-gain" type="number" min="0" max="18.05" step="any" required></label>
+    <button id="apply-exposure" type="button">빈 지그에서 적용 / 空夹具时应用</button>
+    <p>미세 보정용 영역에는 바닥과 반사를 피한 지그 고정면을 고르세요. / 微调区域应选无地面、无反光的夹具固定面。</p>
+  </fieldset>
+  <div class="video"><canvas id="canvas" width="640" height="400" aria-label="기준점과 홈 영역 지정"></canvas></div>
+  <p id="message" role="status"></p>
+  <footer id="actions"></footer>
+</main>
+<script src="/ui/common.js"></script>
+<script src="/ui/setup.js"></script>
+</html>
