@@ -10,6 +10,13 @@ aside { display: flex; flex-direction: column; gap: 14px; padding: 18px; }
 .status[data-state=ALARM], .status[data-state=CAMERA_LOST] { background: #862933; }
 .counts { display: grid; gap: 8px; }
 .counts span { padding: 10px; background: #26343e; border-radius: 8px; font-size: 1.25rem; }
+.monitor-panel { border-top: 1px solid #354854; padding-top: 8px; font-size: .85rem; }
+.monitor-panel label { color: #d0dfe9; }
+.monitor-panel select { background: #26343e; color: inherit; font: inherit; margin-left: 4px; }
+.monitor-panel dl { display: grid; grid-template-columns: auto 1fr; align-items: baseline; gap: 4px 8px; margin: 8px 0 0; }
+.monitor-panel dt { color: #d0dfe9; }
+.monitor-panel dd { margin: 0; overflow-wrap: anywhere; }
+.monitor-panel dl[data-fault=true] { border-left: 3px solid #dd7c7c; padding-left: 7px; }
 footer { margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 button, a { padding: 9px 13px; border: 1px solid #5f7889; border-radius: 7px; color: inherit; background: #253541; font: inherit; cursor: pointer; text-decoration: none; }
 button:disabled { opacity: .55; cursor: default; }

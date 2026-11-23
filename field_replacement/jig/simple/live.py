@@ -12,6 +12,7 @@ from . import REVISION
 from .cycle import Cycle
 from .exposure import BenchMeter, FixedExposure
 from .outputs import signal_for, wall_time
+from .telemetry import Telemetry
 from .vision import Vision
 
 LOG = logging.getLogger(__name__)
@@ -82,9 +83,11 @@ class Live:
         self.keep_display_on = False
         self.source_done = False
         self.source_error = None
+        self.camera_fault = None
         self.camera_fps = None
         self.judgment_error = None
         self.stop = threading.Event()
+        self.telemetry_stop = threading.Event()
         self.slot = Latest()
         self.lock = threading.Lock()
         self.started = time.perf_counter()
@@ -118,11 +121,14 @@ class Live:
         self.light_good_since = None
         self.day = outputs.day
         self.counts = outputs.counts.copy()
+        self.telemetry = Telemetry(outputs.root, self.day, persistent=recording_source is None)
         self.threads = []
 
     def start(self):
         jobs = [('acquisition', self.acquire), ('judgment', self.judge),
                 ('output-io', lambda: self.outputs.run(self))]
+        if self.telemetry.persistent:
+            jobs.append(('monitor-io', lambda: self.telemetry.persist(self.telemetry_stop)))
         self.threads = [threading.Thread(name=name, target=job, daemon=True) for name, job in jobs]
         for thread in self.threads:
             thread.start()
@@ -132,6 +138,7 @@ class Live:
         for thread in self.threads[:2]:
             thread.join(4)
         self.outputs.stop.set()
+        self.telemetry_stop.set()
         for thread in self.threads[2:]:
             thread.join(4)
 
@@ -211,8 +218,10 @@ class Live:
         while not self.stop.is_set():
             camera = AravisCamera()
             retry = time.perf_counter()
+            opened = False
             try:
                 camera.open()
+                opened = True
                 self.camera_fps = set_camera_fps(camera)
                 controls = camera.get_controls()
                 applied_at, discard_frames = None, 0
@@ -245,6 +254,7 @@ class Live:
                                         round(read_finished - applied_at, 3) if applied_at is not None else None)
                     last = time.perf_counter()
                     self.source_error = None
+                    self.camera_fault = None
                     if discard_frames:
                         discard_frames -= 1
                         continue
@@ -255,6 +265,7 @@ class Live:
                             epoch += 1
                             discard_frames = 2
                             self.exposure_change = (time.perf_counter(), controls['exposure_us'], controls['gain_db'])
+                            self.telemetry.add('exposure_adjustments', wall_time()[:10])
                             LOG.info('Exposure %.1f us, gain %.2f dB', *self.exposure_change[1:])
                             with self.lock:
                                 self.exposure_request = None
@@ -269,6 +280,10 @@ class Live:
                     self.publish(frame, last, controls['exposure_us'], controls['gain_db'], epoch)
             except Exception as exc:
                 retry = time.perf_counter()
+                if self.camera_fault is None:
+                    self.telemetry.add('camera_faults', wall_time()[:10])
+                self.camera_fault = ('timeout' if isinstance(exc, CameraTimeoutError) else
+                                     'acquisition' if opened else 'open')
                 self.source_error = str(exc)
                 LOG.warning('Camera retry in 3 seconds: %s', exc)
             finally:
@@ -345,6 +360,8 @@ class Live:
                 self.outputs.submit(record, photo.frame)
                 self.roll_day(packet.wall[:10])
                 self.counts[event['result']] += 1
+                self.telemetry.add('observed_judgments', packet.wall[:10],
+                                   duration=packet.t - evidence['enter'].t)
         cycle.events.clear()
         if obs.present == 'yes' and cycle.cycle_id in self.evidence:
             self.evidence[cycle.cycle_id]['last'] = packet
@@ -392,6 +409,32 @@ class Live:
             if state == 'EMPTY' and self.exposure_warning():
                 return 'red_blink'
             return signal_for(state, self.cycle.needs_reopen)
+
+    def monitor_snapshot(self):
+        now = time.perf_counter()
+        packet = self.slot.latest()
+        today = wall_time()[:10]
+        with self.lock:
+            counts = self.counts.copy() if self.day == today else dict.fromkeys(self.counts, 0)
+            fault = self.camera_fault
+        signal = self.outputs.snapshot()
+        if self.recording_source is not None:
+            camera_state, signal_state, fault = 'simulated', 'simulated', None
+        else:
+            if fault or now - (packet.t if packet else self.started) >= 2:
+                camera_state, fault = 'fault', fault or 'no_frames'
+            else:
+                camera_state = 'ready' if packet else 'waiting'
+            if signal.get('enabled') is not True:
+                signal_state = 'disabled'
+            elif signal.get('connected') is True:
+                signal_state = 'connected'
+            else:
+                signal_state = 'fault' if signal.get('error') else 'waiting'
+        return {'schema': 1, 'running': not self.stop.is_set(),
+                'mode': 'replay' if self.recording_source is not None else 'live',
+                'camera': camera_state, 'camera_fault': fault, 'signal': signal_state,
+                'counts': counts, **self.telemetry.snapshot(today)}
 
     def snapshot(self):
         now = time.perf_counter()

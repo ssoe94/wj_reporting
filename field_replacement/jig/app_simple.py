@@ -1,6 +1,8 @@
 """V60 local operator server. The V53 application is independent."""
 import argparse
 import logging
+import os
+import re
 from pathlib import Path
 import sys
 import threading
@@ -30,6 +32,7 @@ def create_app(live, path, *, edge_profile=None):
     jpeg_lock = threading.Lock()
     cache = {}
     settings = OperatorSettings(live.outputs.root / 'display.json')
+    monitor_instance = os.environ.get('WJ_JIG_INSTANCE', '')
     register_operator_controls(app, settings, edge_profile)
 
     @app.get('/')
@@ -42,7 +45,23 @@ def create_app(live, path, *, edge_profile=None):
 
     @app.get('/api/state')
     def state():
-        return jsonify(live.snapshot() | settings.snapshot())
+        return jsonify(live.snapshot() | settings.snapshot() | {'monitor': live.monitor_snapshot()})
+
+    @app.get('/api/jig-monitor')
+    def monitor():
+        response = jsonify(live.monitor_snapshot())
+        response.headers['Cache-Control'] = 'no-store'
+        if re.fullmatch(r'[A-Za-z0-9_-]{1,80}', monitor_instance):
+            response.headers['X-WJ-Jig-Instance'] = monitor_instance
+        return response
+
+    @app.post('/api/language')
+    def language():
+        body = request.get_json(silent=True)
+        if not isinstance(body, dict) or body.get('language') not in ('ko', 'zh'):
+            return jsonify(error='언어를 선택하세요. / 请选择语言。'), 400
+        settings.update(language=body['language'])
+        return jsonify(language=body['language'])
 
     @app.post('/api/display')
     def display():

@@ -10,6 +10,14 @@
     <div id="state" class="status" role="status" aria-live="polite">영상 대기 / 等待图像</div>
     <small id="settling" role="status" hidden>조명 변화 — 판정 보류 / 光线变化 — 暂停判定</small>
     <div id="counts" class="counts"></div>
+    <section class="monitor-panel">
+      <label for="monitor-language">상태 언어 / 状态语言</label>
+      <select id="monitor-language">
+        <option value="ko">한국어</option>
+        <option value="zh">中文</option>
+      </select>
+      <dl id="monitor-rows" aria-label="운영 상태 / 运行状态"></dl>
+    </section>
     <p id="light-notice" role="alert" hidden></p>
   <p id="message" role="status"></p>
     <small id="sound-notice" role="status" hidden></small>
@@ -34,5 +42,6 @@
 <script src="/ui/common.js"></script>
 <script src="/ui/voice.js"></script>
 <script src="/ui/alarm.js"></script>
+<script src="/ui/jig-monitor.js"></script>
 <script src="/ui/operator.js"></script>
 </html>

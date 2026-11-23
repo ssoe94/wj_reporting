@@ -26,7 +26,8 @@ class OperatorSettings:
 
     def snapshot(self):
         volume = self.values.get('sound_volume')
-        return dict(display_rotate_180=self.rotate_180,
+        return dict(language='zh' if self.values.get('language') == 'zh' else 'ko',
+                    display_rotate_180=self.rotate_180,
                     sound_enabled=self.values.get('sound_enabled') is not False,
                     sound_volume=volume if type(volume) is int and 0 <= volume <= 100 else 70)
 
