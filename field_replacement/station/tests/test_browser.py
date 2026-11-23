@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from field_replacement import browser
 from field_replacement.station.__main__ import main
+from field_replacement.station.processes import Supervisor
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -102,6 +103,14 @@ class BrowserTests(TestCase):
                       if (!loaded) assert.match(document.body.innerHTML, /请使用 Edge 或 Chrome 打开/);
                     }
                 """], input=inline_guard(html), text=True, check=True, timeout=10)
+
+    def test_station_vision_start_uses_the_bundled_browser_launcher(self):
+        root = Path("/synthetic")
+        module = {"root": root / "code", "data": root / "vision-data"}
+        arguments = Supervisor(root, {}).command("vision", module)
+        self.assertIn("field_replacement.vision_universal.field_launcher", arguments)
+        self.assertIn("--managed-setup", arguments)
+        self.assertNotIn("--no-browser", arguments)
 
     def test_selftest_is_explicit(self):
         message = StringIO()

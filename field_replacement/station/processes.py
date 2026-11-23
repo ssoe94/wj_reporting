@@ -110,7 +110,7 @@ class Supervisor:
         isolation = ["-I"] if os.name == "nt" else []
         args = [str(python), *isolation, "-B", "-m", ENTRY_POINTS[name], "--data-dir", str(entry["data"])]
         if name == "vision":
-            args.extend(["--managed-setup", str(self.root / "wj-managed-vision.json"), "--no-browser"])
+            args.extend(["--managed-setup", str(self.root / "wj-managed-vision.json")])
         return args
 
     def alive(self, name):
