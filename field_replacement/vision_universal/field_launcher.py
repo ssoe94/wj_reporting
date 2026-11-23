@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 from threading import Event, Thread
-import traceback
+from field_replacement.browser import open_local_screen
 
 
 MEMORY_BYTES = 448 * 1024**2
@@ -130,8 +130,9 @@ def serve_field(data, port, *, open_browser=True):
                     server.shutdown()
                     return
         Thread(target=watch_stop, daemon=True, name="vision-registration-stop").start()
-        if open_browser and os.name == "nt":
-            os.startfile(f"microsoft-edge:http://127.0.0.1:{server.server_port}/")
+        if open_browser:
+            Thread(target=open_local_screen, args=(server.server_port, workspace / "browser-profile"),
+                   daemon=True, name="vision-browser").start()
 
     with ExitStack() as resources:
         resources.enter_context(station_lock(workspace))
@@ -156,7 +157,7 @@ def serve_field(data, port, *, open_browser=True):
               on_listening=on_listening)
 
 
-def serve_managed(data, config_path, port):
+def serve_managed(data, config_path, port, *, open_browser=False):
     from field_agent.config import station_lock
     from field_agent.ledger import Ledger
     from field_agent.production_context import LocalPlanSource
@@ -201,6 +202,9 @@ def serve_managed(data, config_path, port):
                     server.shutdown()
                     return
         Thread(target=watch, daemon=True, name="managed-vision-stop").start()
+        if open_browser:
+            Thread(target=open_local_screen, args=(server.server_port, config_path.parent / "vision-browser-profile"),
+                   daemon=True, name="vision-browser").start()
 
     with ExitStack() as resources:
         resources.enter_context(station_lock(workspace))
@@ -248,7 +252,7 @@ def main(argv=None):
             if os.name == "nt":
                 _windows_limit()
             if args.managed_setup:
-                serve_managed(args.data_dir, args.managed_setup, args.port)
+                serve_managed(args.data_dir, args.managed_setup, args.port, open_browser=not args.no_browser)
             else:
                 serve_field(args.data_dir, args.port, open_browser=not args.no_browser)
     except (OSError, ValueError, RuntimeError) as error:

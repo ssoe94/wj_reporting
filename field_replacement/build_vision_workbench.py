@@ -7,7 +7,7 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 import stat
 
-from .build import SITE, hash_file, pinned, source_tree, valid_name
+from .build import ROOT, SITE, hash_file, pinned, source_tree, valid_name
 
 
 BASE = "1aec9ce51f3c3feff45e9b3b4937a53e1e91701c4a641b18cbd0029c56fd900c"
@@ -71,6 +71,7 @@ def build(base, inputs, output):
             entries[name] = content
         else:
             _add(entries, seen, name, content)
+    _add(entries, seen, f"{SITE}/field_replacement/browser.py", (ROOT / "field_replacement/browser.py").read_bytes())
     for package in ("vision_universal", "vision_inspect"):
         for name, data in source_tree(f"field_replacement/{package}", {".py", ".json", ".js", ".html", ".css"}):
             _add(entries, seen, name, data)

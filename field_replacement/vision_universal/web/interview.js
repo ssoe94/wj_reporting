@@ -524,3 +524,5 @@ document.querySelector("header").addEventListener("click",async event=>{
     await call(pending?"state":"list",pending?{interview_id:pending}:{});
   } catch(error) {notify(error.message);}
 })();
+
+window.wjBrowserReady = true;

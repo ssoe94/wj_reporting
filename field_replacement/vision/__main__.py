@@ -12,7 +12,7 @@ from .process import WindowsProbe
 from .records import parse
 from .retention import review
 from .runtime import Vision, connection_for
-from .settings import load, local_info
+from .settings import SettingsError, load, local_info
 
 
 def selftest():
@@ -57,12 +57,14 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if not args.selftest and (args.data_dir is None or not args.data_dir.is_absolute()):
         parser.error("--data-dir must be an absolute path")
+    reason = "selftest" if args.selftest else "config_invalid"
     try:
         if args.selftest:
             selftest()
             return 0
         data = args.data_dir
         settings = load(data)
+        reason = "connection_invalid" if args.check_config or args.import_connection else "operation_failed"
         if args.check_config:
             connection_for(data, settings)
             print("VISION CONFIG OK")
@@ -81,7 +83,10 @@ def main(argv=None):
             _run(data, settings)
     except Exception as exc:
         # Do not expose local filesystem paths or registration settings.
-        print(f"VISION ERROR: {type(exc).__name__}", file=sys.stderr)
+        kind = type(exc).__name__
+        if isinstance(exc, SettingsError):
+            kind, reason = "ValueError", exc.code
+        print(f"VISION ERROR: {kind} {reason}", file=sys.stderr)
         if not (args.selftest or args.check_config or args.import_connection or args.review_retention
                 or args.apply_retention):
             from tkinter import Tk, TclError, messagebox

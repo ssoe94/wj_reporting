@@ -1,4 +1,4 @@
-"""Build the offline 036 Windows station package from the two checked 035 bundles."""
+"""Build the offline Windows station package from the two checked 035 bundles."""
 
 import argparse
 from hashlib import file_digest, sha256
@@ -12,7 +12,7 @@ from zipfile import ZIP_DEFLATED, ZIP_STORED, ZipFile, ZipInfo
 from .build import ROOT, SITE, hash_file, pinned, source_tree, valid_name
 
 
-VERSION = "0.4.0"
+VERSION = "0.4.1"
 OLD_WEIGH = "WJ-Field-Production-imm11-0.3.2b-win-x64.zip"
 OLD_VISION = "WJ-Field-Production-barcode-vision-0.3.4-win-x64.zip"
 WEIGH_HASH = "8a5546b1dec4bde48348d2f9fb46de755fc3a5c13c6d69f76c7bfbf73c669259"
@@ -123,12 +123,15 @@ def _derive(base, folder):
     shared = {f"{SITE}/{shared_path}": (ROOT / shared_path).read_bytes()}
     uploader_path = "field_agent/uploader.py"
     uploader = {f"{SITE}/{uploader_path}": (ROOT / uploader_path).read_bytes()}
-    _rewrite(base, folder / "shell.zip", _shell_files, shell | version | shared | uploader)
+    browser_path = "field_replacement/browser.py"
+    browser = {f"{SITE}/{browser_path}": (ROOT / browser_path).read_bytes()}
+    _rewrite(base, folder / "shell.zip", _shell_files, shell | version | shared | uploader | browser)
     barcode_path = "field_replacement/barcode/app.py"
     barcode = {f"{SITE}/{barcode_path}": (ROOT / barcode_path).read_bytes()}
-    _rewrite(base, folder / "barcode-companion.zip", _shared_module_files, barcode)
+    companion = dict(source_tree("field_replacement/vision", {".py"}))
+    _rewrite(base, folder / "barcode-companion.zip", _shared_module_files, barcode | companion)
     vision = dict(source_tree("field_replacement/vision_universal", {".py", ".js", ".css", ".html", ".json"}))
-    _rewrite(base, folder / "vision.zip", lambda name: True, vision | shared)
+    _rewrite(base, folder / "vision.zip", lambda name: True, vision | shared | browser)
 
 
 def _windows_artifacts():

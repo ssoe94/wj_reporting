@@ -275,12 +275,101 @@ function Assert-OldOwnersStopped {
     }
 }
 
+function Initialize-UnicodeShortcut {
+    if ('WJ.FieldDeployment.Shortcut' -as [type]) { return }
+    # The Shell Link Unicode interface reads existing .lnk filenames across ANSI code pages.
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Runtime.InteropServices.ComTypes;
+using System.Text;
+
+namespace WJ.FieldDeployment
+{
+    public static class Shortcut
+    {
+        [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
+        private class ShellLink { }
+
+        // Keep the native vtable order through SetPath, including methods not called here.
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046"),
+         InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        private interface IShellLinkW
+        {
+            void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,
+                         int capacity, IntPtr data, uint flags);
+            void GetIDList(out IntPtr pidl);
+            void SetIDList(IntPtr pidl);
+            void GetDescription([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int capacity);
+            void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string text);
+            void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path, int capacity);
+            void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string path);
+            void GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder text, int capacity);
+            void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string text);
+            void GetHotkey(out ushort hotkey);
+            void SetHotkey(ushort hotkey);
+            void GetShowCmd(out int command);
+            void SetShowCmd(int command);
+            void GetIconLocation([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder path,
+                                 int capacity, out int index);
+            void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string path, int index);
+            void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string path, uint reserved);
+            void Resolve(IntPtr window, uint flags);
+            void SetPath([MarshalAs(UnmanagedType.LPWStr)] string path);
+        }
+
+        public static bool Matches(string file, string target, string directory)
+        {
+            const int ReadOnly = 0;
+            const uint RawPath = 4;
+            object instance = new ShellLink();
+            try
+            {
+                ((IPersistFile)instance).Load(file, ReadOnly);
+                var path = new StringBuilder(32768);
+                var work = new StringBuilder(32768);
+                var link = (IShellLinkW)instance;
+                link.GetPath(path, path.Capacity, IntPtr.Zero, RawPath);
+                link.GetWorkingDirectory(work, work.Capacity);
+                return String.Equals(target, path.ToString(), StringComparison.OrdinalIgnoreCase)
+                    && String.Equals(directory, work.ToString(), StringComparison.OrdinalIgnoreCase);
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(instance);
+            }
+        }
+
+        public static void Save(string file, string target, string directory)
+        {
+            object instance = new ShellLink();
+            try
+            {
+                var link = (IShellLinkW)instance;
+                link.SetPath(target);
+                link.SetWorkingDirectory(directory);
+                ((IPersistFile)instance).Save(file, true);
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(instance);
+            }
+        }
+    }
+}
+'@
+}
+
+function New-Shortcut([string]$Path, [string]$Launcher='start.cmd') {
+    Initialize-UnicodeShortcut
+    [WJ.FieldDeployment.Shortcut]::Save($Path,(Join-Path $root $Launcher),$root)
+}
+
 function Test-Shortcut([string]$Path, [string]$Launcher='start.cmd') {
     if (-not [IO.File]::Exists($Path)) { return $false }
     [void](Get-LocalPath $Path $true 'file')
-    $wsh = New-Object -ComObject WScript.Shell
-    $link = $wsh.CreateShortcut($Path)
-    return ($link.TargetPath -ieq (Join-Path $root $Launcher) -and $link.WorkingDirectory -ieq $root)
+    Initialize-UnicodeShortcut
+    return [WJ.FieldDeployment.Shortcut]::Matches($Path,(Join-Path $root $Launcher),$root)
 }
 
 function Invoke-LocalPython([string[]]$Arguments) {
@@ -370,7 +459,8 @@ if ($Action -eq 'install') {
     if ($visionRequested) {
         $visionExe = Get-LocalPath $VisionLegacyExe $true 'file'
         $visionRecords = Get-LocalPath $VisionRecordDirectory $true 'directory'
-        $visionImages = if ($VisionImageDirectory) { Get-LocalPath $VisionImageDirectory $true 'directory' }
+        $visionImages = $null
+        if ($VisionImageDirectory) { $visionImages = Get-LocalPath $VisionImageDirectory $true 'directory' }
         if ([IO.Path]::GetFileName($visionExe) -ine 'SLV_Standard.exe') { throw 'Select SLV_Standard.exe.' }
     }
     $package = Get-LocalPath $PackageZip $true 'file'
@@ -443,27 +533,17 @@ if ($Action -eq 'install') {
         [IO.File]::WriteAllText((Join-Path $stage $marker),($install | ConvertTo-Json),$encoding)
         [IO.Directory]::Move($stage,$root)
         $moved = $true
-        $wsh = New-Object -ComObject WScript.Shell
-        $link = $wsh.CreateShortcut($linkStage)
-        $link.TargetPath = Join-Path $root 'start.cmd'
-        $link.WorkingDirectory = $root
-        $link.Save()
+        New-Shortcut $linkStage
         if (-not (Test-Shortcut $linkStage)) { throw 'Replacement shortcut check failed.' }
         if ($visionRequested) {
             Invoke-LocalPython @('-m','field_replacement.vision','--data-dir',(Join-Path $root 'data\vision'),'--check-config')
-            $link = $wsh.CreateShortcut($visionLinkStage)
-            $link.TargetPath = Join-Path $root 'start-vision.cmd'
-            $link.WorkingDirectory = $root
-            $link.Save()
+            New-Shortcut $visionLinkStage 'start-vision.cmd'
             if (-not (Test-Shortcut $visionLinkStage 'start-vision.cmd')) { throw 'Vision shortcut check failed.' }
             [IO.File]::Move($visionLinkStage,$visionShortcut)
             $visionLinkInstalled = $true
         }
         if ($workbenchRequested) {
-            $link = $wsh.CreateShortcut($workbenchLinkStage)
-            $link.TargetPath = Join-Path $root $workbenchLauncher
-            $link.WorkingDirectory = $root
-            $link.Save()
+            New-Shortcut $workbenchLinkStage $workbenchLauncher
             if (-not (Test-Shortcut $workbenchLinkStage $workbenchLauncher)) { throw 'Vision registration shortcut check failed.' }
             [IO.File]::Move($workbenchLinkStage,$workbenchShortcut)
             $workbenchLinkInstalled = $true
@@ -550,6 +630,7 @@ if ($Action -eq 'activate') {
         throw 'Use the activation script for the installed release.'
     }
     Test-Runtime
+    $backup = $null
     if ($app -eq 'barcode') {
         $backup = Join-Path (New-BackupRoot $id) ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss') + '-' + [Guid]::NewGuid().ToString('N'))
         Invoke-LocalPython @('-m','field_replacement.maintenance','backup-barcode','--data-dir',$data,'--backup-dir',$backup)

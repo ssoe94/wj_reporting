@@ -1205,3 +1205,5 @@ async function start() {
   }
 }
 start();
+
+window.wjBrowserReady = true;

@@ -1,6 +1,8 @@
-# WJ 생산 검사 스테이션 0.4.0 · 설치와 이전
+# WJ 생산 검사 스테이션 0.4.1 · 설치와 이전
 
 Windows 10 x64에서 기존 현장 앱을 모듈별 프로세스로 실행하는 로컬 설치본이다. 카메라 직접 운전과 PLC 출력은 비활성이다. 본 설치본의 ZIP과 스크립트 해시는 `SHA256SUMS`에서 대조한다. 0.3.4/0.3.2b 설치와 운영 원본은 별도 경로에 보관한다.
+
+셸·비전 등록 화면에는 Chromium 109 이상의 Microsoft Edge 또는 Google Chrome이 필요하다. Windows 기본 브라우저 설정과 관계없이 앱 전용 프로필로 연다. 두 브라우저가 없으면 Edge·Chrome용 로컬 주소를 안내한다. 계량·바코드·비전 동반 모니터의 Tk 창은 브라우저 없이 실행된다. `verify.ps1`의 `browser`에서 이름·경로·버전을 확인한다.
 
 | 현장 | 설치 범위와 구성 |
 | --- | --- |
@@ -43,7 +45,7 @@ Windows 10 x64에서 기존 현장 앱을 모듈별 프로세스로 실행하는
 계량 전용 PC에서 기존 작업창과 작은 상태창을 함께 사용하려면 셸을 한 번만 실행한다. 준비된 셸 대신 아래 명령으로 상태창을 열 수 있다. 설정 화면이 필요할 때 같은 셸의 주소 `http://127.0.0.1:8767/`를 브라우저에서 연다.
 
 ```powershell
-& (Join-Path $NewRoot 'releases\\shell\\0.4.0\\python\\python.exe') -I -B -m field_replacement.station serve `
+& (Join-Path $NewRoot 'releases\\shell\\0.4.1\\python\\python.exe') -I -B -m field_replacement.station serve `
     --data-dir (Join-Path $NewRoot 'station-data') --module-map (Join-Path $NewRoot 'module-map.json') --sidecar --no-browser
 ```
 
@@ -52,7 +54,7 @@ Windows 10 x64에서 기존 현장 앱을 모듈별 프로세스로 실행하는
 오너가 셸을 닫은 상태에서 이미 승인된 WJ 연결 JSON을 제조 PC의 로컬 보호 경로에서 가져온다. 다음 명령은 값 대신 파일 경로를 전달하고 기존 현장 에이전트의 가져오기 코드를 사용한다. 오너는 가져온 뒤 등록 원본을 승인된 보호 저장소에 보관한다.
 
 ```powershell
-$ShellPython = Join-Path $NewRoot 'releases\shell\0.4.0\python\python.exe'
+$ShellPython = Join-Path $NewRoot 'releases\shell\0.4.1\python\python.exe'
 $StationData = Join-Path $NewRoot 'station-data'
 & $ShellPython -I -B -c 'import sys; from field_agent.config import configure; configure(sys.argv[1], sys.argv[2])' $StationData $OwnerConnectionFile
 ```

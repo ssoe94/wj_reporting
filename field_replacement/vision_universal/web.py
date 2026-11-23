@@ -20,6 +20,8 @@ from urllib.parse import parse_qs, urlsplit
 
 from field_agent.config import LanguagePreferences
 
+from field_replacement.browser import GUARD_CSP
+
 from .recipe import RecipeError, identifier
 
 
@@ -189,7 +191,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "same-origin")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+                         f"default-src 'none'; script-src 'self' '{GUARD_CSP}'; style-src 'self' 'unsafe-inline'; "
                          "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; form-action 'self'")
         if cookie:
             self.send_header("Set-Cookie", cookie)

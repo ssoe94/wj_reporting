@@ -12,6 +12,7 @@ from field_agent.production_context import PLAN_STATUS_SOURCES
 from field_agent.protocol import event_time
 from field_agent.transport import Transport
 from field_agent.uploader import Uploader
+from field_replacement.browser import browser_info
 
 from .central import CentralPoller
 from .processes import Supervisor, atomic_json
@@ -22,6 +23,7 @@ from .units import UnitJournal
 class Station:
     def __init__(self, root, module_map, *, supervisor=None, central=None):
         self.root = Path(root)
+        self.browser = browser_info()
         self.map = module_map
         self.setup = SetupStore(self.root, MODULES)
         self.preferences = LanguagePreferences(self.root)
@@ -142,6 +144,7 @@ class Station:
                 plan = {**plan, "comparison": comparison}
             return {
                 "config": config, "wj_plan": plan, "modules": list(states.values()), "parts": self.parts,
+                "browser": self.browser,
                 "available_modules": list(self.map), "presets": {name: list(items) for name, items in PRESETS.items()},
                 "outbox": self.uploader.status() if self.uploader is not None else {},
                 "token_configured": self.central.token_configured(), "setup_required": not config["revision"],

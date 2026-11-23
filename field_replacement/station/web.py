@@ -6,6 +6,8 @@ import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from field_replacement.browser import GUARD_CSP
+
 
 ASSETS = Path(__file__).with_name("web")
 STATIC = {
@@ -40,7 +42,7 @@ class StationHandler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Content-Security-Policy",
-                         "default-src 'none'; script-src 'self'; style-src 'self'; "
+                         f"default-src 'none'; script-src 'self' '{GUARD_CSP}'; style-src 'self'; "
                          "img-src 'self'; connect-src 'self'; frame-ancestors 'none'; "
                          "form-action 'self'; base-uri 'none'")
         self.end_headers()

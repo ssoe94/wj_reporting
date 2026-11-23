@@ -55,8 +55,11 @@ class StationPackagingTests(TestCase):
 
     def build_fixture(self, output):
         def sources(package, _):
-            name, payload = ((self.shell_name, b"station fixture") if package == "field_replacement/station"
-                             else (self.vision_name, b"new vision fixture"))
+            name, payload = {
+                "field_replacement/station": (self.shell_name, b"station fixture"),
+                "field_replacement/vision": (self.companion_name, b"new companion fixture"),
+                "field_replacement/vision_universal": (self.vision_name, b"new vision fixture"),
+            }[package]
             parent, base = name.rsplit("/", 1)
             return [(name, payload), (f"{parent}/._{base}", b"external-drive metadata")]
 
@@ -79,6 +82,10 @@ class StationPackagingTests(TestCase):
                 with ZipFile(BytesIO(packed)) as component:
                     names = release._check_inner(component)
                     self.assertFalse(any("/._" in name for name in names))
+                    if role in ("shell", "vision"):
+                        self.assertEqual(component.read(f"{self.site}/field_replacement/browser.py"), (
+                            release.ROOT / "field_replacement/browser.py"
+                        ).read_bytes())
                     if role == "weigh":
                         self.assertEqual(packed, self.imm11.read_bytes())
                     elif role == "shell":
@@ -99,7 +106,7 @@ class StationPackagingTests(TestCase):
                         self.assertEqual(component.read(self.barcode_app), (
                             release.ROOT / "field_replacement/barcode/app.py"
                         ).read_bytes())
-                        self.assertEqual(component.read(self.companion_name), b"original companion bytes")
+                        self.assertEqual(component.read(self.companion_name), b"new companion fixture")
                         self.assertNotIn(self.cv2_name, names)
             self.assertIn("station-deploy.ps1", outer.namelist())
             self.assertFalse(any(name.startswith("data/") for name in outer.namelist()))

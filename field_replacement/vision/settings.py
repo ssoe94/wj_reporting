@@ -15,6 +15,12 @@ VISION_CONFIG = "vision.json"
 LEGACY_EXE = "slv_standard.exe"
 
 
+class SettingsError(ValueError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 def local_info(path, directory=False):
     info = path.lstat()
     kind = stat.S_ISDIR if directory else stat.S_ISREG
@@ -93,7 +99,10 @@ def load(data):
         raise ValueError("A restart requires the approved exact executable SHA-256")
     exe = _local_path(raw["legacy_exe"], LEGACY_EXE, data)
     records = _local_path(raw["record_dir"], "recorddata", data, directory=True)
-    images = None if raw["image_dir"] is None else _local_path(raw["image_dir"], "pic", data, directory=True)
+    image_dir = raw["image_dir"]
+    if image_dir is not None and not isinstance(image_dir, str):
+        raise SettingsError("image_dir_type", "Image directory must be a local path or null")
+    images = None if image_dir is None else _local_path(image_dir, "pic", data, directory=True)
     log_policy = _limits(raw["log_policy"], {"keep_days": (1, 3650), "max_bytes": (1, 1024**4)})
     image_policy = _limits(raw["image_policy"], {
         "keep_days": (1, 3650), "ok_sample_every": (1, 10000), "min_free_bytes": (1, 1024**4),

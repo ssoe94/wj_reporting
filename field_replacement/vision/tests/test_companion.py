@@ -1,6 +1,8 @@
 """Synthetic companion checks. No vendor executables, camera, PLC or live server."""
 
 import codecs
+from contextlib import redirect_stderr
+from io import StringIO
 from collections import namedtuple
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
@@ -18,6 +20,7 @@ from field_agent.ledger import Ledger
 from field_agent.protocol import SHANGHAI
 from field_pilot.diagnostics import write_json
 
+from field_replacement.vision.__main__ import main
 from field_replacement.vision.process import HUNG_SAMPLES, RESTART_DELAY, RestartGate, _start_exact
 from field_replacement.vision.records import Records
 from field_replacement.vision.retention import review
@@ -112,6 +115,15 @@ class CompanionTests(unittest.TestCase):
         alternate.symlink_to(self.logs, target_is_directory=True)
         with self.assertRaisesRegex(ValueError, "regular local entry"):
             self.configure(record_dir=str(alternate))
+
+    def test_optional_picture_directory_and_safe_configuration_diagnostic(self):
+        self.assertIsNone(self.configure(image_dir=None).image_dir)
+        self.assertEqual(main(["--data-dir", str(self.data), "--check-config"]), 0)
+        write_json(self.data / "vision.json", {**self.cfg, "image_dir": {"private": str(self.images)}})
+        printed = StringIO()
+        with redirect_stderr(printed):
+            self.assertEqual(main(["--data-dir", str(self.data), "--check-config"]), 1)
+        self.assertEqual(printed.getvalue(), "VISION ERROR: ValueError image_dir_type\n")
 
     def test_complete_rows_transaction_restart_and_replacement(self):
         self.append_log((OK + "\n").encode("gb18030"))  # Before monitoring.

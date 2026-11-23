@@ -418,7 +418,7 @@ if ($Action -eq 'verify') {
     foreach ($role in $installed.Keys) { $checks[$role] = Verify-Release $installed[$role].root }
     $checks['shell'] = Verify-Release $shellCode
     if ($SelfTest) {
-        Run-Python $shellCode @('-m','field_replacement.station','--help')
+        Run-Python $shellCode @('-m','field_replacement.station','selftest')
         foreach ($role in $installed.Keys) {
             $argumentsForRole = switch ($role) {
                 barcode { @('-m','field_replacement.barcode','--selftest') }
@@ -429,7 +429,9 @@ if ($Action -eq 'verify') {
             Run-Python $installed[$role].root $argumentsForRole
         }
     }
-    @{action='verify'; shell_version=$state.shell_version; payload_checks=$checks
+    $browser = (Run-Python $shellCode @('-m','field_replacement.station','browser-info') | Out-String) |
+        ConvertFrom-Json
+    @{action='verify'; shell_version=$state.shell_version; payload_checks=$checks; browser=$browser
       launch_enabled=[IO.File]::Exists($launcher); roles=@($installed.Keys | Sort-Object)} | ConvertTo-Json -Depth 5
     return
 }

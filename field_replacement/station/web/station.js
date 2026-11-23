@@ -2,6 +2,7 @@
 
 const words = {
   brand: ['생산 검사 스테이션', '生产检测工作站'],
+  browser: ['브라우저', '浏览器'], browserMissing: ['Edge 또는 Chrome 109 이상 필요', '需要 Edge 或 Chrome 109 以上版本'],
   work: ['작업 화면', '作业界面'], setup: ['설정', '设置'],
   language: ['표시 언어', '显示语言'], station: ['스테이션', '工作站'],
   process: ['생산 공정', '生产工序'], injection: ['사출', '注塑'], assembly: ['조립', '组装'],
@@ -466,7 +467,11 @@ function deviceStep() {
     ${field('printer', draft.devices.printer, 'list="detect-printers" maxlength="120"')}
     ${field('scale', draft.devices.scale, 'spellcheck="false" list="detect-ports" maxlength="120"')}
   </div>`));
+  const browser = values(current?.browser);
+  const browserName = {edge: 'Microsoft Edge', chrome: 'Google Chrome'}[browser.name];
+  const browserDetail = browserName && browser.path ? `${browserName} ${safe(browser.version)} · ${safe(browser.path)}` : label('browserMissing');
   return `<h2>${label('adjustDevices')}</h2>
+    <p class="subtle">${label('browser')} · ${browserDetail}</p>
     ${cards.join('') || `<p>${label(draft.modules.length ? 'companionNote' : 'chooseInstalled')}</p>`}
     ${['ports','cameras','printers'].map(detectedList).join('')}`;
 }
@@ -756,3 +761,5 @@ void (async function poll() {
   await refresh();
   window.setTimeout(poll, 1800);
 })();
+
+window.wjBrowserReady = true;

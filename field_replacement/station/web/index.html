@@ -2,6 +2,22 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
+  <script>
+    (function () {
+      var compatible = !!(window.fetch && window.Promise);
+      window.wjBrowserReady = false;
+      function showNotice() {
+        if (document.readyState === 'loading' || !document.body) {
+          window.setTimeout(showNotice, 50);
+          return;
+        }
+        if (!compatible || !window.wjBrowserReady) {
+          document.body.innerHTML = '<main role="alert"><h1>Edge 또는 Chrome에서 여세요 · 请使用 Edge 或 Chrome 打开</h1></main>';
+        }
+      }
+      window.setTimeout(showNotice, compatible ? 4000 : 0);
+    }());
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WJ 생산 검사 스테이션</title>
   <link rel="stylesheet" href="/assets/station.css">
