@@ -99,7 +99,7 @@ const labels: Record<string, Pair> = {
   occlusion_confirmed: ['가림 작업 확인', '遮挡动作已确认'],
   operation_not_confirmed: ['가림 작업 미확인', '遮挡动作未确认'],
   stand_pass: ['Stand 검사 양품', '支架检测合格'],
-  stand_late_ng: ['Stand 불량 확정', '支架复核确认为不良'],
+  stand_late_ng: ['늦은 불량 정정', '延迟不良更正'],
   stand_defect: ['Stand 검사 불량', '支架检测不良'],
   vision_cycle_conflict: ['같은 사이클의 판정 충돌', '同一周期的判定冲突'],
   vision_incomplete: ['비전 검사 미완료', '视觉检查未完成'],

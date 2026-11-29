@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { canAccessFieldMonitoring, isFieldMonitoringRoute } from '../src/domains/auth/field-monitoring-access.ts';
+import { fieldText } from '../src/domains/field-monitoring/labels.ts';
 import { exceptionRecordFilters, fieldStationBinding, recordParams } from '../src/domains/field-monitoring/model.ts';
 
 test('field monitoring navigation requires the dedicated permission or superuser status', () => {
@@ -54,6 +55,8 @@ test('exception navigation pins the selected PC and preserves cross-day evidence
 });
 
 test('Stand correction evidence and unresolved records keep their selected scope for search and CSV', () => {
+  assert.equal(fieldText('stand_late_ng', ko => ko), '늦은 불량 정정');
+  assert.equal(fieldText('stand_late_ng', (_ko, zh) => zh), '延迟不良更正');
   const base = { from: '2026-11-28', to: '2026-11-29', station: 'SYNTH', app: 'vision_stand' };
   for (const fields of [{ cycle_id: '21', database_id: '22222222-2222-4222-8222-222222222222' },
     { reason: 'vision_incomplete', stand_unresolved: 'true' }]) {
