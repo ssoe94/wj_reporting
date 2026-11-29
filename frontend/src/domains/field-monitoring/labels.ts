@@ -1,12 +1,14 @@
 export type Tx = (ko: string, zh: string) => string;
 
 type Pair = readonly [ko: string, zh: string];
+export const standInspectionLabel = ['G7/C7 Stand 검사', 'G7/C7 支架检测'] as const;
 const labels: Record<string, Pair> = {
   barcode: ['바코드 리더', '条码读取'],
   weigh_label: ['중량·라벨 검증', '称重与标签核验'],
   vision_backcover: ['백커버 비전 검사', '后盖视觉检查'],
   vision_capture: ['양면 촬영', '双面拍摄'],
   vision_uv: ['UV 배치 검사', 'UV 批次检查'],
+  vision_stand: standInspectionLabel,
 
   production: ['생산', '生产'],
   test: ['시험', '测试'],
@@ -96,6 +98,9 @@ const labels: Record<string, Pair> = {
   reread_wrong_part: ['재리딩 품번 불일치', '复扫料号不符'],
   occlusion_confirmed: ['가림 작업 확인', '遮挡动作已确认'],
   operation_not_confirmed: ['가림 작업 미확인', '遮挡动作未确认'],
+  stand_pass: ['Stand 검사 양품', '支架检测合格'],
+  stand_late_ng: ['늦은 불량 정정', '延迟不良更正'],
+  stand_defect: ['Stand 검사 불량', '支架检测不良'],
   vision_cycle_conflict: ['같은 사이클의 판정 충돌', '同一周期的判定冲突'],
   vision_incomplete: ['비전 검사 미완료', '视觉检查未完成'],
   vision_device_fault: ['비전 장치 오류', '视觉设备故障'],

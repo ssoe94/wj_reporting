@@ -22,6 +22,7 @@ APP_TYPES = {
     'vision_backcover': {'vision.cycle'},
     'vision_capture': {'capture.pair', 'capture.single'},
     'vision_uv': {'vision.batch'},
+    'vision_stand': {'vision.cycle'},
 }
 WORK_REFERENCES = {
     'weigh.result': 'cycle_id',

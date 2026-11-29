@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import {
   fieldServerOrigin, fieldStations, issueFieldToken, registerFieldStation, revokeFieldToken, updateFieldStation,
 } from '@/domains/field-monitoring/api';
-import { fieldText, formatFieldTime } from '@/domains/field-monitoring/labels';
+import { fieldText, formatFieldTime, standInspectionLabel } from '@/domains/field-monitoring/labels';
 import type { Tx } from '@/domains/field-monitoring/labels';
 import { FIELD_APPS, FIELD_ASSEMBLY_LINES, fieldStationBinding } from '@/domains/field-monitoring/model';
 import type {
@@ -22,16 +22,18 @@ const blankStation: FieldStationDraft = {
 };
 const injectionMachineNumbers = Array.from({ length: 17 }, (_, index) => index + 1);
 const muted = 'text-[var(--wj-muted)]';
-const presets: Record<WorkstationPreset, { labels: [string, string]; modules: WorkstationModule[] }> = {
+const presets: Record<WorkstationPreset, { labels: readonly [string, string]; modules: WorkstationModule[] }> = {
   barcode: { labels: ['바코드', '条码'], modules: ['barcode'] },
   vision: { labels: ['비전', '视觉'], modules: ['vision'] },
   vision_barcode: { labels: ['비전 + 바코드', '视觉 + 条码'], modules: ['vision', 'barcode'] },
   weigh: { labels: ['계량·인쇄·리딩', '称重·打印·回读'], modules: ['weigh'] },
   vision_weigh: { labels: ['비전 + 계량·인쇄·리딩', '视觉 + 称重·打印·回读'], modules: ['vision', 'weigh'] },
+  stand_inspection: { labels: standInspectionLabel, modules: ['vision_stand'] },
   custom: { labels: ['직접 선택', '自定义'], modules: [] },
 };
-const moduleLabels: Record<WorkstationModule, [string, string]> = {
+const moduleLabels: Record<WorkstationModule, readonly [string, string]> = {
   barcode: presets.barcode.labels, vision: presets.vision.labels, weigh: presets.weigh.labels,
+  vision_stand: standInspectionLabel,
   companion: ['비전 동반 모니터', '视觉伴随监测'],
 };
 

@@ -74,6 +74,81 @@ class DeviceApiTests(TestCase):
         self.assertEqual(FieldEvent.objects.count(), 2)
         self.assertEqual(FieldStationHeartbeat.objects.count(), 1)
 
+    def test_stand_registration_ingest_heartbeat_counts_and_exception_drilldown(self):
+        station_id = 'SYNTH-STAND'
+        preset = {'preset': 'stand_inspection', 'modules': ['vision_stand'], 'language': 'zh'}
+        response = self.client.post(ROOT + 'stations/', {
+            'station_id': station_id, 'display_name': 'Synthetic Stand', 'apps': ['vision_stand'],
+            'workstation': preset,
+        }, format='json')
+        self.assertEqual(response.status_code, 201, response.data)
+        self.assertEqual(response.data['workstation'], preset)
+        token = self.client.post(ROOT + f'stations/{station_id}/issue-token/').data['token']
+        heartbeat = fixture('heartbeat-valid')
+        heartbeat['station_id'] = station_id
+        heartbeat['apps'][0]['app'] = 'vision_stand'
+        heartbeat['devices'][0].update(app='vision_stand', device='camera')
+        self.assertTrue(self.post_device('heartbeat', heartbeat, token=token).data['current'])
+
+        batch = fixture('ingest-valid-weigh')
+        batch['station_id'] = station_id
+        results = [('production', 'ok', 'stand_pass'), ('production', 'ng', 'stand_defect'),
+                   ('production', 'error', 'vision_incomplete'), ('test', 'error', 'vision_incomplete')]
+        batch['events'] = [{
+            'seq': seq, 'type': 'vision.cycle', 'app': 'vision_stand', 'app_version': '0.3.3',
+            'agent_version': '0.3.3', 'config_version': 'synthetic', 'ref': {'cycle_id': str(seq)},
+            'occurred_at': '2026-01-02T08:10:00+08:00', 'mode': mode, 'result': result, 'reason': reason,
+        } for seq, (mode, result, reason) in enumerate(results, start=1)]
+        self.assertEqual(self.post_device('ingest', batch, token=token).data['accepted'], 4)
+
+        scope = {'business_date': '2026-01-02', 'station': station_id}
+        station, = self.client.get(ROOT + 'overview/', scope).data['stations']
+        self.assertEqual(station['app_status'], heartbeat['apps'])
+        self.assertEqual(station['devices'], heartbeat['devices'])
+        self.assertEqual(station['app_counts'], [{
+            'app': 'vision_stand', 'production_counts': {'ok': 1, 'ng': 1, 'error': 1, 'info': 0},
+            'non_production_count': 1,
+        }])
+        exceptions = self.client.get(ROOT + 'exceptions/', scope).data['exceptions']
+        for reason in ('vision_incomplete', 'stand_defect'):
+            row, = [item for item in exceptions if item['reason'] == reason]
+            self.assertEqual(row['count'], 1)
+            self.assertEqual(row['filters']['app'], 'vision_stand')
+            self.assertEqual(row['filters']['mode'], 'production')
+            search = {'from': scope['business_date'], 'to': scope['business_date'], **row['filters']}
+            event, = self.client.get(ROOT + 'events/', search).data['results']
+            self.assertEqual((event['station_id'], event['reason']), (station_id, reason))
+
+        correction = {**batch, 'batch_id': str(uuid4()), 'events': [
+            {**batch['events'][2], 'seq': 5, 'type': 'operator.action', 'result': 'ng', 'reason': 'stand_late_ng'},
+        ]}
+        ack = self.post_device('ingest', correction, token=token).data
+        self.assertEqual(ack['accepted'], 1)
+        self.assertEqual(self.post_device('ingest', correction, token=token).data, ack)
+        retry = self.post_device('ingest', {**correction, 'batch_id': str(uuid4())}, token=token)
+        self.assertEqual((retry.data['accepted'], retry.data['duplicates']), (0, 1))
+        station, = self.client.get(ROOT + 'overview/', scope).data['stations']
+        self.assertEqual(station['production_counts'], {'ok': 1, 'ng': 2, 'error': 0, 'info': 0})
+
+    def test_unregistered_stand_event_and_app_or_device_heartbeat_are_rejected_atomically(self):
+        batch = fixture('ingest-valid-weigh')
+        batch['events'].append({
+            **batch['events'][0], 'app': 'vision_stand', 'type': 'vision.cycle', 'seq': 13,
+            'result': 'error', 'reason': 'vision_incomplete',
+        })
+        self.assertEqual(self.post_device('ingest', batch).status_code, 403)
+        self.assertFalse(FieldEvent.objects.exists())
+        self.assertFalse(FieldIngestBatch.objects.exists())
+        previous = fixture('heartbeat-valid')
+        self.assertEqual(self.post_device('heartbeat', previous).status_code, 200)
+        for field in ('apps', 'devices'):
+            with self.subTest(field=field):
+                changed = deepcopy(previous)
+                changed[field][0]['app'] = 'vision_stand'
+                response = self.post_device('heartbeat', changed)
+                self.assertEqual((response.status_code, response.data['code']), (403, 'station_denied'))
+                self.assertEqual(FieldStationHeartbeat.objects.get().payload, previous)
+
     def test_station_token_hash_rotation_revocation_and_audit(self):
         key, secret = self.token.split('.')
         credential = FieldCredential.objects.get(key_id=key)
