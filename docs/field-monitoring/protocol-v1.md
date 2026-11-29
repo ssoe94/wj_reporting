@@ -110,6 +110,7 @@ flowchart LR
 | 재리딩 `uncertain/review_required/ledger_error` | 각각 `error/print_uncertain`, `info/label_review_required`, `error/local_record_error`. |
 | 재리딩 `manual_entry/test_scan` | `info/manual_input`, `info/test_input`. 모드는 raw 이전에 실제 출처로 판별. |
 | G7/C7 Stand 양품 / 불량 / 미판정 | `vision_stand`의 `vision.cycle`에 각각 `ok/stand_pass`, `ng/stand_defect`, `error/vision_incomplete`를 기록한다. 이 앱을 등록한 별도 스테이션에서 이벤트와 heartbeat를 보낸다. |
+| G7/C7 Stand 미판정 후 불량 확정 | `operator.action/ng/stand_late_ng`는 같은 스테이션·장부 세대·`ref.cycle_id`의 미판정 한 건을 원래 업무일과 운전 모드에서 NG로 올린다. 원문 두 건은 검색과 CSV에 남는다. 고아·모호한 정정은 제품 수에 더하지 않는다. |
 | 백커버 `OK/NG` | `ok/occlusion_confirmed`, `ng/operation_not_confirmed`. 중앙 사각 홈 가림 검출이며 깊이/삽입 정도는 실물 검증의 대상이다. |
 | 백커버 `INCOMPLETE` | `error/vision_incomplete`; `detail.cause`에 확인된 `application_restarted`, `inspection_stopped`, `frame_time_discontinuity`, `exit_confirmation_timeout`, `lighting_lost_product_boundary`, `product_boundary_unconfirmed`, `device_fault` 등. 보존 코드는 알려진 접두로 매핑하고 그 밖은 `unknown`. |
 | 백커버 runtime `FAULT` | `device.state`의 `error/vision_device_fault`(장치 문제) 또는 `error/vision_runtime_fault`(논리/품질 등). active cycle에 남겨진 INCOMPLETE와 같은 제품 판정으로 두 번 합산하지 않는다. `WAIT_*`, `IDLE`, `COVERING`, `WORK_RECORDED`, `EXIT_PENDING`, `LIGHTING_HOLD`, 런타임 `NG`는 상태 표시 자료. |

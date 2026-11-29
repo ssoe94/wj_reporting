@@ -119,6 +119,17 @@ class DeviceApiTests(TestCase):
             event, = self.client.get(ROOT + 'events/', search).data['results']
             self.assertEqual((event['station_id'], event['reason']), (station_id, reason))
 
+        correction = {**batch, 'batch_id': str(uuid4()), 'events': [
+            {**batch['events'][2], 'seq': 5, 'type': 'operator.action', 'result': 'ng', 'reason': 'stand_late_ng'},
+        ]}
+        ack = self.post_device('ingest', correction, token=token).data
+        self.assertEqual(ack['accepted'], 1)
+        self.assertEqual(self.post_device('ingest', correction, token=token).data, ack)
+        retry = self.post_device('ingest', {**correction, 'batch_id': str(uuid4())}, token=token)
+        self.assertEqual((retry.data['accepted'], retry.data['duplicates']), (0, 1))
+        station, = self.client.get(ROOT + 'overview/', scope).data['stations']
+        self.assertEqual(station['production_counts'], {'ok': 1, 'ng': 2, 'error': 0, 'info': 0})
+
     def test_unregistered_stand_event_and_app_or_device_heartbeat_are_rejected_atomically(self):
         batch = fixture('ingest-valid-weigh')
         batch['events'].append({

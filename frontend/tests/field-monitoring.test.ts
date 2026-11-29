@@ -53,6 +53,15 @@ test('exception navigation pins the selected PC and preserves cross-day evidence
   });
 });
 
+test('Stand correction evidence and unresolved records keep their selected scope for search and CSV', () => {
+  const base = { from: '2026-11-28', to: '2026-11-29', station: 'SYNTH', app: 'vision_stand' };
+  for (const fields of [{ cycle_id: '21', database_id: '22222222-2222-4222-8222-222222222222' },
+    { reason: 'vision_incomplete', stand_unresolved: 'true' }]) {
+    const scope = { ...base, ...fields };
+    assert.deepEqual(recordParams(exceptionRecordFilters(base.from, base.station, scope)), scope);
+  }
+});
+
 test('record and export filters preserve exact values and omit empty controls', () => {
   assert.deepEqual(recordParams({
     from: '2026-11-15', to: '2026-11-16', station: '', barcode: '00001234', mode: 'test',

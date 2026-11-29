@@ -68,7 +68,7 @@ class FieldReadTests(TestCase):
     def event(self, *, station=None, occurred=None, app='barcode', event_type='scan.recorded',
               result='ok', reason='scan_match', mode='production', suspect=False, job_id='',
               ref=None, detail=None, barcode='', serial='', part_no='', status_raw='raw',
-              device=None, archive=False):
+              device=None, archive=False, database_id=None):
         self.seq += 1
         occurred = occurred or self.now - timedelta(minutes=5)
         payload = {'status_raw': status_raw, 'ref': ref or {}, 'detail': detail or {}}
@@ -76,7 +76,7 @@ class FieldReadTests(TestCase):
             payload['device'] = device
         model = FieldArchiveEvent if archive else FieldEvent
         return model.objects.create(
-            station=station or self.station, database_id=self.ledger, seq=self.seq, app=app,
+            station=station or self.station, database_id=database_id or self.ledger, seq=self.seq, app=app,
             event_type=event_type, mode=mode, result=result, reason=reason, barcode=barcode, serial=serial,
             part_no=part_no, job_id=job_id, occurred_at=occurred, received_at=self.now,
             business_date=business_date_at(occurred), clock_offset_seconds=361, clock_suspect=suspect,
@@ -253,6 +253,70 @@ class FieldReadTests(TestCase):
         result = self.client.get(BASE + 'exceptions/', {'business_date': '2026-01-01'})
         self.assertEqual(result.status_code, 200)
         self.assertEqual(result.data['exceptions'], [])
+
+    def stand_event(self, cycle, *, correction=False, **changes):
+        fields = {'event_type': 'operator.action' if correction else 'vision.cycle',
+                  'result': 'ng' if correction else 'error',
+                  'reason': 'stand_late_ng' if correction else 'vision_incomplete'}
+        return self.event(app='vision_stand', ref={'cycle_id': cycle}, **{**fields, **changes})
+
+    def test_stand_late_ng_counts_once_on_original_day_and_drills_to_exact_ledger(self):
+        # 08:00 in Shanghai starts the next business day.
+        boundary = datetime(2026, 1, 2, tzinfo=timezone.utc)
+        prior, later = boundary - timedelta(seconds=2), boundary + timedelta(seconds=1)
+        original = self.stand_event('21', occurred=prior)
+        other_db = UUID('22222222-2222-4222-8222-222222222223')
+        other_gen = self.stand_event('21', occurred=prior, database_id=other_db)
+        absence = self.stand_event('22', occurred=prior)
+        other_station = self.new_station('SYNTH-STAND-B')
+        self.stand_event('21', occurred=prior, station=other_station)
+        correction = self.stand_event('21', correction=True, occurred=later, mode='test')
+        duplicate = self.stand_event('21', correction=True, occurred=later, mode='production')
+
+        scope = {'business_date': '2026-01-01', 'station': self.station.station_id}
+        counts = self.client.get(BASE + 'overview/', scope).data['stations'][0]['production_counts']
+        self.assertEqual(counts, {'ng': 1, 'error': 2, 'ok': 0, 'info': 0})
+        scope_today = {**scope, 'business_date': self.current_day}
+        station, = self.client.get(BASE + 'overview/', scope_today).data['stations']
+        self.assertEqual(station['production_counts'], dict.fromkeys(('ng', 'error', 'ok', 'info'), 0))
+        self.assertEqual(station['non_production_count'], 0)
+        self.assertEqual(self.client.get(BASE + 'exceptions/', scope_today).data['exceptions'], [])
+        station_b, = self.client.get(BASE + 'overview/', {**scope, 'station': other_station.station_id}).data['stations']
+        self.assertEqual(station_b['production_counts']['error'], 1)
+
+        by_reason = {row['reason']: row for row in self.client.get(BASE + 'exceptions/', scope).data['exceptions']}
+        for reason, count, ids in [('stand_late_ng', 1, [original.pk, correction.pk, duplicate.pk]),
+                                   ('vision_incomplete', 2, [other_gen.pk, absence.pk])]:
+            row = by_reason[reason]
+            self.assertEqual(row['count'], count)
+            results = self.client.get(BASE + 'events/', row['filters']).data['results']
+            self.assertCountEqual([event['id'] for event in results], ids)
+        self.assertEqual(by_reason['stand_late_ng']['filters']['database_id'], str(self.ledger))
+        self.assertEqual(self.client.get(BASE + 'events/', {'database_id': 'bad'}).status_code, 400)
+        original.refresh_from_db()
+        self.assertEqual((original.result, original.reason), ('error', 'vision_incomplete'))
+
+    def test_stand_orphan_ambiguous_test_and_unrelated_events_do_not_promote_production(self):
+        self.stand_event('orphan', correction=True)
+        self.stand_event('ambiguous')
+        self.stand_event('ambiguous')
+        self.stand_event('ambiguous', correction=True)
+        self.stand_event('wrong-order', correction=True)
+        self.stand_event('wrong-order')
+        self.stand_event('test-only', mode='test')
+        self.stand_event('test-only', correction=True)
+        self.stand_event('suspect')
+        self.stand_event('suspect', correction=True, suspect=True)
+        self.stand_event('other-app')
+        self.event(app='vision_backcover', event_type='operator.action', result='info', reason='operator_action_recorded',
+                   ref={'cycle_id': 'other-app'})
+        self.event(app='vision_stand', event_type='operator.action', result='info', reason='stand_evidence_saved')
+        scope = {'business_date': self.current_day, 'station': self.station.station_id}
+        station, = self.client.get(BASE + 'overview/', scope).data['stations']
+        self.assertEqual(station['production_counts'], {'ok': 0, 'ng': 0, 'error': 5, 'info': 2})
+        self.assertEqual(station['non_production_count'], 1)
+        rows = self.client.get(BASE + 'exceptions/', scope).data['exceptions']
+        self.assertNotIn('stand_late_ng', [row['reason'] for row in rows])
 
     def test_vision_conflict_excludes_both_original_rows_from_counts_across_days(self):
         boundary = datetime(2026, 1, 2, tzinfo=timezone.utc)

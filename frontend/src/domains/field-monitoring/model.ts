@@ -14,7 +14,7 @@ export type FieldFilterKey = typeof FIELD_FILTER_KEYS[number];
 export type FieldFilters = Partial<Record<FieldFilterKey, string>> & { from: string; to: string };
 
 const FIELD_FILTER_KEYS = [
-  'from', 'to', 'station', 'app', 'type', 'result', 'reason', 'mode', 'lane', 'barcode', 'serial', 'part_no', 'job_id', 'cycle_id', 'seen_before_reset',
+  'from', 'to', 'station', 'app', 'type', 'result', 'reason', 'mode', 'lane', 'barcode', 'serial', 'part_no', 'job_id', 'cycle_id', 'database_id', 'stand_unresolved', 'seen_before_reset',
   'issuer_namespace', 'label_print_date', 'issuance_scan', 'archive',
 ] as const;
 
