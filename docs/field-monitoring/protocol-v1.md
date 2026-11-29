@@ -47,7 +47,7 @@ flowchart LR
 | 필드 | 의미 |
 | --- | --- |
 | `seq`, `type`, `occurred_at` | 필수. 이벤트 순번, 아래 이벤트 유형, 오프셋이 있는 ISO 8601 발생 시각(최대 ms). 표준 송신 표현은 `+08:00`. `received_at`은 서버 기록. |
-| `app` | 필수. `barcode`, `weigh_label`, `vision_backcover`, `vision_capture`, `vision_uv`. 새 앱은 서버와 합의한 코드를 등록한다. |
+| `app` | 필수. `barcode`, `weigh_label`, `vision_backcover`, `vision_capture`, `vision_uv`, `vision_stand`. 새 앱은 서버와 합의한 코드를 등록한다. |
 | `app_version`, `agent_version`, `config_version` | 앱 버전, 송신 에이전트 버전, 판정에 쓴 설정의 버전/해시. 새 앱의 판정 이벤트는 모두 필수. 기존 기록에서 알 수 없는 값에는 null과 원천 참조(`ref.source_key`)를 명시한다. |
 | `mode`, `result`, `reason`, `status_raw` | 모드, `ok/ng/error/info`, 아래 안정 코드, 원천 상태값. 상태가 기록된 경우 raw 보존. `ok`의 의미는 이벤트 유형으로 한정된다. |
 | `part_no`, `barcode`, `serial`, `device` | 해당 시 기입. `device`는 물리 입력(`A/B/W/KEYBOARD/scale/printer/camera` 등)이다. 과거 호환 A/B 슬롯은 `detail.legacy_slot`에 보존하고 물리 입력을 모르면 null. 활성이 증명되지 않은 품번·장치·코드를 추정해서 채우지 않는다. |
@@ -109,6 +109,7 @@ flowchart LR
 | 재리딩 `wrong_part/wrong_scanner_A/B/unprinted` | 각각 `ng/reread_wrong_part`, `ng/scan_wrong_device`, `ng/label_not_submitted`. |
 | 재리딩 `uncertain/review_required/ledger_error` | 각각 `error/print_uncertain`, `info/label_review_required`, `error/local_record_error`. |
 | 재리딩 `manual_entry/test_scan` | `info/manual_input`, `info/test_input`. 모드는 raw 이전에 실제 출처로 판별. |
+| G7/C7 Stand 양품 / 불량 / 미판정 | `vision_stand`의 `vision.cycle`에 각각 `ok/stand_pass`, `ng/stand_defect`, `error/vision_incomplete`를 기록한다. 이 앱을 등록한 별도 스테이션에서 이벤트와 heartbeat를 보낸다. |
 | 백커버 `OK/NG` | `ok/occlusion_confirmed`, `ng/operation_not_confirmed`. 중앙 사각 홈 가림 검출이며 깊이/삽입 정도는 실물 검증의 대상이다. |
 | 백커버 `INCOMPLETE` | `error/vision_incomplete`; `detail.cause`에 확인된 `application_restarted`, `inspection_stopped`, `frame_time_discontinuity`, `exit_confirmation_timeout`, `lighting_lost_product_boundary`, `product_boundary_unconfirmed`, `device_fault` 등. 보존 코드는 알려진 접두로 매핑하고 그 밖은 `unknown`. |
 | 백커버 runtime `FAULT` | `device.state`의 `error/vision_device_fault`(장치 문제) 또는 `error/vision_runtime_fault`(논리/품질 등). active cycle에 남겨진 INCOMPLETE와 같은 제품 판정으로 두 번 합산하지 않는다. `WAIT_*`, `IDLE`, `COVERING`, `WORK_RECORDED`, `EXIT_PENDING`, `LIGHTING_HOLD`, 런타임 `NG`는 상태 표시 자료. |

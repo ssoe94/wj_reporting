@@ -184,6 +184,12 @@ class DeviceView(FieldAPIView):
             return persist()
 
 
+def _require_stand_registration(station, rows):
+    # Legacy sender discovery is unchanged. The Stand has its own registered station.
+    if 'vision_stand' not in station.apps and any(row['app'] == 'vision_stand' for row in rows):
+        raise ContractError('station_denied', 403)
+
+
 class IngestView(DeviceView):
     def prepare(self, raw, payload):
         batch_id, timestamps = validate_ingest(payload)
@@ -192,6 +198,7 @@ class IngestView(DeviceView):
         return batch_id, timestamps, hashlib.sha256(raw).hexdigest()
 
     def persist(self, station, database_id, payload, prepared, received_at):
+        _require_stand_registration(station, payload['events'])
         batch_id, timestamps, raw_hash = prepared
         return _ingest(station, database_id, batch_id, raw_hash, payload['events'], timestamps, received_at)
 
@@ -244,5 +251,6 @@ class HeartbeatView(DeviceView):
         return validate_heartbeat(payload)
 
     def persist(self, station, database_id, payload, prepared, received_at):
+        _require_stand_registration(station, payload['apps'] + payload['devices'])
         heartbeat_id, client_at = prepared
         return _heartbeat(station, database_id, heartbeat_id, payload, client_at, received_at)

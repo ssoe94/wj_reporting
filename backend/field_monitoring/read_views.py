@@ -61,7 +61,7 @@ SEARCH_FIELDS = {
     'seen_before_reset': ('payload__detail__seen_before_reset', 4),
 }
 JOB_DETAIL_SLOTS = tuple(f'payload__detail__job_ids__{idx}' for idx in range(3))
-VISION_APPS = ('vision_backcover', 'vision_capture', 'vision_uv')
+VISION_APPS = ('vision_backcover', 'vision_capture', 'vision_uv', 'vision_stand')
 VISION_REVIEW_MODES = ('production', 'unknown', 'manual')
 VISION_CYCLE_REF = 'payload__ref__cycle_id'
 VISION_VERDICT = Q(result='ok', reason='occlusion_confirmed') | Q(result='ng', reason='operation_not_confirmed')
@@ -242,6 +242,7 @@ def _reread_overdue(events, now):
 def _collect_exceptions(stations, heartbeats, events, day, now, policies, add):
     production = events.filter(mode='production')
     exception_types = (Q(app='barcode', event_type='scan.recorded', result='ng')
+                       | Q(app='vision_stand', event_type='vision.cycle', result='ng')
                        | Q(app__in=VISION_APPS, event_type='operator.action', reason='vision_source_gap'))
     for event_type, reasons in RESULT_EXCEPTION_TYPES.items():
         exception_types |= Q(event_type=event_type, reason__in=reasons)

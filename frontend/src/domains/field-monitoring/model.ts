@@ -1,4 +1,4 @@
-export const FIELD_APPS = ['barcode', 'weigh_label', 'vision_backcover', 'vision_capture', 'vision_uv'] as const;
+export const FIELD_APPS = ['barcode', 'weigh_label', 'vision_backcover', 'vision_capture', 'vision_uv', 'vision_stand'] as const;
 export const FIELD_RESULTS = ['ok', 'ng', 'error', 'info'] as const;
 export const FIELD_MODES = ['production', 'test', 'demo', 'preview', 'manual', 'unknown'] as const;
 export const FIELD_LANES = ['A', 'B', 'W'] as const;
@@ -29,8 +29,8 @@ export function exceptionRecordFilters(day: string, station: string, filters: Re
 }
 
 
-export type WorkstationModule = 'barcode' | 'vision' | 'weigh' | 'companion';
-export type WorkstationPreset = 'barcode' | 'vision' | 'vision_barcode' | 'weigh' | 'vision_weigh' | 'custom';
+export type WorkstationModule = 'barcode' | 'vision' | 'weigh' | 'companion' | 'vision_stand';
+export type WorkstationPreset = 'barcode' | 'vision' | 'vision_barcode' | 'weigh' | 'vision_weigh' | 'stand_inspection' | 'custom';
 export type WorkstationConfig = {
   preset: WorkstationPreset;
   modules: WorkstationModule[];

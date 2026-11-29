@@ -16,9 +16,10 @@ from .production_context import station_assembly_parts
 
 PRESETS = {
     'barcode': ('barcode',), 'vision': ('vision',), 'vision_barcode': ('vision', 'barcode'),
-    'weigh': ('weigh',), 'vision_weigh': ('vision', 'weigh'), 'custom': (),
+    'weigh': ('weigh',), 'vision_weigh': ('vision', 'weigh'),
+    'stand_inspection': ('vision_stand',), 'custom': (),
 }
-MODULES = ('barcode', 'vision', 'weigh', 'companion')
+MODULES = ('barcode', 'vision', 'weigh', 'companion', 'vision_stand')
 CATALOG_LIMIT = 200
 
 
