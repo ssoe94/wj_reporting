@@ -1447,16 +1447,19 @@ section#new {
   font-weight: 700;
 }
 
-.assembly-calendar {
+.assembly-calendar.rdp-root {
   width: 100%;
   margin: 0;
   --rdp-accent-color: var(--wj-accent-strong);
   --rdp-accent-background-color: rgba(22, 143, 194, 0.12);
-  --rdp-day-height: 38px;
-  --rdp-day-width: 38px;
-  --rdp-day_button-border-radius: 11px;
-  --rdp-nav_button-height: 30px;
-  --rdp-nav_button-width: 30px;
+  --rdp-day-height: 34px;
+  --rdp-day-width: 32px;
+  --rdp-day_button-height: 30px;
+  --rdp-day_button-width: 30px;
+  --rdp-day_button-border-radius: 6px;
+  --rdp-nav_button-height: 28px;
+  --rdp-nav_button-width: 28px;
+  --rdp-disabled-opacity: 1;
 }
 
 .assembly-calendar .rdp-month,
@@ -1480,17 +1483,17 @@ section#new {
   top: 0;
   right: 0;
   gap: 0;
-  padding: 3px;
-  border: 1px solid var(--wj-border);
-  border-radius: 999px;
-  background: var(--wj-surface-solid);
-  box-shadow: var(--wj-shadow-soft);
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  box-shadow: none;
 }
 
 .assembly-calendar .rdp-button_previous,
 .assembly-calendar .rdp-button_next {
   border: 0;
-  border-radius: 999px;
+  border-radius: 5px;
   background: transparent;
   color: var(--wj-accent-strong);
   transition: background-color 150ms ease, color 150ms ease, transform 150ms ease;
@@ -1498,7 +1501,7 @@ section#new {
 
 .assembly-calendar .rdp-button_previous:hover,
 .assembly-calendar .rdp-button_next:hover {
-  background: var(--wj-accent-strong);
+  background: var(--wj-accent-soft);
   color: var(--wj-accent-strong);
 }
 
@@ -1527,29 +1530,64 @@ section#new {
 }
 
 .assembly-calendar .rdp-day_button {
+  position: relative;
+  margin: auto;
   border: 1px solid transparent;
-  color: var(--wj-muted);
-  font-size: 0.75rem;
+  color: var(--wj-text);
+  font-size: 0.875rem;
 }
 
 .assembly-calendar .assembly-calendar__has-data .rdp-day_button {
-  border-color: var(--wj-success-border);
-  background: var(--wj-success);
-  color: var(--wj-success);
-  font-weight: 700;
+  border-color: transparent;
+  background: transparent;
+  color: var(--wj-text);
+  font-weight: 600;
 }
 
-.assembly-calendar .rdp-selected .rdp-day_button {
+.assembly-calendar .assembly-calendar__has-data .rdp-day_button::after {
+  content: '';
+  position: absolute;
+  bottom: 1px;
+  left: calc(50% - 1.5px);
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: var(--wj-success);
+}
+
+.assembly-calendar .rdp-day_button:not(:disabled):hover {
+  background: var(--wj-accent-soft);
+}
+
+.assembly-calendar .rdp-day_button:focus-visible {
+  outline: 2px solid var(--wj-accent-strong);
+  outline-offset: 1px;
+}
+
+.assembly-calendar .rdp-selected .rdp-day_button,
+.assembly-calendar .rdp-selected .rdp-day_button:hover {
   border-color: var(--wj-accent-strong);
   background: var(--wj-accent-strong);
   color: var(--wj-on-accent);
+}
+
+.assembly-calendar .rdp-selected .rdp-day_button::after {
+  display: none;
 }
 
 .assembly-calendar .rdp-disabled .rdp-day_button {
   border-color: transparent;
   background: transparent;
   color: var(--wj-muted);
-  opacity: 0.42;
+  opacity: 0.65;
+}
+
+@media (pointer: coarse) {
+  .assembly-calendar.rdp-root {
+    --rdp-day-height: 38px;
+    --rdp-day_button-height: 34px;
+    --rdp-day_button-width: 32px;
+  }
 }
 
 .assembly-calendar-card__hint {

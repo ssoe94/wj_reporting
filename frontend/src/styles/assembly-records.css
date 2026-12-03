@@ -1,0 +1,40 @@
+.assembly-records-section--searchable .assembly-records-section__heading { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.assembly-records-section--searchable .assembly-records-section__intro { flex: 0 0 auto; }
+.assembly-records-section--searchable .assembly-records-section__intro p { display: none; }
+.assembly-records-search { display: flex; flex: 1 1 250px; align-items: center; min-width: 200px; min-height: 40px; gap: 8px; border: 1px solid var(--wj-border); border-radius: 6px; background: var(--wj-surface-solid); padding: 0 10px; color: var(--wj-muted); }
+.assembly-records-search:focus-within { outline: 2px solid var(--wj-accent-strong); outline-offset: 1px; }
+.assembly-records-search > svg { width: 17px; height: 17px; flex: none; }
+.assembly-records-search input { min-width: 0; width: 100%; border: 0; background: transparent; color: var(--wj-text); font-size: 14px; padding: 8px 0; outline: none; box-shadow: none; }
+.assembly-records-search input:focus { outline: none; box-shadow: none; }
+.assembly-records-search button { border: 0; background: transparent; color: var(--wj-muted); display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 4px; cursor: pointer; }
+.assembly-records-search button:hover { background: var(--wj-bg-strong); }
+.assembly-records-section--searchable .assembly-records-actions { display: flex; flex: 0 0 auto; width: auto; align-self: center; }
+.assembly-records-section--searchable .assembly-records-layout { grid-template-columns: minmax(0, 1fr) 256px; gap: 12px; align-items: start; }
+.assembly-records-section--searchable .assembly-records-sidebar { height: auto; }
+.assembly-records-section--searchable .assembly-calendar-card { height: auto; padding: 12px; }
+.assembly-records-section--searchable .assembly-calendar-card__icon { display: none; }
+.assembly-records-section--searchable .assembly-records-panel { min-height: 0; }
+.assembly-records-section--searchable .assembly-records-panel__header { min-height: 50px; padding: 8px 12px; gap: 8px; flex-wrap: wrap; }
+.assembly-records-section--searchable .assembly-records-panel__header h3 { font-size: 15px; }
+.assembly-records-section--searchable .assembly-records-panel__body { padding: 0; max-height: none; overflow: visible; }
+.assembly-records-scope { display: flex; align-items: center; gap: 6px; color: var(--wj-muted); font-size: 14px; cursor: pointer; }
+.assembly-records-scope input { accent-color: var(--wj-accent-strong); }
+.assembly-records-search-term { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.assembly-records-table-scroll { max-height: 520px; overflow: auto; }
+.assembly-records-table { width: 100%; border-collapse: collapse; font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.assembly-records-table th { position: sticky; top: 0; z-index: 1; background: var(--wj-success); color: var(--wj-on-accent); padding: 8px; font-size: 14px; font-weight: 650; text-align: right; }
+.assembly-records-table th:nth-child(-n+3) { text-align: left; }
+.assembly-records-table td { padding: 7px 8px; vertical-align: middle; }
+.assembly-records-table tfoot td { border-top: 1px solid var(--wj-border); background: var(--wj-success-bg); font-size: 13px; }
+.assembly-records-part-button { border: 0; background: transparent; color: var(--wj-accent-strong); display: inline-flex; align-items: center; gap: 5px; padding: 3px 0; font-size: 14px; font-weight: 650; cursor: pointer; }
+.assembly-records-part-button:hover { text-decoration: underline; }
+.assembly-records-part-button svg { opacity: .65; flex: none; }
+.assembly-records-pagination { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; padding: 9px 12px; color: var(--wj-muted); font-size: 14px; border-top: 1px solid var(--wj-border); }
+.assembly-records-pagination > div { display: flex; align-items: center; gap: 8px; }
+.assembly-records-pagination button { border: 1px solid var(--wj-border); border-radius: 5px; background: var(--wj-surface-solid); color: var(--wj-text); display: grid; place-items: center; width: 32px; height: 32px; cursor: pointer; }
+.assembly-records-pagination button:disabled { opacity: .4; cursor: default; }
+.assembly-records-status { display: flex; min-height: 140px; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 20px; color: var(--wj-muted); font-size: 14px; text-align: center; }
+.assembly-records-status p { margin: 0; }
+.assembly-records-status--error { color: var(--wj-danger); }
+@media (max-width: 1100px) { .assembly-records-section--searchable .assembly-records-layout { grid-template-columns: minmax(0, 1fr); } .assembly-records-section--searchable .assembly-records-sidebar { grid-row: auto; max-width: 320px; } }
+@media (max-width: 640px) { .assembly-records-section--searchable .assembly-records-section__heading { gap: 10px; } .assembly-records-section--searchable .assembly-records-section__intro { flex: 1 1 auto; } .assembly-records-search { flex-basis: 100%; order: 3; } .assembly-records-section--searchable .assembly-records-actions { gap: 5px; } .assembly-records-section--searchable .assembly-records-actions .ui-button { font-size: 12px; padding: 5px 7px; } .assembly-records-search-term { max-width: 160px; } }

@@ -1,0 +1,95 @@
+.assembly-part-analysis-dialog { position: relative; z-index: 100; color: var(--wj-text, #20344b); font-size: 14px; }
+.assembly-part-analysis-backdrop { position: fixed; inset: 0; background: rgb(15 29 46 / 45%); }
+.assembly-part-analysis-position { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; }
+.assembly-part-analysis-panel { width: min(1120px, calc(100vw - 32px)); max-height: 90vh; overflow-y: auto; background: var(--wj-surface-solid, #fff); border: 1px solid var(--wj-border, #dce3eb); border-radius: 16px; box-shadow: 0 20px 70px rgb(15 23 42 / 22%); }
+.assembly-part-analysis-header { display: flex; justify-content: space-between; gap: 16px; padding: 13px 24px 10px; border-bottom: 1px solid var(--wj-border, #e2e8f0); }
+.assembly-part-analysis-eyebrow { display: flex; align-items: center; gap: 7px; color: var(--wj-muted, #64748b); font-size: 13px; }
+.assembly-part-analysis-header h2 { margin: 5px 0 2px; font-size: 24px; line-height: 1.2; font-weight: 750; letter-spacing: -.5px; color: var(--wj-text, #20344b); }
+.assembly-part-analysis-header p { display: flex; gap: 8px; margin: 0; color: var(--wj-muted, #64748b); font-size: 12px; }
+.assembly-part-analysis-header p b { font-weight: 650; color: var(--wj-text, #20344b); }
+.assembly-part-analysis-close { display: grid; place-items: center; width: 34px; height: 34px; flex: none; border: 0; border-radius: 7px; background: transparent; color: var(--wj-muted, #64748b); cursor: pointer; }
+.assembly-part-analysis-close:hover { background: var(--wj-bg-strong, #edf2f7); }
+.assembly-part-analysis-close:focus-visible, .assembly-part-analysis-details summary:focus-visible, .assembly-part-analysis-formula summary:focus-visible { outline: 2px solid var(--wj-accent-strong, #315f9c); outline-offset: 3px; }
+.assembly-part-analysis-controls { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding: 10px 24px; background: var(--wj-surface-muted, #f5f7fa); }
+.assembly-part-analysis-similar { display: flex; align-items: center; gap: 7px; cursor: pointer; font-size: 14px; }
+.assembly-part-analysis-similar input { accent-color: var(--wj-info, #274c91); width: 15px; height: 15px; margin: 0; }
+.assembly-part-analysis-similar small { color: var(--wj-muted, #64748b); font-size: 11px; }
+.assembly-part-analysis-range { display: flex; margin: 0; padding: 0; gap: 2px; border: 0; }
+.assembly-part-analysis-range legend { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+.assembly-part-analysis-range label { position: relative; display: grid; place-items: center; min-width: 57px; height: 31px; border: 1px solid transparent; border-radius: 5px; color: var(--wj-muted, #64748b); cursor: pointer; font-size: 14px; }
+.assembly-part-analysis-range label.is-selected { border-color: var(--wj-border, #dce3eb); background: var(--wj-surface-solid, #fff); color: var(--wj-accent-strong, #315f9c); font-weight: 700; box-shadow: 0 1px 2px rgb(15 23 42 / 5%); }
+.assembly-part-analysis-range input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; }
+.assembly-part-analysis-range label:focus-within { outline: 2px solid var(--wj-accent-strong, #315f9c); outline-offset: 1px; }
+.assembly-part-analysis-included { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 24px 0; color: var(--wj-muted, #64748b); font-size: 11px; }
+.assembly-part-analysis-part-count { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--wj-border, #dce3eb); border-radius: 4px; padding: 2px 6px; color: var(--wj-text, #20344b); font-variant-numeric: tabular-nums; }
+.assembly-part-analysis-part-count b { color: var(--wj-accent-strong, #315f9c); }
+.assembly-part-analysis-stats { display: grid; grid-template-columns: repeat(4, 1fr); margin: 10px 24px 2px; padding-bottom: 10px; border-bottom: 1px solid var(--wj-border, #e2e8f0); }
+.assembly-part-analysis-stats > div { padding: 0 20px; border-right: 1px solid var(--wj-border, #e2e8f0); }
+.assembly-part-analysis-stats > div:first-child { padding-left: 0; }
+.assembly-part-analysis-stats > div:last-child { border: 0; }
+.assembly-part-analysis-stats > div > span { display: block; margin-bottom: 2px; color: var(--wj-muted, #64748b); font-size: 12px; }
+.assembly-part-analysis-stats strong { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; letter-spacing: -.7px; line-height: 1.3; }
+.assembly-part-analysis-stats strong small { margin-left: 5px; font-size: 12px; font-weight: 450; color: var(--wj-muted, #64748b); letter-spacing: 0; }
+.assembly-part-analysis-stats .is-uph strong { color: var(--wj-info, #274c91); }
+.assembly-part-analysis-stats .is-good strong { color: var(--wj-success, #487c72); }
+.assembly-part-analysis-stats .is-below strong { color: var(--wj-warning, #9b741e); }
+.assembly-part-analysis-stats .is-defect strong { color: var(--wj-danger, #b42332); }
+.assembly-part-analysis-trend { padding: 12px 24px 0; }
+.assembly-part-analysis-section-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 5px; }
+.assembly-part-analysis-section-heading h3 { margin: 0; font-size: 14px; font-weight: 650; color: var(--wj-text, #20344b); }
+.assembly-part-analysis-legend { display: flex; gap: 14px; font-size: 11px; color: var(--wj-muted, #64748b); }
+.assembly-part-analysis-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.assembly-part-analysis-legend i { display: inline-block; width: 14px; height: 3px; background: var(--wj-info, #274c91); }
+.assembly-part-analysis-legend .is-bar { width: 9px; height: 9px; border-radius: 1px; background: var(--wj-info, #274c91); opacity: .3; }
+.assembly-part-analysis-main-chart { height: 150px; }
+.assembly-part-analysis-chart-caption { display: flex; justify-content: space-between; margin: -3px 4px 0 10px; font-size: 10px; color: var(--wj-muted, #64748b); }
+.assembly-part-analysis-rate-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; padding: 13px 24px 12px; }
+.assembly-part-analysis-rate-charts > section { min-width: 0; padding-top: 11px; border-top: 1px solid var(--wj-border, #e2e8f0); }
+.assembly-part-analysis-target { color: var(--wj-muted, #64748b); font-size: 10px; }
+.assembly-part-analysis-small-chart { height: 105px; }
+.assembly-part-analysis-tooltip { min-width: 165px; padding: 10px 12px; border: 1px solid var(--wj-border, #dce3eb); border-radius: 7px; background: var(--wj-surface-solid, #fff); box-shadow: 0 3px 14px rgb(15 23 42 / 12%); font-size: 12px; }
+.assembly-part-analysis-tooltip > strong, .assembly-part-analysis-tooltip > span, .assembly-part-analysis-tooltip small { display: block; }
+.assembly-part-analysis-tooltip > span { color: var(--wj-muted, #64748b); font-size: 11px; margin: 2px 0 6px; }
+.assembly-part-analysis-tooltip > div { display: flex; justify-content: space-between; gap: 20px; margin: 2px 0; }
+.assembly-part-analysis-tooltip i { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 1px; }
+.assembly-part-analysis-tooltip small { margin-top: 7px; padding-top: 5px; border-top: 1px solid var(--wj-border, #e2e8f0); color: var(--wj-muted, #64748b); font-size: 10px; }
+.assembly-part-analysis-details { margin: 0 24px; border-top: 1px solid var(--wj-border, #e2e8f0); }
+.assembly-part-analysis-details summary { display: flex; align-items: center; justify-content: space-between; padding: 11px 0; cursor: pointer; font-size: 14px; font-weight: 600; list-style: none; }
+.assembly-part-analysis-details summary::-webkit-details-marker { display: none; }
+.assembly-part-analysis-details summary small { margin-left: 8px; font-size: 11px; font-weight: 450; color: var(--wj-muted, #64748b); }
+.assembly-part-analysis-details[open] summary svg { transform: rotate(180deg); }
+.assembly-part-analysis-table-scroll { max-height: 300px; overflow: auto; border: 1px solid var(--wj-border, #e2e8f0); border-radius: 5px; }
+.assembly-part-analysis-table-scroll table { width: 100%; border-collapse: collapse; font-size: 14px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.assembly-part-analysis-table-scroll th { position: sticky; top: 0; background: var(--wj-bg-strong, #edf2f7); font-weight: 600; }
+.assembly-part-analysis-table-scroll th, .assembly-part-analysis-table-scroll td { padding: 7px 9px; border-bottom: 1px solid var(--wj-border, #e2e8f0); text-align: right; }
+.assembly-part-analysis-table-scroll th:nth-child(-n+3), .assembly-part-analysis-table-scroll td:nth-child(-n+3) { text-align: left; }
+.assembly-part-analysis-formula { padding: 1px 24px 12px; color: var(--wj-muted, #64748b); font-size: 11px; }
+.assembly-part-analysis-formula summary { cursor: pointer; width: fit-content; }
+.assembly-part-analysis-formula p { margin: 6px 0 0; max-width: 900px; line-height: 1.6; }
+.assembly-part-analysis-empty { padding: 60px 24px; text-align: center; color: var(--wj-muted, #64748b); }
+@media (max-width: 650px) {
+  .assembly-part-analysis-header { padding: 16px; }
+  .assembly-part-analysis-header h2 { font-size: 21px; }
+  .assembly-part-analysis-controls { padding: 10px 16px; flex-wrap: wrap; gap: 8px; }
+  .assembly-part-analysis-included { padding-inline: 16px; }
+  .assembly-part-analysis-stats { margin: 12px 16px 0; grid-template-columns: 1fr 1fr; gap: 12px 0; }
+  .assembly-part-analysis-stats > div { padding: 0 12px; }
+  .assembly-part-analysis-stats > div:nth-child(odd) { padding-left: 0; }
+  .assembly-part-analysis-stats > div:nth-child(even) { border: 0; }
+  .assembly-part-analysis-stats strong { font-size: 24px; }
+  .assembly-part-analysis-trend { padding-inline: 12px; }
+  .assembly-part-analysis-rate-charts { padding-inline: 12px; grid-template-columns: 1fr; gap: 10px; }
+  .assembly-part-analysis-small-chart { height: 130px; }
+  .assembly-part-analysis-details { margin-inline: 16px; }
+  .assembly-part-analysis-formula { padding-inline: 16px; }
+}
+.assembly-part-analysis-state { min-height: 280px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; padding: 24px; color: var(--wj-muted, #64748b); }
+.assembly-part-analysis-state p { margin: 0; }
+.assembly-part-analysis-state.is-error > svg { color: var(--wj-danger, #b42332); }
+.assembly-part-analysis-state button { padding: 7px 14px; border: 1px solid var(--wj-control-border, #7c8993); border-radius: 6px; color: var(--wj-text, #20344b); background: var(--wj-surface-solid, #fff); cursor: pointer; }
+.assembly-part-analysis-state button:hover { background: var(--wj-bg-strong, #edf2f7); }
+.assembly-part-analysis-state button:focus-visible { outline: 2px solid var(--wj-accent-strong, #315f9c); outline-offset: 3px; }
+@media (prefers-contrast: more) {
+  .assembly-part-analysis-panel { border-color: var(--wj-text, #20344b); }
+  .assembly-part-analysis-range label.is-selected { border-color: var(--wj-text, #20344b); }
+}

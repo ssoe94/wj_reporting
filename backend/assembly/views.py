@@ -3,6 +3,7 @@ from rest_framework.decorators import action
 from rest_framework import status
 from rest_framework.response import Response
 from .models import AssemblyReport, DefectHistory
+from .performance import performance_payload
 from .serializers import (
     AssemblyReportSerializer,
 )
@@ -29,6 +30,8 @@ class AssemblyReportViewSet(viewsets.ModelViewSet):
     # 주의: 계산 필드는 정렬 대상에서 제외 (DB 필드만 허용)
     ordering_fields = ['date', 'line_no', 'model', 'part_no', 'plan_qty', 'actual_qty', 'total_time', 'idle_time']
     search_fields = ['line_no', 'model', 'part_no', 'note']
+    # Stable boundaries for record search pagination, including identical date/line/model rows.
+    ordering = ['-date', 'line_no', 'model', '-id']
 
     @action(detail=False, methods=['get'], url_path='trend-data')
     def trend_data(self, request):
@@ -277,13 +280,36 @@ class AssemblyReportViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'], url_path='historical-performance')
     def historical_performance(self, request):
-        """Part No. 앞자리 9자리 기준 가공 생산 기록 히스토리 조회"""
+        """Explicit exact/similar mode; preserve the legacy prefix array contract."""
+        params = request.query_params
+        if 'part_no' in params:
+            part_no = params.get('part_no', '').strip().upper()
+            similar = params.get('include_similar', 'false')
+            limit = params.get('limit', '100')
+            if ('part_prefix' in params or not part_no or len(part_no) > 100
+                    or similar not in ('false', 'true') or limit not in ('20', '50', '100')
+                    or any(len(params.getlist(key)) != 1 for key in ('part_no', 'include_similar', 'limit') if key in params)):
+                return Response({'detail': 'Invalid part_no, include_similar or limit.'}, status=400)
+            include_similar = similar == 'true'
+            limit = int(limit)
+            queryset = self.get_queryset()
+            if include_similar:
+                queryset = queryset.filter(part_no__startswith=part_no[:9])
+            else:
+                queryset = queryset.filter(part_no=part_no)
+            reports = queryset.order_by('-date', '-id')[:limit]
+            return Response(performance_payload(
+                reports, part_no=part_no, include_similar=include_similar, limit=limit,
+            ))
+
+        if 'include_similar' in params or 'limit' in params:
+            return Response({'detail': 'part_no is required for analysis options.'}, status=400)
         part_prefix = request.query_params.get('part_prefix')
         if not part_prefix:
             return Response({'detail': 'part_prefix 파라미터가 필요합니다.'}, status=400)
 
         # Part No. 앞자리 9자리로 필터링하여 최근 20개 기록 조회
-        queryset = AssemblyReport.objects.filter(
+        queryset = self.get_queryset().filter(
             part_no__startswith=part_prefix[:9]
         ).order_by('-date', '-id')[:20]
 
