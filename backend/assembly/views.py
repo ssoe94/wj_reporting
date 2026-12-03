@@ -297,7 +297,12 @@ class AssemblyReportViewSet(viewsets.ModelViewSet):
                 queryset = queryset.filter(part_no__startswith=part_no[:9])
             else:
                 queryset = queryset.filter(part_no=part_no)
-            reports = queryset.order_by('-date', '-id')[:limit]
+            # Avoid loading per-defect JSON details for the bounded chart projection.
+            reports = queryset.only(
+                'id', 'date', 'line_no', 'part_no', 'model', 'plan_qty', 'actual_qty',
+                'injection_defect', 'outsourcing_defect', 'processing_defect',
+                'operation_time', 'workers', 'note',
+            ).order_by('-date', '-id')[:limit]
             return Response(performance_payload(
                 reports, part_no=part_no, include_similar=include_similar, limit=limit,
             ))
