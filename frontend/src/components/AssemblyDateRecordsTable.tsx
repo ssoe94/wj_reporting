@@ -9,61 +9,35 @@ import { toast } from 'react-toastify';
 import { useQueryClient } from '@tanstack/react-query';
 import dayjs from 'dayjs';
 import { useLang } from '../i18n';
-import { Tag, Percent, Gauge } from 'lucide-react';
-import AssemblyHistoricalPerformanceModal from './AssemblyHistoricalPerformanceModal';
+import { Tag, Percent, Gauge, ChartNoAxesCombined, ChevronLeft, ChevronRight } from 'lucide-react';
+import AssemblyPartAnalysisModal from './AssemblyPartAnalysisModal';
+import { assemblyTotalDefects } from '../domains/assembly/record-query';
 
 interface Props {
-  date: string; // YYYY-MM-DD
+  date?: string; // Omitted for all-date search.
+  search?: string;
+  queryPending?: boolean;
+  onClearSearch?: () => void;
 }
 
-export default function AssemblyDateRecordsTable({ date }: Props) {
-  const { t } = useLang();
-  const { data: reportsData, isLoading, isFetching } = useAssemblyReports({ date });
+export default function AssemblyDateRecordsTable({ date, search, queryPending = false, onClearSearch }: Props) {
+  const { t, lang } = useLang();
+  const [page, setPage] = useState(1);
+  const showDate = !date;
+  const { data: reportsData, isLoading, isFetching, isPlaceholderData, isError, refetch } = useAssemblyReports(
+    { date, search, page }, { keepPreviousData: false, enabled: !queryPending },
+  );
   const [detail, setDetail] = useState<AssemblyReport | null>(null);
   const [editing, setEditing] = useState(false);
   const [loadingEdit, setLoadingEdit] = useState(false);
   const [editingData, setEditingData] = useState<AssemblyReport | null>(null);
-  const [showHistoricalModal, setShowHistoricalModal] = useState(false);
-  const [selectedPartPrefix, setSelectedPartPrefix] = useState('');
+  const [analysisPartNo, setAnalysisPartNo] = useState<string | null>(null);
   const queryClient = useQueryClient();
 
-  const SkeletonRow = () => (
-    <tr className="animate-pulse">
-      <td className="px-2 py-1"><div className="h-4 bg-[var(--wj-bg-strong)] rounded"></div></td>
-      <td className="px-2 py-1"><div className="h-4 bg-[var(--wj-bg-strong)] rounded"></div></td>
-      <td className="px-2 py-1"><div className="h-4 bg-[var(--wj-bg-strong)] rounded"></div></td>
-      <td className="px-2 py-1"><div className="h-4 bg-[var(--wj-bg-strong)] rounded"></div></td>
-      <td className="px-2 py-1"><div className="h-4 bg-[var(--wj-bg-strong)] rounded"></div></td>
-      <td className="px-2 py-1"><div className="h-4 bg-[var(--wj-bg-strong)] rounded"></div></td>
-      <td className="px-2 py-1"><div className="h-4 bg-[var(--wj-bg-strong)] rounded"></div></td>
-      <td className="px-2 py-1"><div className="h-4 bg-[var(--wj-bg-strong)] rounded"></div></td>
-      <td className="px-2 py-1"><div className="h-4 bg-[var(--wj-bg-strong)] rounded"></div></td>
-    </tr>
-  );
-
   const SkeletonTable = () => (
-    <table className="min-w-full text-sm rounded-md border-separate border-spacing-0 mt-4">
-      <thead className="bg-[var(--wj-success)] text-[var(--wj-on-accent)]">
-        <tr>
-          <th className="px-2 py-1">{t('assembly_line_no')}</th>
-          <th className="px-2 py-1">{t('model')}</th>
-          <th className="px-2 py-1">{t('part_no')}</th>
-          <th className="px-2 py-1">{t('assembly_plan_qty')}</th>
-          <th className="px-2 py-1">{t('assembly_actual_qty')}</th>
-          <th className="px-2 py-1">{t('assembly_defect_qty')}</th>
-          <th className="px-2 py-1">{t('achievement_rate')}</th>
-          <th className="px-2 py-1">{t('defect_rate')}</th>
-          <th className="px-2 py-1">{t('uph')}</th>
-        </tr>
-      </thead>
-      <tbody>
-        <SkeletonRow />
-        <SkeletonRow />
-        <SkeletonRow />
-        <SkeletonRow />
-        <SkeletonRow />
-      </tbody>
-    </table>
+    <div className="assembly-records-status" role="status" aria-busy="true">
+      <p>{lang === 'zh' ? '正在查询生产记录…' : '생산 기록을 조회하고 있습니다…'}</p>
+    </div>
   );
 
   const safeNumber = (value: unknown): number => {
@@ -80,118 +54,22 @@ export default function AssemblyDateRecordsTable({ date }: Props) {
   type EnrichedReport = AssemblyReport & { __totalDefectQty: number; __defectRate: number };
 
   const enrichedList = useMemo<Array<EnrichedReport>>(() => {
-    const reports = reportsData?.results || [];
-    // The useAssemblyReports hook already filters by date, so no need to filter again here.
-    // The 'reports' variable already contains only reports for the given 'date'.
+    // Preserve the server's deterministic ordering and page boundary.
+    return (reportsData?.results ?? []).map(report => {
+      const totalDefectQty = assemblyTotalDefects(report);
+      const denominator = safeNumber(report.actual_qty) + totalDefectQty;
+      const defectRate = report.defect_rate !== undefined && report.defect_rate !== null
+        ? safeNumber(report.defect_rate)
+        : denominator > 0 ? Math.round(totalDefectQty / denominator * 1000) / 10 : 0;
+      return { ...report, __totalDefectQty: totalDefectQty, __defectRate: defectRate };
+    });
+  }, [reportsData]);
 
-    const getIncomingDefectsInner = (report: AssemblyReport) => {
-      const direct = safeNumber((report as any)?.incoming_defect_qty);
-      if (direct > 0) return direct;
-      if (report.incoming_defects_detail) {
-        return Object.values(report.incoming_defects_detail).reduce<number>((sum, value) => sum + safeNumber(value), 0);
-      }
-      return 0;
-    };
-
-    const getProcessingDefectsInner = (report: AssemblyReport) => {
-      const direct = safeNumber(report.processing_defect);
-      if (direct > 0) return direct;
-      const dynamic = (report as any)?.processing_defects_dynamic;
-      if (Array.isArray(dynamic)) {
-        return dynamic.reduce<number>((sum, item) => sum + safeNumber(item?.quantity), 0);
-      }
-      return 0;
-    };
-
-    const getOutsourcingDefectsInner = (report: AssemblyReport) => {
-      const direct = safeNumber(report.outsourcing_defect);
-      if (direct > 0) return direct;
-      const dynamic = (report as any)?.outsourcing_defects_dynamic;
-      if (Array.isArray(dynamic)) {
-        return dynamic.reduce<number>((sum, item) => sum + safeNumber(item?.quantity), 0);
-      }
-      return 0;
-    };
-
-    const getTotalDefectQtyInner = (report: AssemblyReport) => {
-      const totalFromServer = safeNumber(report.total_defect_qty);
-      if (totalFromServer > 0) return totalFromServer;
-      const injection = safeNumber(report.injection_defect);
-      const processing = getProcessingDefectsInner(report);
-      const outsourcing = getOutsourcingDefectsInner(report);
-      const incoming = getIncomingDefectsInner(report);
-      return injection + processing + outsourcing + incoming;
-    };
-
-    const getDefectRateInner = (report: AssemblyReport, totalDefectQty: number) => {
-      const rateFromServer = safeNumber(report.defect_rate);
-      if (rateFromServer > 0) return rateFromServer;
-      const actualQty = safeNumber((report as any)?.actual_qty);
-      const denominator = actualQty + totalDefectQty;
-      if (denominator <= 0) return 0;
-      return Math.round((totalDefectQty / denominator) * 1000) / 10; // 소수 첫째자리 반올림
-    };
-
-    const list = reports
-      .filter((r: AssemblyReport) => r.date === date)
-      .map((report: AssemblyReport): EnrichedReport => {
-        const totalDefectQty = getTotalDefectQtyInner(report);
-        const defectRate = getDefectRateInner(report, totalDefectQty);
-        return {
-          ...report,
-          __totalDefectQty: totalDefectQty,
-          __defectRate: defectRate,
-        };
-      })
-      .sort((a: EnrichedReport, b: EnrichedReport) => {
-        if (a.line_no !== b.line_no) return (a.line_no || '').localeCompare(b.line_no || '');
-        return (a.start_datetime || '').localeCompare(b.start_datetime || '');
-      });
-    return list;
-  }, [reportsData, date]);
-
-  const getIncomingDefects = (report: AssemblyReport) => {
-    const direct = safeNumber((report as any)?.incoming_defect_qty);
-    if (direct > 0) return direct;
-    if (report.incoming_defects_detail) {
-      return Object.values(report.incoming_defects_detail).reduce<number>((sum, value) => sum + safeNumber(value), 0);
-    }
-    return 0;
-  };
-
-  const getProcessingDefects = (report: AssemblyReport) => {
-    const direct = safeNumber(report.processing_defect);
-    if (direct > 0) return direct;
-    const dynamic = (report as any)?.processing_defects_dynamic;
-    if (Array.isArray(dynamic)) {
-      return dynamic.reduce<number>((sum, item) => sum + safeNumber(item?.quantity), 0);
-    }
-    return 0;
-  };
-
-  const getOutsourcingDefects = (report: AssemblyReport) => {
-    const direct = safeNumber(report.outsourcing_defect);
-    if (direct > 0) return direct;
-    const dynamic = (report as any)?.outsourcing_defects_dynamic;
-    if (Array.isArray(dynamic)) {
-      return dynamic.reduce<number>((sum, item) => sum + safeNumber(item?.quantity), 0);
-    }
-    return 0;
-  };
-
-  const getTotalDefectQty = (report: AssemblyReport) => {
-    const totalFromServer = safeNumber(report.total_defect_qty);
-    if (totalFromServer > 0) return totalFromServer;
-    const injection = safeNumber(report.injection_defect);
-    const processing = getProcessingDefects(report);
-    const outsourcing = getOutsourcingDefects(report);
-    const incoming = getIncomingDefects(report);
-    return injection + processing + outsourcing + incoming;
-  };
+  const getTotalDefectQty = assemblyTotalDefects;
 
   const getDefectRate = (report: AssemblyReport, totalDefectQty: number) => {
     const rateFromServer = safeNumber(report.defect_rate);
-    if (rateFromServer > 0) return rateFromServer;
+    if (report.defect_rate !== undefined && report.defect_rate !== null) return rateFromServer;
     const actualQty = safeNumber((report as any)?.actual_qty);
     const denominator = actualQty + totalDefectQty;
     if (denominator <= 0) return 0;
@@ -205,6 +83,7 @@ export default function AssemblyDateRecordsTable({ date }: Props) {
       toast.success(t('update_success'));
       queryClient.invalidateQueries({ queryKey: ['assembly-reports'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-report-dates'] });
       setEditing(false);
       setDetail(null);
     } catch {
@@ -218,8 +97,10 @@ export default function AssemblyDateRecordsTable({ date }: Props) {
     try {
       await api.delete(`/assembly/reports/${detail.id}/`);
       toast.success(t('delete_success'));
+      if (page > 1 && enrichedList.length === 1) setPage(page - 1);
       queryClient.invalidateQueries({ queryKey: ['assembly-reports'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-summary'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-report-dates'] });
       setDetail(null);
     } catch {
       toast.error(t('delete_fail'));
@@ -233,21 +114,23 @@ export default function AssemblyDateRecordsTable({ date }: Props) {
     if (report.injection_defect > 0) parts.push(`${t('assembly_injection_defect')}: ${report.injection_defect}`);
     if (report.outsourcing_defect > 0) parts.push(`${t('assembly_outsourcing_defect')}: ${report.outsourcing_defect}`);
     if (report.processing_defect > 0) parts.push(`${t('assembly_processing_defect')}: ${report.processing_defect}`);
-    const incoming = getIncomingDefects(report as AssemblyReport);
-    if (incoming > 0) parts.push(`${t('assembly_incoming_defect') || 'Incoming'}: ${incoming}`);
     return `${total} (${parts.join(', ')})`;
   };
 
   // Part No. 클릭 핸들러
   const handlePartNoClick = (partNo: string, event: React.MouseEvent) => {
     event.stopPropagation(); // 테이블 행 클릭 이벤트 방지
-    setSelectedPartPrefix(partNo);
-    setShowHistoricalModal(true);
+    if (partNo.trim()) setAnalysisPartNo(partNo);
   };
 
-  if (!date) return null;
-  if (isLoading || isFetching) return <SkeletonTable />;
-  if (!enrichedList.length) return <p className="text-[var(--wj-muted)] text-sm">{t('no_data')}</p>;
+  if (queryPending || isLoading || isPlaceholderData) return <SkeletonTable />;
+  if (isError) return <div className="assembly-records-status assembly-records-status--error" role="alert"><p>{lang === 'zh' ? '无法加载生产记录。' : '생산 기록을 불러오지 못했습니다.'}</p><Button variant="secondary" onClick={() => refetch()}>{lang === 'zh' ? '重试' : '다시 시도'}</Button>{page > 1 ? <Button variant="secondary" onClick={() => setPage(page - 1)}>{lang === 'zh' ? '上一页' : '이전 페이지'}</Button> : null}</div>;
+  if (!enrichedList.length) return <div className="assembly-records-status" role="status"><p>{search ? (lang === 'zh' ? '没有匹配的生产记录。' : '일치하는 생산 기록이 없습니다.') : t('no_data')}</p>{search && onClearSearch ? <Button variant="secondary" onClick={onClearSearch}>{lang === 'zh' ? '清除搜索' : '검색 초기화'}</Button> : null}</div>;
+
+  const count = reportsData?.count ?? enrichedList.length;
+  const pageCount = Math.max(1, Math.ceil(count / 100));
+  const paginated = count > enrichedList.length;
+
 
   const totalPlan = enrichedList.reduce((sum: number, r) => sum + (r.plan_qty || 0), 0);
   const totalActual = enrichedList.reduce((sum: number, r) => sum + (r.actual_qty || 0), 0);
@@ -259,9 +142,11 @@ export default function AssemblyDateRecordsTable({ date }: Props) {
 
   return (
     <>
-      <table className="min-w-full text-sm rounded-md border-separate border-spacing-0 mt-4">
+      <div className="assembly-records-table-scroll" aria-busy={isFetching}>
+      <table className="assembly-records-table">
         <thead className="bg-[var(--wj-success)] text-[var(--wj-on-accent)]">
           <tr>
+            {showDate ? <th>{lang === 'zh' ? '生产日期' : '생산일'}</th> : null}
             <th className="px-2 py-1">{t('assembly_line_no')}</th>
             <th className="px-2 py-1">{t('model')}</th>
             <th className="px-2 py-1">{t('part_no')}</th>
@@ -270,6 +155,7 @@ export default function AssemblyDateRecordsTable({ date }: Props) {
             <th className="px-2 py-1">{t('assembly_defect_qty')}</th>
             <th className="px-2 py-1">{t('achievement_rate')}</th>
             <th className="px-2 py-1">{t('defect_rate')}</th>
+            <th>{lang === 'zh' ? '投入人数' : '투입인원'}</th>
             <th className="px-2 py-1">{t('uph')}</th>
           </tr>
         </thead>
@@ -279,10 +165,13 @@ export default function AssemblyDateRecordsTable({ date }: Props) {
               key={r.id}
               className="border-t border-[var(--wj-border)] last:border-b-0 hover:bg-[var(--wj-success-bg)] cursor-pointer"
               onClick={() => { setDetail(r); setEditing(false); }}
+              tabIndex={0}
+              onKeyDown={event => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setDetail(r); setEditing(false); } }}
             >
+              {showDate ? <td>{r.date}</td> : null}
               <td className="px-2 py-1 text-center">{r.line_no}</td>
               <td className="px-2 py-1">{r.model}</td>
-              <td className="px-2 py-1 text-center">{r.part_no}</td>
+              <td className="px-2 py-1 text-center"><button type="button" className="assembly-records-part-button" onClick={event => handlePartNoClick(r.part_no, event)} aria-label={`${r.part_no} ${lang === 'zh' ? '生产分析' : '생산 분석'}`}>{r.part_no}<ChartNoAxesCombined size={14} aria-hidden="true" /></button></td>
               <td className="px-2 py-1 text-right">{r.plan_qty?.toLocaleString()}</td>
               <td className="px-2 py-1 text-right">{r.actual_qty?.toLocaleString()}</td>
               <td className="px-2 py-1 text-right" title={formatDefectInfo(r)}>
@@ -298,6 +187,7 @@ export default function AssemblyDateRecordsTable({ date }: Props) {
                   {`${(r.__defectRate || 0).toFixed(1)}%`}
                 </span>
               </td>
+              <td className="px-2 py-1 text-right">{r.workers ?? '—'}</td>
               <td className="px-2 py-1 text-right">
                 {(() => {
                   const uph = r.uph || 0;
@@ -314,16 +204,21 @@ export default function AssemblyDateRecordsTable({ date }: Props) {
         </tbody>
         <tfoot className="bg-[var(--wj-success-bg)] font-semibold">
           <tr>
-            <td className="px-2 py-1 text-center" colSpan={3}>{t('sum')}</td>
+            <td className="px-2 py-1 text-center" colSpan={showDate ? 4 : 3}>{paginated ? (lang === 'zh' ? '本页合计' : '현재 페이지 합계') : t('sum')}</td>
             <td className="px-2 py-1 text-right">{totalPlan.toLocaleString()}</td>
             <td className="px-2 py-1 text-right">{totalActual.toLocaleString()}</td>
             <td className="px-2 py-1 text-right">{totalDefect.toLocaleString()}</td>
-            <td className="px-2 py-1 text-right" colSpan={3}>
+            <td className="px-2 py-1 text-right" colSpan={4}>
               {t('achievement_rate')}: {achievementRate.toFixed(1)}% / {t('defect_rate')}: {totalDefectRate.toFixed(1)}%
             </td>
           </tr>
         </tfoot>
       </table>
+      </div>
+      <div className="assembly-records-pagination">
+        <span>{((page - 1) * 100 + 1).toLocaleString()}–{((page - 1) * 100 + enrichedList.length).toLocaleString()} / {count.toLocaleString()}{lang === 'zh' ? ' 条' : '건'}</span>
+        <div><button type="button" disabled={!reportsData?.previous || isFetching} onClick={() => setPage(value => Math.max(1, value - 1))} aria-label={lang === 'zh' ? '上一页' : '이전 페이지'}><ChevronLeft size={17} /></button><span>{page} / {pageCount}</span><button type="button" disabled={!reportsData?.next || isFetching} onClick={() => setPage(value => value + 1)} aria-label={lang === 'zh' ? '下一页' : '다음 페이지'}><ChevronRight size={17} /></button></div>
+      </div>
 
       {detail && (
         <Dialog open={!!detail} onClose={() => setDetail(null)} className="fixed inset-0 z-50 flex items-center justify-center">
@@ -571,12 +466,7 @@ export default function AssemblyDateRecordsTable({ date }: Props) {
         </Dialog>
       )}
 
-      {/* Historical Performance Modal */}
-      <AssemblyHistoricalPerformanceModal
-        isOpen={showHistoricalModal}
-        onClose={() => setShowHistoricalModal(false)}
-        partPrefix={selectedPartPrefix}
-      />
+      <AssemblyPartAnalysisModal partNo={analysisPartNo} onClose={() => setAnalysisPartNo(null)} />
     </>
   );
 }

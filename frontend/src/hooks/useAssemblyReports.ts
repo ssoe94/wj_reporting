@@ -34,10 +34,13 @@ const normalizeAssemblyPage = (value: unknown): AssemblyReportListResponse => {
   return emptyAssemblyPage();
 };
 
-export const useAssemblyReports = (filters: AssemblyReportFilters = {}) => {
+export const useAssemblyReports = (
+  filters: AssemblyReportFilters = {},
+  options: { keepPreviousData?: boolean; enabled?: boolean } = {},
+) => {
   return useQuery<AssemblyReportListResponse>({
     queryKey: ['assembly-reports', filters],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       const params = new URLSearchParams();
       Object.entries(filters).forEach(([key, value]) => {
         if (value !== undefined && value !== '') {
@@ -45,12 +48,13 @@ export const useAssemblyReports = (filters: AssemblyReportFilters = {}) => {
         }
       });
 
-      const response = await api.get<AssemblyReportListResponse>(`/assembly/reports/?${params}`);
+      const response = await api.get<AssemblyReportListResponse>(`/assembly/reports/?${params}`, { signal });
       return normalizeAssemblyPage(response.data);
     },
     staleTime: 60_000,
     gcTime: 5 * 60_000,
-    placeholderData: (previousData) => previousData,
+    placeholderData: options.keepPreviousData === false ? undefined : (previousData) => previousData,
+    enabled: options.enabled,
     refetchOnWindowFocus: false,
   });
 };
