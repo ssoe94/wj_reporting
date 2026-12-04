@@ -9,7 +9,7 @@
 .assembly-records-search button { border: 0; background: transparent; color: var(--wj-muted); display: grid; place-items: center; width: 28px; height: 28px; flex: none; border-radius: 4px; cursor: pointer; }
 .assembly-records-search button:hover { background: var(--wj-bg-strong); }
 .assembly-records-section--searchable .assembly-records-actions { display: flex; flex: 0 0 auto; width: auto; align-self: center; }
-.assembly-records-section--searchable .assembly-records-layout { grid-template-columns: minmax(0, 1fr) 256px; gap: 12px; align-items: start; }
+.assembly-records-section--searchable .assembly-records-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
 .assembly-records-section--searchable .assembly-records-sidebar { height: auto; }
 .assembly-records-section--searchable .assembly-calendar-card { height: auto; padding: 12px; }
 .assembly-records-section--searchable .assembly-calendar-card__icon { display: none; }
@@ -36,5 +36,99 @@
 .assembly-records-status { display: flex; min-height: 140px; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 20px; color: var(--wj-muted); font-size: 14px; text-align: center; }
 .assembly-records-status p { margin: 0; }
 .assembly-records-status--error { color: var(--wj-danger); }
-@media (max-width: 1100px) { .assembly-records-section--searchable .assembly-records-layout { grid-template-columns: minmax(0, 1fr); } .assembly-records-section--searchable .assembly-records-sidebar { grid-row: auto; max-width: 320px; } }
 @media (max-width: 640px) { .assembly-records-section--searchable .assembly-records-section__heading { gap: 10px; } .assembly-records-section--searchable .assembly-records-section__intro { flex: 1 1 auto; } .assembly-records-search { flex-basis: 100%; order: 3; } .assembly-records-section--searchable .assembly-records-actions { gap: 5px; } .assembly-records-section--searchable .assembly-records-actions .ui-button { font-size: 12px; padding: 5px 7px; } .assembly-records-search-term { max-width: 160px; } }
+
+/* Records overview: the calendar shares the compact chart row so the table owns the content width. */
+.assembly-page { max-width: 1880px; }
+.assembly-records-section--searchable { padding: 0 0 24px; gap: 12px; }
+.assembly-records-controls { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; }
+.assembly-records-controls h2 { margin: 0; font-size: 22px; font-weight: 730; letter-spacing: -.5px; color: var(--wj-text); }
+.assembly-records-date-actions { display: flex; align-items: center; gap: 6px; }
+.assembly-records-date-actions > button, .assembly-records-date-button { min-height: 32px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 5px 9px; border-radius: 5px; color: var(--wj-muted); font-size: 14px; background: transparent; border: 1px solid transparent; cursor: pointer; white-space: nowrap; }
+.assembly-records-date-actions > button:disabled, .assembly-records-date-button:disabled { opacity: .45; cursor: default; }
+.assembly-records-date-actions .assembly-records-date-button { background: var(--wj-surface-solid); border-color: var(--wj-border); color: var(--wj-text); }
+.assembly-records-date-picker { position: relative; }
+.assembly-records-date-popover { position: absolute; right: 0; top: calc(100% + 7px); width: 284px; z-index: 35; background: var(--wj-surface-solid); border: 1px solid var(--wj-border); border-radius: 8px; box-shadow: var(--wj-shadow-soft); }
+.assembly-records-date-popover .assembly-calendar-card { border: 0; box-shadow: none; }
+.assembly-records-overview { display: grid; grid-template-columns: minmax(0, 1fr) 248px; gap: 14px; align-items: stretch; margin-bottom: 4px; }
+.assembly-records-calendar { min-width: 0; }
+.assembly-records-calendar .assembly-calendar-card { padding: 10px 12px; height: 100%; border-radius: 8px; }
+.assembly-records-calendar .assembly-calendar-card__header { display: none; }
+.assembly-records-calendar .assembly-calendar-card__hint { margin-top: 7px; padding-top: 7px; font-size: 11px; line-height: 1.4; }
+.assembly-records-calendar .assembly-calendar-card__hint svg { width: 13px; height: 13px; }
+.assembly-records-calendar .assembly-calendar.rdp-root { --rdp-day-width: 30px; --rdp-day-height: 27px; --rdp-day_button-width: 27px; --rdp-day_button-height: 25px; font-size: 12px; }
+.assembly-records-calendar .rdp-month_caption, .assembly-records-calendar .rdp-nav { height: 31px; min-height: 31px; }
+.assembly-records-calendar .rdp-caption_label { font-size: 14px; }
+.assembly-records-calendar .rdp-weekday { height: 24px; padding: 3px 0; font-size: 11px; }
+.assembly-records-calendar .rdp-day_button { font-size: 14px; }
+.assembly-records-calendar .assembly-calendar__has-data .rdp-day_button::after { bottom: 1px; }
+.assembly-records-section--searchable .assembly-records-section__icon { width: 24px; height: 30px; border: 0; background: transparent; box-shadow: none; }
+.assembly-records-section--searchable .assembly-records-section__intro { gap: 6px; }
+.assembly-records-section--searchable .assembly-records-section__heading h2 { font-size: 18px; }
+.assembly-records-section--searchable .assembly-records-panel__header { min-height: 42px; }
+.assembly-records-section--searchable .assembly-records-panel__header > div { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
+.assembly-records-section--searchable .assembly-records-panel__header > div > span:first-child { font-size: 11px; font-weight: 450; margin: 0; }
+.assembly-records-section--searchable .assembly-records-panel__header h3 { font-size: 14px; }
+.assembly-records-date-error { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; color: var(--wj-danger); font-size: 14px; }
+.assembly-records-date-error button { border: 1px solid var(--wj-border); background: var(--wj-surface-solid); padding: 5px 10px; border-radius: 5px; cursor: pointer; color: var(--wj-text); }
+.assembly-trend-card.assembly-trend-card--records { min-width: 0; padding: 14px 17px 10px; border-radius: 8px; display: flex; flex-direction: column; overflow: visible; }
+.assembly-daily-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.assembly-daily-heading > div:first-child { display: flex; align-items: baseline; gap: 12px; min-width: 0; }
+.assembly-daily-heading h3 { margin: 0; color: var(--wj-text); font-size: 16px; font-weight: 700; white-space: nowrap; }
+.assembly-daily-heading > div > span { color: var(--wj-muted); font-size: 11px; white-space: nowrap; }
+.assembly-daily-period { display: flex; padding: 2px; border: 1px solid var(--wj-border); border-radius: 5px; }
+.assembly-daily-period button { padding: 2px 9px; border: 0; border-radius: 3px; color: var(--wj-muted); background: transparent; font-size: 14px; white-space: nowrap; cursor: pointer; }
+.assembly-daily-period button[aria-pressed=true] { color: var(--wj-accent-strong); background: var(--wj-surface-muted); font-weight: 650; }
+.assembly-daily-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-top: 12px; flex-wrap: wrap; }
+.assembly-daily-metrics { display: flex; gap: 5px; }
+.assembly-daily-metrics button { border: 0; border-bottom: 2px solid transparent; background: transparent; color: var(--wj-muted); padding: 2px 8px 5px; font-size: 14px; cursor: pointer; white-space: nowrap; }
+.assembly-daily-metrics button:first-child { padding-left: 0; padding-right: 10px; }
+.assembly-daily-metrics button[aria-pressed=true] { border-bottom-color: var(--wj-accent-strong); color: var(--wj-accent-strong); font-weight: 700; }
+.assembly-daily-summary { display: flex; align-items: center; flex-wrap: wrap; gap: 5px 12px; color: var(--wj-muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.assembly-daily-summary > span { white-space: nowrap; }
+.assembly-daily-summary b { color: var(--wj-text); font-size: 14px; font-weight: 650; margin-left: 3px; }
+.assembly-daily-summary b.assembly-daily-shortfall { color: var(--wj-warning); }
+.assembly-daily-chart { height: 138px; min-height: 138px; margin: 7px -4px 0 -10px; cursor: pointer; }
+.assembly-daily-caption { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-top: auto; padding-top: 4px; font-size: 11px; color: var(--wj-muted); }
+.assembly-daily-caption > span:first-child { display: flex; align-items: center; gap: 5px; }
+.assembly-daily-caption i { width: 7px; height: 7px; border-radius: 1px; display: inline-block; }
+.assembly-daily-legend-plan { background: #aebec8; }
+.assembly-daily-legend-actual { background: var(--wj-accent-strong); margin-left: 5px; }
+.assembly-daily-date-target { cursor: pointer; outline: none; }
+.assembly-daily-date-marker { opacity: 0; }
+.assembly-daily-date-marker--single { opacity: 1; }
+.assembly-daily-date-target:hover .assembly-daily-date-marker, .assembly-daily-date-target:focus-visible .assembly-daily-date-marker { opacity: 1; }
+.assembly-daily-date-target:focus-visible .assembly-daily-date-marker { stroke: var(--wj-text); stroke-width: 2; }
+.assembly-daily-tooltip { min-width: 210px; padding: 10px 12px; border-radius: 6px; border: 1px solid var(--wj-border); background: var(--wj-surface-solid); box-shadow: var(--wj-shadow-soft); color: var(--wj-muted); font-size: 12px; }
+.assembly-daily-tooltip > strong { display: block; color: var(--wj-text); margin-bottom: 7px; font-weight: 650; }
+.assembly-daily-tooltip > span { display: flex; justify-content: space-between; gap: 18px; margin-top: 3px; }
+.assembly-daily-tooltip b { color: var(--wj-text); font-weight: 600; }
+.assembly-daily-tooltip small { display: block; margin-top: 8px; font-size: 11px; }
+.assembly-daily-status { height: 100%; display: flex; flex-direction: column; gap: 10px; align-items: center; justify-content: center; text-align: center; color: var(--wj-muted); font-size: 14px; cursor: default; }
+.assembly-daily-status[role=alert] { color: var(--wj-danger); }
+.assembly-daily-status button { padding: 4px 10px; border-radius: 5px; border: 1px solid var(--wj-border); background: var(--wj-surface-solid); color: var(--wj-text); cursor: pointer; }
+.assembly-records-date-actions button:focus-visible, .assembly-daily-metrics button:focus-visible, .assembly-daily-period button:focus-visible { outline: 2px solid var(--wj-accent-strong); outline-offset: 3px; }
+@media (max-width: 1100px) { .assembly-daily-toolbar { align-items: flex-start; flex-direction: column; gap: 6px; } .assembly-daily-caption > span:last-child { display: none; } }
+@media (max-width: 800px) { .assembly-records-overview { grid-template-columns: minmax(0, 1fr) 230px; gap: 10px; } .assembly-daily-heading > div:first-child { flex-direction: column; gap: 2px; } .assembly-records-controls { flex-wrap: wrap; gap: 8px; } .assembly-records-date-actions { margin-left: auto; } }
+@media (max-width: 640px) {
+  .assembly-page { padding-inline: 12px; }
+  .assembly-records-section--searchable { padding-inline: 0; }
+  .assembly-records-controls h2 { font-size: 21px; }
+  .assembly-records-date-actions { width: 100%; justify-content: space-between; }
+  .assembly-records-date-popover { left: 0; right: auto; max-width: calc(100vw - 24px); }
+  .assembly-records-overview { display: block; }
+  .assembly-records-calendar { display: none; }
+  .assembly-trend-card.assembly-trend-card--records { padding: 12px; }
+  .assembly-daily-heading > div:first-child { flex-direction: row; align-items: baseline; gap: 5px; }
+  .assembly-daily-heading h3 { font-size: 14px; }
+  .assembly-daily-heading > div > span { font-size: 10px; }
+  .assembly-daily-period button { padding-inline: 6px; }
+  .assembly-daily-summary { gap: 5px 10px; }
+  .assembly-daily-summary b { font-size: 13px; }
+  .assembly-daily-caption { font-size: 10px; }
+  .assembly-records-section--searchable .assembly-records-panel__header > strong { display: none; }
+}
+@media (pointer: coarse) {
+  .assembly-records-date-actions > button, .assembly-records-date-button, .assembly-daily-metrics button, .assembly-daily-period button { min-height: 44px; }
+  .assembly-records-calendar .assembly-calendar.rdp-root { --rdp-day-height: 38px; --rdp-day_button-height: 34px; --rdp-day_button-width: 30px; }
+}

@@ -110,6 +110,8 @@ export const useCreateAssemblyReport = () => {
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-summary'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-report-dates'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-trend-data'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-record-sparklines'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-daily-performance'] });
     },
   });
 };
@@ -128,6 +130,8 @@ export const useUpdateAssemblyReport = () => {
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-summary'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-report-dates'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-trend-data'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-record-sparklines'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-daily-performance'] });
     },
   });
 };
@@ -145,6 +149,8 @@ export const useDeleteAssemblyReport = () => {
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-summary'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-report-dates'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-trend-data'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-record-sparklines'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-daily-performance'] });
     },
   });
 };

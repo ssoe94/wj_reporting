@@ -22,4 +22,4 @@ settings.configure(
 import django
 django.setup()
 from django.test.runner import DiscoverRunner
-raise SystemExit(DiscoverRunner(verbosity=2).run_tests(['assembly.test_performance']))
+raise SystemExit(DiscoverRunner(verbosity=2).run_tests(sys.argv[1:] or ['assembly.test_performance', 'assembly.test_record_insights']))

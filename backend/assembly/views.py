@@ -4,6 +4,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from .models import AssemblyReport, DefectHistory
 from .performance import performance_payload
+from .record_insights import daily_performance, parse_record_ids, positive_record_id, uph_sparklines
 from .serializers import (
     AssemblyReportSerializer,
 )
@@ -43,6 +44,36 @@ class AssemblyReportViewSet(viewsets.ModelViewSet):
         queryset = AssemblyReport.objects.filter(date__gte=thirty_days_ago).order_by('date')
         serializer = self.get_serializer(queryset, many=True)
         return Response(serializer.data)
+
+    @action(detail=False, methods=['get'], url_path='uph-sparklines')
+    def uph_sparklines(self, request):
+        params = request.query_params
+        try:
+            if set(params) != {'record_ids'} or len(params.getlist('record_ids')) != 1:
+                raise ValueError('Provide one record_ids parameter.')
+            record_ids = parse_record_ids(params.get('record_ids'))
+            return Response(uph_sparklines(self.get_queryset(), record_ids))
+        except ValueError as exc:
+            return Response({'detail': str(exc)}, status=400)
+        except LookupError as exc:
+            return Response({'detail': str(exc)}, status=404)
+
+    @action(detail=False, methods=['get'], url_path='daily-performance')
+    def daily_performance(self, request):
+        params = request.query_params
+        try:
+            if (set(params) - {'end_date', 'days'} or len(params.getlist('end_date')) != 1
+                    or ('days' in params and len(params.getlist('days')) != 1)
+                    or params.get('days', '30') not in ('14', '30')):
+                raise ValueError
+            end_date = dt.date.fromisoformat(params['end_date'])
+            if end_date.isoformat() != params['end_date']:
+                raise ValueError
+            days = int(params.get('days', '30'))
+            start_date = end_date - dt.timedelta(days=days - 1)
+        except (ValueError, KeyError, OverflowError):
+            return Response({'detail': 'Use end_date=YYYY-MM-DD and days=14 or 30.'}, status=400)
+        return Response(daily_performance(self.get_queryset(), start_date, end_date, days))
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
@@ -288,11 +319,22 @@ class AssemblyReportViewSet(viewsets.ModelViewSet):
             limit = params.get('limit', '100')
             if ('part_prefix' in params or not part_no or len(part_no) > 100
                     or similar not in ('false', 'true') or limit not in ('20', '50', '100')
-                    or any(len(params.getlist(key)) != 1 for key in ('part_no', 'include_similar', 'limit') if key in params)):
+                    or any(len(params.getlist(key)) != 1 for key in ('part_no', 'include_similar', 'limit', 'anchor_id') if key in params)):
                 return Response({'detail': 'Invalid part_no, include_similar or limit.'}, status=400)
             include_similar = similar == 'true'
             limit = int(limit)
             queryset = self.get_queryset()
+            anchor_id = None
+            if 'anchor_id' in params:
+                try:
+                    anchor_id = positive_record_id(params['anchor_id'])
+                except ValueError:
+                    return Response({'detail': 'Invalid anchor_id.'}, status=400)
+                anchor = queryset.filter(id=anchor_id, part_no=part_no).values('date', 'id').first()
+                if anchor is None:
+                    return Response({'detail': 'Analysis anchor is unavailable.'}, status=404)
+                queryset = queryset.filter(models.Q(date__lt=anchor['date']) |
+                                           models.Q(date=anchor['date'], id__lte=anchor['id']))
             if include_similar:
                 queryset = queryset.filter(part_no__startswith=part_no[:9])
             else:
@@ -303,11 +345,14 @@ class AssemblyReportViewSet(viewsets.ModelViewSet):
                 'injection_defect', 'outsourcing_defect', 'processing_defect',
                 'operation_time', 'workers', 'note',
             ).order_by('-date', '-id')[:limit]
-            return Response(performance_payload(
+            payload = performance_payload(
                 reports, part_no=part_no, include_similar=include_similar, limit=limit,
-            ))
+            )
+            if anchor_id is not None:
+                payload['anchor_id'] = anchor_id
+            return Response(payload)
 
-        if 'include_similar' in params or 'limit' in params:
+        if 'include_similar' in params or 'limit' in params or 'anchor_id' in params:
             return Response({'detail': 'part_no is required for analysis options.'}, status=400)
         part_prefix = request.query_params.get('part_prefix')
         if not part_prefix:

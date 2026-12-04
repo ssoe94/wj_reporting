@@ -22,7 +22,7 @@ export default function AssemblyPage() {
   }, [location.hash]);
 
   return (
-    <div className="mx-auto max-w-7xl px-4 py-6 md:px-8 flex flex-col gap-10">
+    <div className="assembly-page mx-auto w-full px-4 py-6 md:px-8 flex flex-col gap-8">
       {/* Summary Section */}
       <section id="top" className="space-y-6">
         <AssemblySummaryPage />

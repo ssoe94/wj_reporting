@@ -1,7 +1,6 @@
 import { Card, CardHeader, CardContent } from '../../components/ui/card';
 import { useAssemblyReportsSummary } from '../../hooks/useAssemblyReports';
 import { useLang } from '../../i18n';
-import AssemblyTrendChart from '../../components/AssemblyTrendChart';
 
 export default function AssemblySummaryPage() {
   const { t } = useLang();
@@ -164,8 +163,6 @@ export default function AssemblySummaryPage() {
             </div>
           </div>
 
-          {/* 생산 추이 그래프 */}
-          <AssemblyTrendChart />
         </div>
       )}
     </div>
