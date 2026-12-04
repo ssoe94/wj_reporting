@@ -4,6 +4,7 @@ export interface AssemblyAnalysisSelection {
   partNo: string;
   includeSimilar: boolean;
   limit: AssemblyAnalysisLimit;
+  anchorId?: number;
 }
 
 export interface AssemblyAnalysisRecord {
@@ -24,6 +25,7 @@ export interface AssemblyAnalysisRecord {
 }
 
 export interface AssemblyAnalysisResponse {
+  anchor_id?: number;
   part_no: string;
   include_similar: boolean;
   limit: AssemblyAnalysisLimit;
@@ -41,12 +43,13 @@ export interface AssemblyAnalysisResponse {
 
 export function assemblyAnalysisRequest(selection: AssemblyAnalysisSelection) {
   const partNo = selection.partNo.trim().toUpperCase();
-  if (!partNo || partNo.length > 100 || ![20, 50, 100].includes(selection.limit)) {
+  if (!partNo || partNo.length > 100 || ![20, 50, 100].includes(selection.limit)
+    || (selection.anchorId !== undefined && (!Number.isSafeInteger(selection.anchorId) || selection.anchorId < 1))) {
     throw new Error('Invalid assembly analysis selection');
   }
   return {
-    queryKey: ['assembly-reports', 'part-analysis', partNo, selection.includeSimilar, selection.limit] as const,
-    params: { part_no: partNo, include_similar: selection.includeSimilar, limit: selection.limit },
+    queryKey: ['assembly-reports', 'part-analysis', partNo, selection.includeSimilar, selection.limit, selection.anchorId ?? null] as const,
+    params: { part_no: partNo, include_similar: selection.includeSimilar, limit: selection.limit, ...(selection.anchorId !== undefined ? { anchor_id: selection.anchorId } : {}) },
   };
 }
 
@@ -70,6 +73,7 @@ const quantity = (value: unknown): value is number => typeof value === 'number' 
 export function readAssemblyAnalysis(value: unknown, selection: AssemblyAnalysisSelection): AssemblyAnalysisResponse {
   const { params } = assemblyAnalysisRequest(selection);
   if (!object(value)
+    || (selection.anchorId !== undefined && value.anchor_id !== selection.anchorId)
     || value.part_no !== params.part_no
     || value.include_similar !== params.include_similar
     || value.limit !== params.limit

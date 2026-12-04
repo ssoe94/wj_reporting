@@ -1,5 +1,8 @@
 import { useMemo, useState } from 'react';
 import { useAssemblyReports } from '../hooks/useAssemblyReports';
+import { useAssemblyRecordSparklines } from '../hooks/useAssemblyRecordSparklines';
+import AssemblyRecordSparkline from './AssemblyRecordSparkline';
+import { assemblyTableProductivity } from '../domains/assembly/record-sparklines';
 import type { AssemblyReport } from '../types/assembly';
 import { Dialog } from '@headlessui/react';
 import { Button } from './ui/button';
@@ -31,7 +34,7 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
   const [editing, setEditing] = useState(false);
   const [loadingEdit, setLoadingEdit] = useState(false);
   const [editingData, setEditingData] = useState<AssemblyReport | null>(null);
-  const [analysisPartNo, setAnalysisPartNo] = useState<string | null>(null);
+  const [analysisRecord, setAnalysisRecord] = useState<{ partNo: string; id?: number } | null>(null);
   const queryClient = useQueryClient();
 
   const SkeletonTable = () => (
@@ -65,6 +68,13 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
     });
   }, [reportsData]);
 
+  const sparklineAnchors = useMemo(() => enrichedList.flatMap(report =>
+    typeof report.id === 'number' && Number.isSafeInteger(report.id) && report.id > 0 && report.part_no.trim()
+      ? [{ id: report.id, part_no: report.part_no, date: report.date }] : []
+  ), [enrichedList]);
+  const sparklines = useAssemblyRecordSparklines(sparklineAnchors, !queryPending && !isPlaceholderData && !isError);
+  const sparklinesById = useMemo(() => new Map(sparklines.data?.results.map(history => [history.record_id, history]) ?? []), [sparklines.data]);
+
   const getTotalDefectQty = assemblyTotalDefects;
 
   const getDefectRate = (report: AssemblyReport, totalDefectQty: number) => {
@@ -84,6 +94,8 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
       queryClient.invalidateQueries({ queryKey: ['assembly-reports'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-summary'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-report-dates'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-record-sparklines'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-daily-performance'] });
       setEditing(false);
       setDetail(null);
     } catch {
@@ -101,6 +113,8 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
       queryClient.invalidateQueries({ queryKey: ['assembly-reports'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-summary'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-report-dates'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-record-sparklines'] });
+      queryClient.invalidateQueries({ queryKey: ['assembly-daily-performance'] });
       setDetail(null);
     } catch {
       toast.error(t('delete_fail'));
@@ -118,9 +132,9 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
   };
 
   // Part No. 클릭 핸들러
-  const handlePartNoClick = (partNo: string, event: React.MouseEvent) => {
-    event.stopPropagation(); // 테이블 행 클릭 이벤트 방지
-    if (partNo.trim()) setAnalysisPartNo(partNo);
+  const handlePartNoClick = (report: AssemblyReport, event: React.MouseEvent) => {
+    event.stopPropagation(); // Preserve the row's separate details action.
+    if (report.part_no.trim()) setAnalysisRecord({ partNo: report.part_no, id: report.id });
   };
 
   if (queryPending || isLoading || isPlaceholderData) return <SkeletonTable />;
@@ -143,13 +157,14 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
   return (
     <>
       <div className="assembly-records-table-scroll" aria-busy={isFetching}>
-      <table className="assembly-records-table">
+      <table className="assembly-records-table assembly-records-table--history" style={showDate ? { minWidth: 1090 } : undefined}>
+        <colgroup>{showDate && <col style={{ width: 90 }}/>}<col style={{ width: 63 }}/><col style={{ width: 84 }}/><col style={{ width: 138 }}/><col style={{ width: 60 }}/><col style={{ width: 60 }}/><col style={{ width: 45 }}/><col style={{ width: 66 }}/><col style={{ width: 60 }}/><col style={{ width: 46 }}/><col style={{ width: 60 }}/><col style={{ width: 60 }}/><col style={{ width: 158 }}/></colgroup>
         <thead className="bg-[var(--wj-success)] text-[var(--wj-on-accent)]">
           <tr>
-            {showDate ? <th>{lang === 'zh' ? '生产日期' : '생산일'}</th> : null}
-            <th className="px-2 py-1">{t('assembly_line_no')}</th>
-            <th className="px-2 py-1">{t('model')}</th>
-            <th className="px-2 py-1">{t('part_no')}</th>
+            {showDate ? <th className="assembly-records-heading-left">{lang === 'zh' ? '生产日期' : '생산일'}</th> : null}
+            <th className="assembly-records-heading-center">{t('assembly_line_no')}</th>
+            <th className="assembly-records-heading-left">{t('model')}</th>
+            <th className="assembly-records-heading-left">{t('part_no')}</th>
             <th className="px-2 py-1">{t('assembly_plan_qty')}</th>
             <th className="px-2 py-1">{t('assembly_actual_qty')}</th>
             <th className="px-2 py-1">{t('assembly_defect_qty')}</th>
@@ -157,6 +172,8 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
             <th className="px-2 py-1">{t('defect_rate')}</th>
             <th>{lang === 'zh' ? '投入人数' : '투입인원'}</th>
             <th className="px-2 py-1">{t('uph')}</th>
+            <th title={lang === 'zh' ? '人均每小时产量 = UPH ÷ 投入人数' : '인당 시간당 생산량 = UPH ÷ 투입인원'}>UPPH</th>
+            <th className="assembly-records-spark-heading"><span>{lang === 'zh' ? '最近10次 UPH' : '최근 10회 UPH'}<ChartNoAxesCombined size={13} aria-hidden="true"/></span><small>{lang === 'zh' ? '早期 → 最新' : '과거 → 최신'}</small></th>
           </tr>
         </thead>
         <tbody>
@@ -170,8 +187,8 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
             >
               {showDate ? <td>{r.date}</td> : null}
               <td className="px-2 py-1 text-center">{r.line_no}</td>
-              <td className="px-2 py-1">{r.model}</td>
-              <td className="px-2 py-1 text-center"><button type="button" className="assembly-records-part-button" onClick={event => handlePartNoClick(r.part_no, event)} aria-label={`${r.part_no} ${lang === 'zh' ? '生产分析' : '생산 분석'}`}>{r.part_no}<ChartNoAxesCombined size={14} aria-hidden="true" /></button></td>
+              <td className="px-2 py-1 assembly-records-model" title={r.model}>{r.model}</td>
+              <td className="px-2 py-1 text-center"><button type="button" className="assembly-records-part-button" onClick={event => handlePartNoClick(r, event)} aria-label={`${r.part_no} ${lang === 'zh' ? '生产分析' : '생산 분석'}`}><span>{r.part_no}</span><ChartNoAxesCombined size={14} aria-hidden="true" /></button></td>
               <td className="px-2 py-1 text-right">{r.plan_qty?.toLocaleString()}</td>
               <td className="px-2 py-1 text-right">{r.actual_qty?.toLocaleString()}</td>
               <td className="px-2 py-1 text-right" title={formatDefectInfo(r)}>
@@ -188,17 +205,9 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
                 </span>
               </td>
               <td className="px-2 py-1 text-right">{r.workers ?? '—'}</td>
-              <td className="px-2 py-1 text-right">
-                {(() => {
-                  const uph = r.uph || 0;
-                  const color = uph >= 100 ? 'text-green-600' : uph >= 50 ? 'text-yellow-600' : 'text-red-600';
-                  return (
-                    <span className={color}>
-                      {uph || '-'}
-                    </span>
-                  );
-                })()}
-              </td>
+              <td className="px-2 py-1 text-right assembly-records-productivity">{assemblyTableProductivity(r).uph?.toFixed(1) ?? '—'}</td>
+              <td className="px-2 py-1 text-right assembly-records-productivity">{assemblyTableProductivity(r).upph?.toFixed(1) ?? '—'}</td>
+              <td className="assembly-records-spark-cell"><AssemblyRecordSparkline partNo={r.part_no} history={sparklines.isError ? undefined : sparklinesById.get(r.id ?? 0)} status={sparklines.isError ? 'error' : sparklines.isPending && sparklineAnchors.length > 0 ? 'loading' : 'ready'} lang={lang} onOpen={() => setAnalysisRecord({ partNo: r.part_no, id: r.id })} onRetry={() => { void sparklines.refetch(); }}/></td>
             </tr>
           ))}
         </tbody>
@@ -208,7 +217,7 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
             <td className="px-2 py-1 text-right">{totalPlan.toLocaleString()}</td>
             <td className="px-2 py-1 text-right">{totalActual.toLocaleString()}</td>
             <td className="px-2 py-1 text-right">{totalDefect.toLocaleString()}</td>
-            <td className="px-2 py-1 text-right" colSpan={4}>
+            <td className="px-2 py-1 text-right" colSpan={6}>
               {t('achievement_rate')}: {achievementRate.toFixed(1)}% / {t('defect_rate')}: {totalDefectRate.toFixed(1)}%
             </td>
           </tr>
@@ -217,6 +226,7 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
       </div>
       <div className="assembly-records-pagination">
         <span>{((page - 1) * 100 + 1).toLocaleString()}–{((page - 1) * 100 + enrichedList.length).toLocaleString()} / {count.toLocaleString()}{lang === 'zh' ? ' 条' : '건'}</span>
+        <span className="assembly-records-spark-key">{lang === 'zh' ? '虚线：此前平均 · 各行独立纵轴' : '점선: 직전 평균 · 행별 개별 축'}</span>
         <div><button type="button" disabled={!reportsData?.previous || isFetching} onClick={() => setPage(value => Math.max(1, value - 1))} aria-label={lang === 'zh' ? '上一页' : '이전 페이지'}><ChevronLeft size={17} /></button><span>{page} / {pageCount}</span><button type="button" disabled={!reportsData?.next || isFetching} onClick={() => setPage(value => value + 1)} aria-label={lang === 'zh' ? '下一页' : '다음 페이지'}><ChevronRight size={17} /></button></div>
       </div>
 
@@ -253,7 +263,7 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
                       <Percent className="w-3 h-3" /> {t('defect_rate')}: {detailDefectRate.toFixed(1)}%
                     </span>
                     <span className="px-2 py-1 rounded-md bg-[var(--wj-surface-muted)] text-[var(--wj-accent-strong)] text-xs inline-flex items-center gap-1">
-                      <Gauge className="w-3 h-3" /> {t('uph')}: {detail.uph || '-'}
+                      <Gauge className="w-3 h-3" /> {t('uph')}: {assemblyTableProductivity(detail).uph?.toFixed(1) ?? '—'}
                     </span>
                   </div>
                 </div>
@@ -270,7 +280,7 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            handlePartNoClick(detail.part_no, e);
+                            handlePartNoClick(detail, e);
                           }}
                           className="text-[var(--wj-accent-strong)] hover:text-[var(--wj-accent-strong)] hover:underline font-medium"
                           title={t('part_no_history_tooltip')}
@@ -297,8 +307,8 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
                       <span className="text-[var(--wj-muted)]">{t('workers_summary')}</span><span className="font-mono text-right">{detail.workers}{t('people_unit')}</span>
                       <span className="text-[var(--wj-muted)]">{t('achievement_rate_summary')}</span><span className="font-mono text-right">{detail.achievement_rate}%</span>
                       <span className="text-[var(--wj-muted)]">{t('defect_rate_summary')}</span><span className="font-mono text-right">{detailDefectRate.toFixed(1)}%</span>
-                      <span className="text-[var(--wj-muted)]">{t('analysis_metric_uph')}</span><span className="font-mono text-right">{detail.uph || '-'}</span>
-                      <span className="text-[var(--wj-muted)]">{t('analysis_metric_upph')}</span><span className="font-mono text-right">{detail.upph || '-'}</span>
+                      <span className="text-[var(--wj-muted)]">{t('analysis_metric_uph')}</span><span className="font-mono text-right">{assemblyTableProductivity(detail).uph?.toFixed(1) ?? '—'}</span>
+                      <span className="text-[var(--wj-muted)]">{t('analysis_metric_upph')}</span><span className="font-mono text-right">{assemblyTableProductivity(detail).upph?.toFixed(1) ?? '—'}</span>
                     </div>
                   </div>
                 </div>
@@ -466,7 +476,7 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
         </Dialog>
       )}
 
-      <AssemblyPartAnalysisModal partNo={analysisPartNo} onClose={() => setAnalysisPartNo(null)} />
+      <AssemblyPartAnalysisModal partNo={analysisRecord?.partNo ?? null} anchorId={analysisRecord?.id} onClose={() => setAnalysisRecord(null)} />
     </>
   );
 }

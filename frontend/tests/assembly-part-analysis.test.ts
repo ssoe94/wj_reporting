@@ -100,3 +100,21 @@ test('request forwards cancellation and query params through the existing API tr
   controller.abort();
   await assert.rejects(pending, /aborted/);
 });
+
+test('anchored modal selection sends the row ID and isolates cached histories for every limit/mode', async () => {
+  const anchored = { ...selection, anchorId: 2 };
+  const value = { ...response(), anchor_id: 2 };
+  assert.notDeepEqual(assemblyAnalysisRequest(selection).queryKey, assemblyAnalysisRequest(anchored).queryKey);
+  assert.notDeepEqual(assemblyAnalysisRequest(anchored).queryKey, assemblyAnalysisRequest({ ...anchored, anchorId: 3 }).queryKey);
+  for (const limit of [20, 50, 100] as const) for (const includeSimilar of [false, true]) {
+    assert.equal(assemblyAnalysisRequest({ ...anchored, limit, includeSimilar }).params.anchor_id, 2);
+  }
+  await fetchAssemblyAnalysis(anchored, new AbortController().signal, async (_url, options) => {
+    assert.equal(options.params.anchor_id, 2); return { data: value };
+  });
+  assert.equal(readAssemblyAnalysis(value, anchored), value);
+  assert.throws(() => readAssemblyAnalysis(response(), anchored));
+  assert.throws(() => readAssemblyAnalysis({ ...value, anchor_id: 3 }, anchored));
+  assert.throws(() => assemblyAnalysisRequest({ ...selection, anchorId: 0 }));
+  assert.throws(() => assemblyAnalysisRequest({ ...selection, anchorId: 1.5 }));
+});

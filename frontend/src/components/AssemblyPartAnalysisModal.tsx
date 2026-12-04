@@ -7,14 +7,15 @@ import AssemblyPartAnalysisView from './AssemblyPartAnalysisView';
 
 interface Props {
   partNo: string | null;
+  anchorId?: number;
   onClose: () => void;
 }
 
-function PartAnalysisQuery({ partNo, onClose }: Props & { partNo: string }) {
+function PartAnalysisQuery({ partNo, anchorId, onClose }: Props & { partNo: string }) {
   const { lang } = useLang();
   const [includeSimilar, setIncludeSimilar] = useState(false);
   const [limit, setLimit] = useState<AssemblyAnalysisLimit>(100);
-  const selection = { partNo, includeSimilar, limit };
+  const selection = { partNo, includeSimilar, limit, anchorId };
   const request = assemblyAnalysisRequest(selection);
   const query = useQuery({
     queryKey: request.queryKey,
@@ -40,6 +41,6 @@ function PartAnalysisQuery({ partNo, onClose }: Props & { partNo: string }) {
   />;
 }
 
-export default function AssemblyPartAnalysisModal({ partNo, onClose }: Props) {
-  return partNo ? <PartAnalysisQuery key={partNo} partNo={partNo} onClose={onClose} /> : null;
+export default function AssemblyPartAnalysisModal({ partNo, anchorId, onClose }: Props) {
+  return partNo ? <PartAnalysisQuery key={`${partNo}:${anchorId ?? 'latest'}`} partNo={partNo} anchorId={anchorId} onClose={onClose} /> : null;
 }

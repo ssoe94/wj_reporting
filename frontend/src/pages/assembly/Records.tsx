@@ -1,13 +1,15 @@
 
 import { useEffect, useState } from 'react';
 import { useLocation } from 'react-router-dom';
+import { Popover } from '@headlessui/react';
 import { toast } from 'react-toastify';
 import { Button } from '../../components/ui/button';
 import { useExportAssemblyReports, useAssemblyReportDates } from '../../hooks/useAssemblyReports';
 import api from '../../lib/api';
 import AssemblyProdCalendar from '../../components/AssemblyProdCalendar';
 import AssemblyDateRecordsTable from '../../components/AssemblyDateRecordsTable';
-import { CalendarSearch, DownloadCloud, FileUp, ListChecks, Search, X } from 'lucide-react';
+import AssemblyTrendChart from '../../components/AssemblyTrendChart';
+import { CalendarDays, CalendarSearch, ChevronDown, ChevronUp, DownloadCloud, FileUp, ListChecks, Search, X } from 'lucide-react';
 import { useLang } from '../../i18n';
 import { assemblyRecordFilters, assemblyRecordScopeKey } from '../../domains/assembly/record-query';
 import '../../styles/assembly-records.css';
@@ -17,8 +19,9 @@ export default function AssemblyRecordsPage() {
   const [searchInput, setSearchInput] = useState('');
   const [search, setSearch] = useState('');
   const [selectedOnly, setSelectedOnly] = useState(false);
+  const [showOverview, setShowOverview] = useState(true);
   const exportMutation = useExportAssemblyReports();
-  const { data: reportDates = [], isLoading: isDatesLoading } = useAssemblyReportDates();
+  const { data: reportDates = [], isLoading: isDatesLoading, isError: isDatesError, refetch: refetchDates } = useAssemblyReportDates();
   const { t, lang } = useLang();
   const location = useLocation();
   const filters = assemblyRecordFilters(selectedDate, search, selectedOnly);
@@ -99,6 +102,32 @@ export default function AssemblyRecordsPage() {
 
   return (
     <div className="assembly-records-section assembly-records-section--searchable">
+      <div className="assembly-records-controls">
+        <h2>{lang === 'zh' ? '加工生产记录' : '가공 생산 기록'}</h2>
+        <div className="assembly-records-date-actions">
+          <Popover className="assembly-records-date-picker">
+            {({ close }) => <>
+              <Popover.Button disabled={!reportDates.length} className="assembly-records-date-button">
+                <CalendarDays size={15} aria-hidden="true" />
+                {selectedDate || (lang === 'zh' ? '选择日期' : '날짜 선택')}<ChevronDown size={14} aria-hidden="true" />
+              </Popover.Button>
+              <Popover.Panel className="assembly-records-date-popover" focus>
+                <AssemblyProdCalendar selected={selectedDate} availableDates={reportDates} onSelect={date => { setSelectedDate(date); close(); }} />
+              </Popover.Panel>
+            </>}
+          </Popover>
+          <button type="button" disabled={!reportDates.length || selectedDate === reportDates[0]} onClick={() => setSelectedDate(reportDates[0])}>{lang === 'zh' ? '最新记录' : '최신 기록'}</button>
+          <button type="button" aria-expanded={showOverview} aria-controls="assembly-records-overview" onClick={() => setShowOverview(value => !value)}>
+            {showOverview ? <ChevronUp size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+            {showOverview ? (lang === 'zh' ? '收起趋势' : '추이 접기') : (lang === 'zh' ? '展开趋势' : '추이 보기')}
+          </button>
+        </div>
+      </div>
+      {isDatesError && !reportDates.length ? <div className="assembly-records-date-error" role="alert"><span>{lang === 'zh' ? '无法加载生产记录日期。' : '생산 기록 날짜를 불러오지 못했습니다.'}</span><button type="button" onClick={() => refetchDates()}>{lang === 'zh' ? '重试' : '다시 시도'}</button></div> : null}
+      {showOverview ? <div className="assembly-records-overview" id="assembly-records-overview">
+        <AssemblyTrendChart selectedDate={selectedDate} onSelectDate={setSelectedDate} globalSearch={globalSearch} />
+        <aside className="assembly-records-calendar"><AssemblyProdCalendar selected={selectedDate} onSelect={setSelectedDate} availableDates={reportDates} /></aside>
+      </div> : null}
       <div className="assembly-records-section__heading">
         <div className="assembly-records-section__intro">
           <span className="assembly-records-section__icon" aria-hidden="true">
@@ -176,17 +205,14 @@ export default function AssemblyRecordsPage() {
                 <strong>{isDatesLoading ? t('loading_dates') : t('select_date_guide')}</strong>
                 <p>
                   {lang === 'zh'
-                    ? '选择右侧日历中标记的日期。'
-                    : '오른쪽 달력에서 표시된 날짜를 선택하세요.'}
+                    ? '从日历中选择有记录的日期。'
+                    : '달력에서 기록이 있는 날짜를 선택하세요.'}
                 </p>
               </div>
             )}
           </div>
         </section>
 
-        <aside className="assembly-records-sidebar">
-          <AssemblyProdCalendar selected={selectedDate} onSelect={setSelectedDate} availableDates={reportDates} />
-        </aside>
       </div>
     </div>
   );
