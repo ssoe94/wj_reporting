@@ -59,6 +59,9 @@ def run_snapshot():
             logger.info("Five-minute rollup retention: %s", retention)
         except Exception:
             logger.exception("Rollup retention deferred; live snapshot is saved.")
+        if isinstance(result, dict) and result.get('status') == 'completed':
+            from injection.production_overview_snapshot import run_after_collection
+            run_after_collection()
         logger.info("CRON JOB COMPLETED SUCCESSFULLY")
         logger.info("=" * 80)
     except Exception as e:

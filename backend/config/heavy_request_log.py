@@ -10,6 +10,7 @@ from time import perf_counter
 _LOG = logging.getLogger("gunicorn.error")
 _ROUTES = {
     ("GET", "/api/injection/production-matrix/"): "production_matrix",
+    ("GET", "/api/injection/production-overview/"): "injection_production_overview",
     ("GET", "/api/injection/parts/"): "part_list",
     ("GET", "/api/production/overview-board/"): "overview_board",
     ("POST", "/api/ai/jobs/enqueue-periodic/"): "ai_periodic_enqueue",
