@@ -20,3 +20,7 @@ export function canAccessFieldMonitoring(user: FieldMonitoringUser | null | unde
     user.is_superuser === true || user.can_access_field_monitoring === true
   );
 }
+
+export function canEditFieldLabels(user: (FieldMonitoringUser & {groups?: string[]}) | null | undefined) {
+  return canAccessFieldMonitoring(user) && (user?.is_superuser === true || user?.groups?.includes('field-label-editors') === true);
+}

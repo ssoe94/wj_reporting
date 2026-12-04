@@ -9,21 +9,25 @@ import { fieldExceptions, fieldOverview } from '@/domains/field-monitoring/api';
 import { exceptionRecordFilters } from '@/domains/field-monitoring/model';
 import type { FieldException, FieldFilters } from '@/domains/field-monitoring/model';
 import FieldStationAdmin from './FieldStationAdmin';
+import FieldLabelAdmin from './FieldLabelAdmin';
+import { canEditFieldLabels } from '@/domains/auth/field-monitoring-access';
 import {
   FieldExceptionsView, FieldLoadError, FieldNotice, FieldOverviewView, FieldRecordsView, FieldStationSelect, panelClass,
 } from './FieldMonitoringViews';
 
-type Tab = 'overview' | 'exceptions' | 'records' | 'stations';
+type Tab = 'overview' | 'exceptions' | 'records' | 'stations' | 'labels';
 
-function FieldMonitoringWorkspace({ authSessionId, superuser }: {
+function FieldMonitoringWorkspace({ authSessionId, superuser, labelEditor }: {
   authSessionId: string | null;
   superuser: boolean;
+  labelEditor: boolean;
 }) {
   const { lang, t } = useLang();
   const tx = (ko: string, zh: string) => lang === 'zh' ? zh : ko;
   const currentDay = useShanghaiBusinessDate();
   const [selectedDay, setSelectedDay] = useState('');
   const [station, setStation] = useState('');
+  const labelDirty = useRef(false);
   const [tab, setTab] = useState<Tab>('overview');
   const [recordFilters, setRecordFilters] = useState<FieldFilters | null>(null);
   const [recordFormRevision, setRecordFormRevision] = useState(0);
@@ -34,7 +38,7 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
   const overview = useQuery({
     queryKey: ['field-monitoring', authSessionId, 'overview', businessDate],
     queryFn: ({ signal }) => fieldOverview({ business_date: businessDate }, { authSessionId, signal }),
-    enabled: tab !== 'stations',
+    enabled: tab !== 'stations' && tab !== 'labels',
     retry: false,
     refetchInterval: tab === 'overview' ? 60_000 : false,
     refetchOnWindowFocus: tab === 'overview',
@@ -61,10 +65,13 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
     { id: 'exceptions', label: tx('예외', '异常') },
     { id: 'records', label: tx('기록 검색', '记录查询') },
   ];
+  if (labelEditor) tabs.push({ id: 'labels', label: tx('품번·라벨 설정', '品号与标签配置') });
   if (superuser) tabs.push({ id: 'stations', label: tx('현장 PC 관리', '现场电脑管理') });
 
   function changeTab(next: Tab) {
     if (tab === next) return;
+    if (tab === 'labels' && labelDirty.current && !window.confirm(tx('저장하지 않은 변경을 버리고 이동할까요?', '放弃未保存的修改并切换页面？'))) return;
+    labelDirty.current = false;
     if (next === 'overview' && tab !== 'stations' && overview.data) void overview.refetch();
     if (next === 'records' && recordFilters === null) {
       setRecordFilters({ from: businessDate, to: businessDate, station });
@@ -102,7 +109,7 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
         else void exceptions.refetch();
       }}>{tx('새로고침', '刷新')}</Button></div>
     </div>}
-    {tab !== 'stations' && overview.isError && <FieldLoadError tx={tx} retry={() => void overview.refetch()} />}
+    {tab !== 'stations' && tab !== 'labels' && overview.isError && <FieldLoadError tx={tx} retry={() => void overview.refetch()} />}
     {tab === 'overview' && overview.isPending && <FieldNotice>{tx('현황을 불러오는 중입니다.', '正在加载状态。')}</FieldNotice>}
     {tab === 'overview' && overview.data && overviewSummary &&
       <FieldOverviewView stations={filteredStations} summary={overviewSummary} tx={tx} />}
@@ -117,11 +124,12 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
       applied={recordFilters ?? { from: businessDate, to: businessDate, station }}
       onApply={setRecordFilters}
     />}
+    {tab === 'labels' && labelEditor && <FieldLabelAdmin tx={tx} authSessionId={authSessionId} dirty={labelDirty} />}
     {tab === 'stations' && superuser && <FieldStationAdmin tx={tx} authSessionId={authSessionId} />}
   </div>;
 }
 
 export default function FieldMonitoringPage() {
   const { authSessionId, user } = useAuth();
-  return <FieldMonitoringWorkspace key={authSessionId} authSessionId={authSessionId} superuser={user?.is_superuser === true} />;
+  return <FieldMonitoringWorkspace key={authSessionId} authSessionId={authSessionId} superuser={user?.is_superuser === true} labelEditor={canEditFieldLabels(user)} />;
 }

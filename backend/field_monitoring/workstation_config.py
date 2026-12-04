@@ -8,6 +8,7 @@ from injection.cycle_time_history import business_date_at
 from production.ai_retrievers import INJECTION_PLAN_METADATA_FIELDS, parse_machine_number
 from production.models import ProductionPlan
 
+from .label_admin import approved_envelope
 from .base import FieldAPIView
 from .contract import CONTRACT, ContractError
 from .device_views import _device_identity
@@ -84,6 +85,7 @@ class WorkstationConfigView(FieldAPIView):
             day = business_date_at(timezone.now())
             return Response({
                 'contract': CONTRACT, 'station_id': station.station_id,
+                'label_config': approved_envelope(station),
                 'config': {
                     'display_name': station.display_name,
                     'production_process': station.production_process,

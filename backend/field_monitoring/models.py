@@ -221,3 +221,31 @@ class FieldLabelIssuer(models.Model):
             models.Index(fields=['station', 'stopped_at', 'released_at'], name='field_issuer_station_state'),
             models.Index(fields=['namespace', 'part_no', 'released_at'], name='field_issuer_key_history'),
         ]
+
+
+class FieldLabelConfigRevision(models.Model):
+    station = models.ForeignKey(FieldStation, on_delete=models.PROTECT, related_name='label_revisions')
+    version = models.PositiveIntegerField()
+    state = models.CharField(max_length=8, choices=[('draft', 'Draft'), ('approved', 'Approved')])
+    document = models.JSONField()
+    digest = models.CharField(max_length=64)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name='+')
+    actor_name = models.CharField(max_length=150)
+    reason = models.CharField(max_length=240)
+    evidence = models.JSONField(default=list)
+    at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['station', 'version'], name='field_label_station_version')]
+
+
+class FieldLabelPrintProof(models.Model):
+    revision = models.ForeignKey(FieldLabelConfigRevision, on_delete=models.PROTECT, related_name='proofs')
+    digest = models.CharField(max_length=64)
+    credential = models.ForeignKey(FieldCredential, on_delete=models.PROTECT, related_name='+')
+    test_print_ref = models.CharField(max_length=64)
+    rescan_ref = models.CharField(max_length=64)
+    at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['revision', 'digest'], name='field_label_proof_unique')]
