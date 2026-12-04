@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="wj-wizard" content="{{WJ_WIZARD_NONCE}}">
+    <title>WJ 현장 설정 / WJ 现场设置</title>
+    <link rel="stylesheet" href="/wizard.css">
+    <script src="/wizard.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <h1>WJ <span lang="ko">현장 설정</span> <span class="secondary-title" lang="zh-CN">现场设置</span></h1>
+        <div class="languages" id="languages" role="group" aria-label="언어 / 语言">
+          <button type="button" id="ko" lang="ko" aria-pressed="true">한국어</button>
+          <button type="button" id="zh" lang="zh-CN" aria-pressed="false">简体中文</button>
+        </div>
+      </div>
+    </header>
+    <main>
+      <dl class="identity">
+        <div><dt data-copy="station">스테이션</dt><dd id="station">—</dd></div>
+        <div><dt data-copy="server">WJ 서버</dt><dd id="server">—</dd></div>
+      </dl>
+      <nav id="steps" aria-label="설정 단계">
+        <ol>
+          <li><button type="button" data-step="status" aria-current="step" data-copy="status">상태 확인</button></li>
+          <li><button type="button" data-step="connection" data-copy="connection" disabled>WJ 연결</button></li>
+          <li><button type="button" data-step="transition" data-copy="transition" disabled>전환</button></li>
+          <li><button type="button" data-step="activation" data-copy="activation" disabled>활성화</button></li>
+          <li><button type="button" data-step="rollback" data-copy="rollback" disabled>되돌리기</button></li>
+        </ol>
+      </nav>
+      <p class="notice" id="notice" role="status" aria-live="polite">마법사 상태를 불러오는 중입니다.</p>
+      <section id="status" class="paper" aria-labelledby="status-title">
+        <h2 id="status-title" data-copy="status" tabindex="-1">상태 확인</h2>
+        <p class="muted" data-copy="statusIntro">설치 파일, 연결 장치, 원래 앱 상태를 확인합니다.</p>
+        <p class="completion" id="activation-complete" data-copy="activationComplete" hidden>활성화 완료됨</p>
+        <ul class="checks" id="checks" aria-live="polite"></ul>
+        <div class="actions">
+          <button type="button" id="verify" data-copy="verify">상태 다시 확인</button>
+          <button type="button" id="to-connect" class="primary" data-copy="next" disabled>다음</button>
+        </div>
+      </section>
+      <section id="connection" class="paper" aria-labelledby="connection-title" hidden>
+        <h2 id="connection-title" data-copy="connection" tabindex="-1">WJ 연결</h2>
+        <p class="muted" id="connect-intro"></p>
+        <p class="warning" id="new-encryption-unavailable" data-copy="newEncryptionUnavailable" hidden></p>
+        <div class="actions" id="saved-actions" hidden>
+          <button type="button" id="connect-saved" class="primary" data-copy="testSaved">기존 연결 시험</button>
+          <button type="button" id="show-token" aria-controls="connect-form" aria-expanded="false" data-copy="showNewToken">새 토큰 입력</button>
+        </div>
+        <form id="connect-form" autocomplete="off">
+          <label for="token" data-copy="token">스테이션 토큰</label>
+          <input id="token" type="password" autocomplete="off" aria-describedby="connection-help" autocapitalize="none" spellcheck="false" maxlength="128" required>
+          <p class="muted" id="connection-help" data-copy="connectIntro">WJ에서 [토큰 복사]를 누른 뒤 아래 칸에 붙여 넣으세요.</p>
+          <div class="actions">
+            <button type="submit" id="connect" class="primary" data-copy="testConnection">연결 시험</button>
+          </div>
+        </form>
+        <p class="muted" data-copy="tokenHelp">연결 시험은 WJ에 상태 신호를 한 번 보냅니다.</p>
+        <div class="actions">
+          <button type="button" id="to-ready" data-copy="next" disabled>다음</button>
+        </div>
+      </section>
+      <section id="transition" class="paper" aria-labelledby="transition-title" hidden>
+        <h2 id="transition-title" data-copy="transition" tabindex="-1">전환</h2>
+        <p class="muted" id="transition-intro"></p>
+        <ul class="conditions" id="transition-conditions"></ul>
+        <ul class="checks" id="transition-checks" aria-live="polite"></ul>
+        <div class="actions">
+          <button type="button" id="check-transition" data-copy="checkTransition">전환 조건 확인</button>
+          <button type="button" id="to-activate" class="primary" data-copy="next" disabled>다음</button>
+        </div>
+      </section>
+      <section id="activation" class="paper" aria-labelledby="activation-title" hidden>
+        <h2 id="activation-title" data-copy="activation" tabindex="-1">활성화</h2>
+        <p class="muted" id="activation-intro"></p>
+        <p data-copy="undoHelp">되돌리기에서 원래 앱을 다시 사용할 수 있습니다.</p>
+        <p id="confirmation-text" class="warning" data-copy="confirmActivation" tabindex="-1" hidden>전환 후에는 새 앱이 사용됩니다. 지금 적용할까요?</p>
+        <div class="actions">
+          <button type="button" id="activate" class="primary" data-copy="activation">활성화</button>
+          <button type="button" id="start-new" class="primary" data-copy="startNew" hidden>스테이션 열기</button>
+          <button type="button" id="cancel-activation" data-copy="cancel" hidden>취소</button>
+        </div>
+      </section>
+      <section id="rollback" class="paper" aria-labelledby="rollback-title" hidden>
+        <h2 id="rollback-title" data-copy="rollback" tabindex="-1">되돌리기</h2>
+        <p id="rollback-intro" class="muted"></p>
+        <div class="actions">
+          <button type="button" id="rollback-button" class="danger" data-copy="restore">원래 앱으로 돌아가기</button>
+          <button type="button" id="start-legacy" class="primary" data-copy="startLegacy" hidden>원래 앱 열기</button>
+        </div>
+      </section>
+      <section id="stored-connections" class="paper" aria-labelledby="storage-title" hidden>
+        <h2 id="storage-title" data-copy="storageTitle">이 PC의 연결 설정</h2>
+        <ul class="checks" id="storage-rows"></ul>
+        <details id="efs-guidance">
+          <summary data-copy="efsTitle">연결 복구 안내</summary>
+          <p data-copy="efsAccount"></p>
+          <p data-copy="efsRecovery"></p>
+          <p data-copy="efsHome"></p>
+        </details>
+      </section>
+      <dialog id="rollback-confirm" aria-labelledby="rollback-question">
+        <p id="rollback-question" data-copy="confirmRestore"></p>
+        <div class="actions">
+          <button type="button" id="rollback-no" data-copy="no" autofocus>아니요</button>
+          <button type="button" id="rollback-yes" class="danger" data-copy="restore">원래 앱으로 돌아가기</button>
+        </div>
+      </dialog>
+    </main>
+  </body>
+</html>
