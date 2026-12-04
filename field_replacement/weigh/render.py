@@ -52,6 +52,12 @@ def render(recipe, barcode):
     part = _part(recipe["part"])
     if not barcode.startswith(part.part_no):
         raise ValueError("Label barcode/PART mismatch")
+    if "label_revision" in recipe:
+        if language != "zpl":
+            raise ValueError("Approved editing requires ZPL")
+        from .label_revisions import render_revision
+
+        return render_revision(recipe, barcode, recipe["label_revision"])
     renderer = render_zpl_row_parts if language == "zpl" else render_tspl_row_parts
     parts = renderer(part, barcode, recipe["config"], label_mode=recipe["label_mode"])
     charset = "utf-8" if language == "zpl" else "ascii"
@@ -134,17 +140,40 @@ class ApprovedSettings(Settings):
         if "legacy_print_db" in raw:
             raise ValueError("Use import-floor for legacy DB association")
         super().__init__(raw, base=data)
+        self.data = Path(data)
+        # The source/cutover seal and previous LiveSettings snapshots retain
+        # their original identifiers. The product digest binds each revision.
+        self.config_digest = hash_json({"settings": raw, "render_recipes": self.render_recipes})
+        self.base_config_digest = self.config_digest
+        self._apply_label_revisions(shared["language"], codes)
         self.products = {
             part: replace(product, version=hash_json({
                 "product": product.version, "native_recipe": hash_json(self.render_recipes[part]),
             }))
             for part, product in self.products.items()
         }
-        self.data = Path(data)
-        self.config_digest = hash_json({
-            "settings": raw, "render_recipes": self.render_recipes,
-        })
-        self.base_config_digest = self.config_digest
+    def _apply_label_revisions(self, language, codes):
+        directory = self.data.parent / "label-revisions"
+        if not directory.exists():
+            return
+        from .label_revisions import LabelRevisions
+
+        revisions = LabelRevisions(directory)
+        for key, recipe in self.render_recipes.items():
+            part = self.catalog[key]["part"]
+            selected = revisions.approved_selection(key, part.size)
+            if selected is None:
+                continue
+            if language != "zpl":
+                raise ValueError("Approved editing requires ZPL")
+            revision, document = selected
+            prepared = dict(recipe, label_revision=document, label_revision_id=revision,
+                            label_namespace=(codes["site_code"] + codes["vendor_code"]).upper())
+            barcode = make_barcode(key, 1, codes, date(2026, 1, 2))
+            _, cells = render(prepared, barcode)
+            if get_label_output_spec(part, recipe["config"]).columns != len(cells) or len(encode(prepared)) > 32768:
+                raise ValueError("Approved template changes the label stock or exceeds the recipe limit")
+            self.render_recipes[key] = prepared
 
     def recipe(self, digest):
         if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):

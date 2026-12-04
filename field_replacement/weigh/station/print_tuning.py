@@ -8,7 +8,7 @@ from ..native.print_offsets import OFFSET_KEYS, normalize_offset
 
 
 TEXT = {
-    'label_editor': ('라벨 배치 편집', '编辑标签布局'),
+    'label_editor': ('라벨 관리', '标签管理'),
     'title': ('인쇄 조절', '打印调整'),
     'density': ('인쇄 농도 · 작을수록 연함', '打印浓度 · 数值越小越浅'),
     'hint': ('다음 계량부터 적용 · 대기분은 이전 설정으로 먼저 출력 · 시리얼과 누적 유지', '从下一次称重生效 · 待打印标签先按原设置打印 · 保留序列号和累计数量'),

@@ -112,7 +112,7 @@ def code_members(app, module):
         *(f"field_agent/{name}" for name in BASE_AGENT),
     )
     extra = ("field_agent/barcode_logic.py", "field_agent/barcode_devices.py", "field_pilot/vision_observer.py") if app == "barcode" else (
-        "field_agent/local_ui.py", "field_agent/backup.py",
+        "field_agent/local_ui.py", "field_agent/backup.py", "field_agent/production_context.py",
     )
     for relative in (*common, *extra):
         yield f"{SITE}/{relative}", (ROOT / relative).read_bytes()
@@ -129,6 +129,8 @@ def code_members(app, module):
     if app == "weigh_label":
         yield from source_tree("field_agent/weigh", {".py"})
         yield from source_tree("field_agent/static", {".js", ".css", ".html"})
+        for name in ("start-count-trial.cmd", "start-count-production.cmd", "start-label-admin.cmd"):
+            yield name, (ROOT / "field_replacement" / "weigh" / "windows049" / name).read_bytes()
     yield "APP.txt", (app + "\r\n").encode("ascii")
     bundle_version = VISION_VERSION if app == "barcode" else VERSION
     yield "VERSION.txt", (bundle_version + "\r\n").encode("ascii")

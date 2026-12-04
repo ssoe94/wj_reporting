@@ -103,6 +103,8 @@ def _operate(data, runtime):
 
     preparing_since = monotonic()
     settings = load_active(runtime.ledger, _open_approved(data, runtime))
+    if any("label_revision" in recipe for recipe in settings.render_recipes.values()):
+        settings.record_recipes()
 
     def make_owners(setting):
         scanner_config = apply_scanner_attempt_settings(data, setting.devices.get("scanner", {}))
@@ -316,6 +318,16 @@ def main(argv=None):
     config.add_argument("--issuer-policy", type=Path, required=True)
     config.add_argument("--output", type=Path, required=True)
     commands.add_parser("selftest")
+    for name in ("count-verify", "count-approve", "count-run", "count-disable"):
+        item = commands.add_parser(name)
+        item.add_argument("--data-dir", type=Path, required=True)
+        item.add_argument("--profile", type=Path, required=True)
+        if name in ("count-approve", "count-disable"):
+            item.add_argument("--reason", required=True)
+        elif name == "count-run":
+            item.add_argument("--production", action="store_true")
+    admin = commands.add_parser("label-admin")
+    admin.add_argument("--data-dir", type=Path, required=True)
     args = parser.parse_args(argv)
     try:
         if args.command == "selftest":
@@ -332,6 +344,22 @@ def main(argv=None):
             result = _offline(args.data_dir, part=args.part_no, reason=args.reason)
         elif args.command == "render-check":
             result = _offline(args.data_dir, job=args.job_id)
+        elif args.command in ("count-verify", "count-approve", "count-run", "count-disable"):
+            from . import count_only
+
+            if args.command == "count-verify":
+                result = count_only.verify(args.data_dir, args.profile)
+            elif args.command == "count-approve":
+                result = count_only.approve(args.data_dir, args.profile, args.reason)
+            elif args.command == "count-disable":
+                result = count_only.disable(args.data_dir, args.profile, args.reason)
+            else:
+                result = count_only.run(args.data_dir, args.profile, production=args.production)
+        elif args.command == "label-admin":
+            from .station.label_revision_admin import run
+
+            run(args.data_dir)
+            return 0
         elif args.command == "configure-part-pin":
             from .station.part_pin import configure_pin
             read_settings(args.data_dir, "weigh_label")
@@ -343,7 +371,7 @@ def main(argv=None):
         print(json.dumps(result, ensure_ascii=False, sort_keys=True))
         return 0
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, sqlite3.Error) as exc:
-        print(f"중량·라벨 실행 보류 / 称重标签暂停: {type(exc).__name__}", file=sys.stderr)
+        print(f"중량·라벨 실행 보류 / 称重标签暂停: {_cause(exc)}", file=sys.stderr)
         return 2
 
 

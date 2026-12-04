@@ -596,19 +596,16 @@ class OperatorWindow(PrintTuning):
     def open_label_layout(self):
         if self.auto_setup_busy or self.calibration_part or self.has_pending_batch() or self.print_busy:
             return
-        from .label_editor import LabelEditor
+        from .label_revision_admin import launch
 
-        self.app.set_operator_active(False)
         try:
-            LabelEditor(self, self.manager, on_close=self._layout_closed)
-        except Exception:
-            self._rearm()
-            raise
-
-    def _layout_closed(self):
-        if not self.stop.is_set():
-            self._refresh_catalog()
-            self._rearm()
+            launch(self.app.settings.data)
+        except (OSError, ValueError):
+            messagebox.showerror(
+                self.trans('settings_error'),
+                self.tr('관리자 권한으로 라벨 관리 창을 열어 주세요.', '请以管理员权限打开标签管理窗口。'),
+                parent=self.window,
+            )
 
     def open_part_manager(self):
         if self.device_dialog or self.part_dialog or self.locked() or self.auto_setup_busy or self.calibration_part:
