@@ -131,11 +131,29 @@ class HeavyRequestLogTests(TestCase):
                 ("get", "/api/health/"),
                 ("get", "/api/injection/parts/SYNTHETIC-PART/standard-cycle-time/"),
                 ("post", "/api/injection/parts/"),
+                ("post", "/api/injection/production-overview/"),
                 ("get", "/api/ai/jobs/enqueue-periodic/"),
             ):
                 request = getattr(self.factory, method)(path)
                 self.assertIs(self.middleware(request), self.response)
             read.assert_not_called()
+
+    def test_injection_overview_logs_timing_and_rss_without_scope_or_credentials(self):
+        request = self.factory.get(
+            "/api/injection/production-overview/?date=2026-12-05&machine_no=17",
+            HTTP_AUTHORIZATION="Bearer SYNTHETIC-SECRET",
+        )
+        with (
+            patch.object(heavy_request_log, "read_rss_mib", side_effect=[310, 320]),
+            patch.object(heavy_request_log, "perf_counter", side_effect=[0, 0.125]),
+            self.assertLogs("gunicorn.error") as logs,
+        ):
+            self.assertIs(self.middleware(request), self.response)
+        self.assertRegex(logs.output[0],
+            r"heavy_request route=injection_production_overview method=GET status=202 "
+            r"dt_ms=125.0 rss_before_mib=310.00 rss_after_mib=320.00 inflight=1 bytes=9 pid=\d+")
+        for sensitive in ("date=", "machine_no=", "2026-12-05", "SYNTHETIC-SECRET", "Bearer"):
+            self.assertNotIn(sensitive, logs.output[0])
 
     def test_exact_thresholds_independently_enable_logging(self):
         request = self.factory.get("/api/injection/parts/?search=SYNTHETIC-SECRET", HTTP_AUTHORIZATION="SYNTHETIC-AUTH")

@@ -8,6 +8,58 @@ from django.db.models.signals import post_save
 from django.dispatch import receiver
 
 
+class InjectionProductionDay(models.Model):
+    """Closed business-day marker; GET never creates or refreshes it."""
+    business_date = models.DateField(unique=True)
+    reference_time = models.DateTimeField()
+    calc_version = models.CharField(max_length=64)
+    refreshed_at = models.DateTimeField()
+
+
+class InjectionProductionMachineDay(models.Model):
+    day = models.ForeignKey(InjectionProductionDay, on_delete=models.CASCADE, related_name='machines')
+    machine_no = models.PositiveSmallIntegerField()
+    machine_name = models.CharField(max_length=100)
+    planned_qty = models.IntegerField(default=0)
+    observed_qty = models.IntegerField(null=True)
+    observed_minutes = models.FloatField(default=0)
+    active_minutes = models.FloatField(default=0)
+    missing_minutes = models.FloatField(default=0)
+    reason_minutes = models.JSONField(default=dict)
+    positive_interval_seconds = models.FloatField(default=0)
+    accepted_shots = models.FloatField(default=0)
+    standard_weighted_seconds = models.FloatField(default=0)
+    efficiency_observed_seconds = models.FloatField(default=0)
+    calc_version = models.CharField(max_length=64)
+    # Display-only state and immutable source metadata, never a live ORM FK.
+    source = models.JSONField(default=dict)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['day', 'machine_no'], name='inj_prod_day_machine_unique')]
+
+
+class InjectionProductionPartDay(models.Model):
+    machine_day = models.ForeignKey(InjectionProductionMachineDay, on_delete=models.CASCADE, related_name='rows')
+    plan_id_snapshot = models.BigIntegerField()
+    sequence = models.IntegerField()
+    part_no = models.CharField(max_length=100)
+    model_name = models.CharField(max_length=200, blank=True)
+    lot_no = models.CharField(max_length=100, blank=True)
+    cavity = models.PositiveIntegerField()
+    planned_qty = models.IntegerField()
+    observed_qty = models.IntegerField(null=True)
+    status = models.CharField(max_length=20)
+    standard_ct = models.FloatField(null=True)
+    standard_setup_id = models.BigIntegerField(null=True)
+    standard_source = models.CharField(max_length=30, null=True)
+    positive_interval_seconds = models.FloatField(null=True)
+    accepted_shots = models.FloatField(null=True)
+    calc_version = models.CharField(max_length=64)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['machine_day', 'plan_id_snapshot'], name='inj_prod_day_plan_unique')]
+
+
 def get_monitoring_capacity_factor(machine_name: str | None) -> float:
     machine_label = (machine_name or '').strip()
     match = re.search(r'(\d+)\s*호기', machine_label)

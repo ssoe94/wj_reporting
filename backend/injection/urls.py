@@ -19,6 +19,7 @@ from .mould_views import (
 )
 
 from .cycle_time_history_views import CycleTimeHistoryView, BoardPartCycleTimeSummaryView
+from .production_overview_views import InjectionProductionOverviewView
 
 router = DefaultRouter()
 router.register(r'reports', InjectionReportViewSet)
@@ -32,6 +33,7 @@ router.register(r'setup', CycleTimeSetupViewSet)
 router.register(r'test-records', CycleTimeTestRecordViewSet)
 
 urlpatterns = [
+    path('production-overview/', InjectionProductionOverviewView.as_view(), name='injection-production-overview'),
     path('board-part-cycle-time/', BoardPartCycleTimeSummaryView.as_view(), name='board-part-cycle-time'),
     path('cycle-time-history/', CycleTimeHistoryView.as_view(), name='cycle-time-history'),
     path('', include(router.urls)),
