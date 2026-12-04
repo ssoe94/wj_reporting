@@ -1,14 +1,20 @@
 """Bounded archive reads and cache freshness, using disposable local evidence."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
+from threading import Barrier
 from unittest.mock import patch
 
 from django.core.cache import cache
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 
 from production.ai_metrics import business_range
+from production.models import ProductionPlan
 from . import test_production_overview_ct as fixtures
+from .models import InjectionMonitoringRecord
 from .production_overview import (
-    HISTORY_WINDOW_DAYS, get_production_overview, part_histories,
+    HISTORY_WINDOW_DAYS, VERSION, get_production_overview, part_histories,
 )
 from .production_overview_ct import read_ct_archive
 
@@ -23,6 +29,58 @@ class ProductionOverviewLoadGuardTests(TestCase):
     def setUp(self):
         cache.clear()
         self.addCleanup(cache.clear)
+
+    def forty_part_fixture(self):
+        names = {f'PART-{index:02d}' for index in range(40)}
+        for index, name in enumerate(sorted(names)):
+            machine = index % 17 + 1
+            ProductionPlan.objects.create(plan_date=DAY, plan_type='injection',
+                machine_name=f'850T-{machine}', part_no=name, model_name='MODEL',
+                sequence=index // 17, planned_quantity=100, lot_no=f'LOT-{index}')
+        for machine in range(1, 18):
+            for stamp, count in ((START, 0), (START+timedelta(hours=2), 150)):
+                InjectionMonitoringRecord.objects.create(machine_name=f'{machine}호기',
+                    device_code=f'DEV-{machine}', timestamp=stamp, capacity=count)
+        # Include a new Part with no history: its empty result must share the same entry.
+        self.bucket([self.part(name) for name in sorted(names)[:-1]], day=DAY-timedelta(days=1), packed=True)
+        return names
+
+    def test_real_forty_part_overview_uses_one_history_and_one_response_entry(self):
+        names = self.forty_part_fixture()
+        history_key = f'injection:ct-history:{VERSION}:{DAY.isoformat()}'
+        response_key = f'injection:overview:{VERSION}:{DAY.isoformat()}:all'
+        with patch('django.utils.timezone.now', return_value=START+timedelta(hours=2)):
+            with CaptureQueriesContext(connection) as queries:
+                first = get_production_overview(DAY)
+            self.assertLessEqual(len(queries), 25)
+            self.assertEqual(sum(len(machine['rows']) for machine in first['machines']), 40)
+            self.assertEqual(set(first['part_histories']), names)
+            self.assertEqual(first['part_histories']['PART-39'], [])
+            self.assertEqual(set(cache._cache), {cache.make_key(history_key), cache.make_key(response_key)})
+            self.assertEqual(set(cache.get(history_key)), names)
+            with patch('injection.production_overview_ct.read_ct_archive', wraps=read_ct_archive) as read:
+                with self.assertNumQueries(0):
+                    self.assertEqual(get_production_overview(DAY), first)
+                read.assert_not_called()
+            # Response expiry still reuses the one cached history dictionary.
+            cache.delete(response_key)
+            with patch('injection.production_overview_ct.read_ct_archive', wraps=read_ct_archive) as read:
+                get_production_overview(DAY)
+            self.assertEqual(read.call_count, 1)
+            self.assertEqual(read.call_args.args, (DAY, DAY))
+            self.assertEqual(len(cache._cache), 2)
+
+    def test_forty_parts_do_not_cull_existing_cache_tokens_locks_or_throttles(self):
+        self.forty_part_fixture()
+        existing = {f'other:{kind}:{index}': f'synthetic-{index}'
+                    for index in range(270)
+                    for kind in (('token', 'lock', 'throttle')[index % 3],)}
+        cache.set_many(existing, timeout=3600)
+        self.assertEqual(len(cache._cache), 270)
+        with patch('django.utils.timezone.now', return_value=START+timedelta(hours=2)):
+            get_production_overview(DAY)
+        self.assertEqual(len(cache._cache), 272)
+        self.assertEqual(cache.get_many(existing), existing)
 
     def test_history_sql_has_inclusive_lower_bound_and_excludes_selected_day(self):
         oldest = DAY - timedelta(days=HISTORY_WINDOW_DAYS)
@@ -47,12 +105,43 @@ class ProductionOverviewLoadGuardTests(TestCase):
         self.bucket([self.part(), self.part('PART-B')], day=DAY-timedelta(days=1))
         self.bucket([self.part(seconds=300)], day=DAY-timedelta(days=1), machine=2)
         self.assertEqual(part_histories(DAY, {'PART-A'})['PART-A'][0]['ct'], 45)
+        self.assertEqual(len(cache._cache), 1)
         with patch('injection.production_overview_ct.read_ct_archive', wraps=read_ct_archive) as read:
             with self.assertNumQueries(1):
                 result = part_histories(DAY, {'PART-A', 'PART-B', 'NEW-PART'})
         self.assertEqual(read.call_args.kwargs['part_nos'], {'PART-B', 'NEW-PART'})
         self.assertEqual(read.call_args.kwargs['history_limit'], 10)
         self.assertEqual(result['PART-A'][0]['ct'], 45)
+        self.assertEqual(result['NEW-PART'], [])
+        self.assertEqual(len(cache._cache), 1)
+        with self.assertNumQueries(0):
+            self.assertEqual(part_histories(DAY, {'PART-A', 'PART-B', 'NEW-PART'}), result)
+
+    def test_concurrent_missing_parts_merge_without_losing_prior_or_other_request_entries(self):
+        self.bucket([self.part()], day=DAY-timedelta(days=1))
+        first = part_histories(DAY, {'PART-A'})
+        ready = Barrier(2)
+
+        def read_missing(*args, **kwargs):
+            ready.wait(timeout=5)
+            return {'day_part_totals': {
+                (DAY-timedelta(days=1), name): {'shot_count': 10, 'cycle_time_seconds': 30}
+                for name in kwargs['part_nos'] if name != 'NEW-PART'}}
+
+        with patch('injection.production_overview_ct.read_ct_archive', side_effect=read_missing):
+            with ThreadPoolExecutor(max_workers=2) as workers:
+                requests = [workers.submit(part_histories, DAY, names)
+                            for names in ({'PART-A', 'PART-B'}, {'PART-A', 'PART-C', 'NEW-PART'})]
+                results = [request.result(timeout=5) for request in requests]
+        self.assertEqual(results[0]['PART-A'], first['PART-A'])
+        self.assertEqual(results[1]['PART-A'], first['PART-A'])
+        self.assertEqual(len(cache._cache), 1)
+        with self.assertNumQueries(0):
+            combined = part_histories(DAY, {'PART-A', 'PART-B', 'PART-C', 'NEW-PART'})
+        self.assertEqual(combined['PART-A'], first['PART-A'])
+        self.assertEqual(combined['PART-B'][0]['ct'], 30)
+        self.assertEqual(combined['PART-C'][0]['ct'], 30)
+        self.assertEqual(combined['NEW-PART'], [])
 
     def test_history_cache_expires_after_six_hours(self):
         self.bucket([self.part()], day=DAY-timedelta(days=1))

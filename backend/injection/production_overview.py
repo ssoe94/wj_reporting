@@ -5,8 +5,8 @@ from the dedicated mart; neither a dashboard GET nor a history read persists dat
 """
 from collections import defaultdict
 from datetime import timedelta
-from hashlib import sha256
 from statistics import mean
+from threading import Lock
 
 from django.core.cache import cache
 from django.db.models import Max, Q, Sum
@@ -26,6 +26,7 @@ HISTORY_WINDOW_DAYS = 120
 HISTORY_CACHE_SECONDS = 6 * 60 * 60
 LIVE_CACHE_SECONDS = 60
 HISTORY_SCOPE = 'recent_10_production_days_within_120_days_before_selected_date'
+_history_cache_lock = Lock()
 
 
 def rate(numerator, denominator, digits=1):
@@ -282,22 +283,27 @@ def kpis_for_day(selected, prior_days):
 
 
 def part_histories(day, part_nos):
-    """Batch only cache misses; keep empty histories cached for new Parts too."""
+    """One cache entry per date, including empty histories for new Parts."""
     from .production_overview_ct import read_ct_archive, latest_part_histories
     names = {normalize_part_no(part) for part in part_nos if normalize_part_no(part)}
-    keys = {part: f'injection:ct-history:{VERSION}:{day.isoformat()}:{sha256(part.encode()).hexdigest()}'
-            for part in names}
-    cached = cache.get_many(keys.values())
-    missing = {part for part, key in keys.items() if key not in cached}
+    if not names:
+        return {}
+    key = f'injection:ct-history:{VERSION}:{day.isoformat()}'
+    cached = cache.get(key, {})
+    missing = names - cached.keys()
     if missing:
         archive = read_ct_archive(day - timedelta(days=HISTORY_WINDOW_DAYS), day - timedelta(days=1),
             part_nos=missing, include_physical_groups=False, history_limit=10)
         histories = latest_part_histories(archive['day_part_totals'], missing, before=day, limit=10)
-        fresh = {keys[part]: [{'date': point['business_date'], 'ct': point['cycle_time_seconds']}
-                            for point in points] for part, points in histories.items()}
-        cache.set_many(fresh, timeout=HISTORY_CACHE_SECONDS)
-        cached.update(fresh)
-    return {part: cached[key] for part, key in keys.items()}
+        fresh = {part: [{'date': point['business_date'], 'ct': point['cycle_time_seconds']}
+                        for point in points] for part, points in histories.items()}
+        # The production cache is process-local. Merge concurrent filter reads
+        # without allocating lock keys or holding a lock during archive queries.
+        with _history_cache_lock:
+            cached.update(cache.get(key, {}))
+            cached.update(fresh)
+            cache.set(key, cached, timeout=HISTORY_CACHE_SECONDS)
+    return {part: cached[part] for part in names}
 
 
 def get_production_overview(day, machine_no=None):
