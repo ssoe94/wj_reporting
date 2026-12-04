@@ -9,6 +9,7 @@ import api from '../../lib/api';
 import AssemblyProdCalendar from '../../components/AssemblyProdCalendar';
 import AssemblyDateRecordsTable from '../../components/AssemblyDateRecordsTable';
 import AssemblyTrendChart from '../../components/AssemblyTrendChart';
+import AssemblySummaryPage from './Summary';
 import { CalendarDays, CalendarSearch, ChevronDown, ChevronUp, DownloadCloud, FileUp, ListChecks, Search, X } from 'lucide-react';
 import { useLang } from '../../i18n';
 import { assemblyRecordFilters, assemblyRecordScopeKey } from '../../domains/assembly/record-query';
@@ -20,19 +21,22 @@ export default function AssemblyRecordsPage() {
   const [search, setSearch] = useState('');
   const [selectedOnly, setSelectedOnly] = useState(false);
   const [showOverview, setShowOverview] = useState(true);
+  const [shortfallOnly, setShortfallOnly] = useState(false);
   const exportMutation = useExportAssemblyReports();
   const { data: reportDates = [], isLoading: isDatesLoading, isError: isDatesError, refetch: refetchDates } = useAssemblyReportDates();
   const { t, lang } = useLang();
   const location = useLocation();
-  const filters = assemblyRecordFilters(selectedDate, search, selectedOnly);
+  const filters = assemblyRecordFilters(selectedDate, search, selectedOnly, shortfallOnly);
   const queryPending = searchInput.trim() !== search;
   const searching = Boolean(searchInput.trim());
-  const globalSearch = Boolean(search) && !selectedOnly;
+  const globalSearch = Boolean(search) && !selectedOnly && !shortfallOnly;
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSearch(searchInput.trim()), 250);
     return () => window.clearTimeout(timer);
   }, [searchInput]);
+
+  useEffect(() => { setShortfallOnly(false); }, [selectedDate]);
 
   const clearSearch = () => {
     setSearchInput('');
@@ -103,7 +107,7 @@ export default function AssemblyRecordsPage() {
   return (
     <div className="assembly-records-section assembly-records-section--searchable">
       <div className="assembly-records-controls">
-        <h2>{lang === 'zh' ? '加工生产记录' : '가공 생산 기록'}</h2>
+        <h1>{lang === 'zh' ? '加工生产' : '가공 생산'}<span>{lang === 'zh' ? '生产记录' : '생산 기록'}</span></h1>
         <div className="assembly-records-date-actions">
           <Popover className="assembly-records-date-picker">
             {({ close }) => <>
@@ -124,22 +128,17 @@ export default function AssemblyRecordsPage() {
         </div>
       </div>
       {isDatesError && !reportDates.length ? <div className="assembly-records-date-error" role="alert"><span>{lang === 'zh' ? '无法加载生产记录日期。' : '생산 기록 날짜를 불러오지 못했습니다.'}</span><button type="button" onClick={() => refetchDates()}>{lang === 'zh' ? '重试' : '다시 시도'}</button></div> : null}
+      <AssemblySummaryPage date={selectedDate} active={shortfallOnly} onShortfall={() => setShortfallOnly(value => !value)} />
       {showOverview ? <div className="assembly-records-overview" id="assembly-records-overview">
         <AssemblyTrendChart selectedDate={selectedDate} onSelectDate={setSelectedDate} globalSearch={globalSearch} />
-        <aside className="assembly-records-calendar"><AssemblyProdCalendar selected={selectedDate} onSelect={setSelectedDate} availableDates={reportDates} /></aside>
       </div> : null}
-      <div className="assembly-records-section__heading">
+      <div id="records" className="assembly-records-section__heading">
         <div className="assembly-records-section__intro">
           <span className="assembly-records-section__icon" aria-hidden="true">
             <ListChecks />
           </span>
           <div>
             <h2>{lang === 'zh' ? '生产记录查询' : '생산 기록 조회'}</h2>
-            <p>
-              {lang === 'zh'
-                ? '按有记录的日期查看详细生产数据。'
-                : '기록이 있는 날짜를 선택해 상세 생산 내역을 확인합니다.'}
-            </p>
           </div>
         </div>
 
@@ -188,7 +187,8 @@ export default function AssemblyRecordsPage() {
               <h3>{globalSearch ? (lang === 'zh' ? '综合搜索结果' : '통합 검색 결과') : (selectedDate || '-')}</h3>
               {search ? <span className="assembly-records-search-term" title={search}>“{search}”</span> : null}
             </div>
-            {searching ? <label className="assembly-records-scope"><input type="checkbox" checked={selectedOnly} disabled={!selectedDate} onChange={event => setSelectedOnly(event.target.checked)} />{lang === 'zh' ? '仅所选日期' : '선택일만 검색'}</label> : <strong>{lang === 'zh' ? '点击品号查看分析' : '품번 클릭 · 생산 분석'}</strong>}
+            {shortfallOnly && <button type="button" className="assembly-records-filter-chip" onClick={() => setShortfallOnly(false)}>{lang === 'zh' ? '未达品号' : '미달 품번'}<X size={14}/></button>}
+            {searching ? <label className="assembly-records-scope"><input type="checkbox" checked={selectedOnly || shortfallOnly} disabled={!selectedDate || shortfallOnly} onChange={event => setSelectedOnly(event.target.checked)} />{lang === 'zh' ? '仅所选日期' : '선택일만 검색'}</label> : <strong>{lang === 'zh' ? '点击品号查看分析' : '품번 클릭 · 생산 분석'}</strong>}
           </div>
           <div className="assembly-records-panel__body">
             {selectedDate || search ? (
@@ -196,6 +196,7 @@ export default function AssemblyRecordsPage() {
                 key={assemblyRecordScopeKey(filters)}
                 date={filters.date}
                 search={filters.search}
+                shortfallOnly={filters.shortfall_only}
                 queryPending={queryPending}
                 onClearSearch={clearSearch}
               />

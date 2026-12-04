@@ -1,6 +1,6 @@
-.assembly-records-table--history { table-layout: fixed; min-width: 1000px; }
+.assembly-records-table--history { table-layout: fixed; min-width: 0; }
 .assembly-records-table--history th { white-space: normal; word-break: keep-all; overflow-wrap: normal; line-height: 1.3; padding: 7px 5px; font-size: 14px; }
-.assembly-records-table--history td { padding: 6px 5px; height: 43px; }
+.assembly-records-table--history td { padding: 4px 5px; height: 43px; }
 .assembly-records-table--history th.assembly-records-heading-left { text-align: left; }
 .assembly-records-table--history th.assembly-records-heading-center { text-align: center; }
 .assembly-records-table--history .assembly-records-model { overflow: hidden; text-overflow: ellipsis; }
@@ -10,21 +10,32 @@
 .assembly-records-table--history .assembly-records-spark-cell { padding: 4px 6px; border-left: 1px solid var(--wj-border); }
 .assembly-records-table--history .assembly-records-spark-heading { text-align: center; }
 .assembly-records-spark-heading > span { display: flex; justify-content: center; align-items: center; gap: 5px; }
-.assembly-records-spark-heading small { display: block; font-size: 10px; font-weight: 400; opacity: .8; margin-top: 2px; }
-.assembly-row-spark { border: 0; background: transparent; color: var(--wj-accent-strong); display: flex; align-items: center; gap: 4px; width: 100%; height: 34px; padding: 0; border-radius: 4px; cursor: pointer; }
+.assembly-records-spark-heading small { display: block; font-size: 11px; font-weight: 400; opacity: .85; margin-top: 2px; }
+.assembly-row-spark { border: 0; background: transparent; color: var(--wj-accent-strong); display: flex; align-items: center; gap: 6px; width: 100%; height: 34px; max-height: 34px; padding: 0; border-radius: 4px; cursor: pointer; font-variant-numeric: tabular-nums; }
 .assembly-row-spark:hover { background: var(--wj-surface-muted); }
 .assembly-row-spark:focus-visible { outline: 2px solid var(--wj-accent-strong); outline-offset: 2px; }
-.assembly-row-spark-chart { display: block; flex: 1; min-width: 0; height: 32px; }
-.assembly-row-spark-change { display: flex; align-items: center; justify-content: flex-end; flex: none; min-width: 29px; color: var(--wj-muted); font-size: 11px; }
-.assembly-row-spark-change b { font-weight: 500; }
-.assembly-row-spark-change.is-down { color: var(--wj-warning); }
-.assembly-row-spark-change small { border: 1px solid var(--wj-border); border-radius: 3px; padding: 0 3px; font-size: 11px; }
+.assembly-row-spark-chart { display: block; flex: 1; min-width: 0; height: 34px; }
+.assembly-row-spark-chart > svg { display: block; width: 100%; height: 34px; overflow: visible; }
+.assembly-row-spark-change { display: flex; flex-direction: column; align-items: flex-end; gap: 2px; flex: 0 0 49px; line-height: 14px; color: var(--wj-muted); font-size: 11px; }
+.assembly-row-spark-change > small { font-size: 10px; font-weight: 450; }
+.assembly-spark-delta { display: inline-flex; justify-content: center; min-width: 43px; padding: 0 4px; border-radius: 3px; font-size: 11px; line-height: 16px; font-weight: 550; }
+.assembly-spark-delta.is-higher { color: var(--wj-accent-strong); background: var(--wj-accent-soft); }
+.assembly-spark-delta.is-lower { color: var(--wj-warning); background: var(--wj-warning-bg); }
+.assembly-spark-delta.is-neutral { color: var(--wj-muted); background: var(--wj-surface-muted); }
 .assembly-row-spark--status { justify-content: center; color: var(--wj-muted); font-size: 12px; }
 .assembly-spark-pending, .assembly-spark-empty { width: 100%; text-align: center; color: var(--wj-muted); font-size: 12px; }
-.assembly-spark-tooltip { position: fixed; z-index: 100; pointer-events: none; min-width: 228px; padding: 10px 12px; border: 1px solid var(--wj-border); border-radius: 6px; background: var(--wj-surface-solid); box-shadow: 0 5px 18px #21364a20; color: var(--wj-muted); font-size: 12px; }
-.assembly-spark-tooltip strong { display: block; color: var(--wj-text); margin-bottom: 7px; font-weight: 650; }
+.assembly-spark-tooltip { position: fixed; z-index: 100; pointer-events: none; box-sizing: border-box; width: 260px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 16px); overflow: auto; overflow-wrap: anywhere; padding: 10px 12px; border: 1px solid var(--wj-border); border-radius: 6px; background: var(--wj-surface-solid); box-shadow: var(--wj-shadow); color: var(--wj-muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.assembly-spark-tooltip strong { display: flex; align-items: flex-start; justify-content: space-between; gap: 6px; color: var(--wj-text); margin-bottom: 6px; font-weight: 650; }
+.assembly-spark-tooltip strong > span { min-width: 0; }
+.assembly-spark-tooltip strong > small { margin: 0; color: var(--wj-accent-strong); font-weight: 500; white-space: nowrap; }
 .assembly-spark-tooltip b { font-weight: 600; color: var(--wj-text); }
 .assembly-spark-tooltip i { padding: 0 7px; color: var(--wj-border); font-style: normal; }
-.assembly-spark-tooltip small { display: block; font-size: 10px; margin-top: 7px; }
+.assembly-spark-tooltip p { margin: 5px 0; font-size: 11px; }
+.assembly-spark-tooltip dl { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 10px; margin: 8px 0; padding-top: 6px; border-top: 1px solid var(--wj-border); font-size: 11px; }
+.assembly-spark-tooltip dt, .assembly-spark-tooltip dd { margin: 0; }
+.assembly-spark-tooltip dd { color: var(--wj-text); text-align: right; }
+.assembly-spark-tooltip small { display: block; font-size: 10px; margin-top: 4px; line-height: 1.5; }
 .assembly-records-spark-key { color: var(--wj-muted); font-size: 11px; }
 @media (max-width: 860px) { .assembly-records-spark-key { display: none; } }
+
+@media (max-width: 1279px) { .assembly-records-table--history { min-width: 1000px; } }

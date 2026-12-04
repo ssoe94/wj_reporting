@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useAssemblyReports } from '../hooks/useAssemblyReports';
 import { useAssemblyRecordSparklines } from '../hooks/useAssemblyRecordSparklines';
 import AssemblyRecordSparkline from './AssemblyRecordSparkline';
+import { chooseHistoryScale } from '../domains/assembly/history-deviation';
 import { assemblyTableProductivity } from '../domains/assembly/record-sparklines';
 import type { AssemblyReport } from '../types/assembly';
 import { Dialog } from '@headlessui/react';
@@ -19,16 +20,17 @@ import { assemblyTotalDefects } from '../domains/assembly/record-query';
 interface Props {
   date?: string; // Omitted for all-date search.
   search?: string;
+  shortfallOnly?: boolean;
   queryPending?: boolean;
   onClearSearch?: () => void;
 }
 
-export default function AssemblyDateRecordsTable({ date, search, queryPending = false, onClearSearch }: Props) {
+export default function AssemblyDateRecordsTable({ date, search, shortfallOnly = false, queryPending = false, onClearSearch }: Props) {
   const { t, lang } = useLang();
   const [page, setPage] = useState(1);
   const showDate = !date;
   const { data: reportsData, isLoading, isFetching, isPlaceholderData, isError, refetch } = useAssemblyReports(
-    { date, search, page }, { keepPreviousData: false, enabled: !queryPending },
+    { date, search, page, ...(shortfallOnly ? { shortfall_only: true } : {}) }, { keepPreviousData: false, enabled: !queryPending },
   );
   const [detail, setDetail] = useState<AssemblyReport | null>(null);
   const [editing, setEditing] = useState(false);
@@ -74,6 +76,10 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
   ), [enrichedList]);
   const sparklines = useAssemblyRecordSparklines(sparklineAnchors, !queryPending && !isPlaceholderData && !isError);
   const sparklinesById = useMemo(() => new Map(sparklines.data?.results.map(history => [history.record_id, history]) ?? []), [sparklines.data]);
+
+  const historyScale = useMemo(() => chooseHistoryScale(sparklineAnchors.map(anchor =>
+    sparklinesById.get(anchor.id)?.points.map(point => point.uph) ?? []
+  )), [sparklineAnchors, sparklinesById]);
 
   const getTotalDefectQty = assemblyTotalDefects;
 
@@ -157,8 +163,8 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
   return (
     <>
       <div className="assembly-records-table-scroll" aria-busy={isFetching}>
-      <table className="assembly-records-table assembly-records-table--history" style={showDate ? { minWidth: 1090 } : undefined}>
-        <colgroup>{showDate && <col style={{ width: 90 }}/>}<col style={{ width: 63 }}/><col style={{ width: 84 }}/><col style={{ width: 138 }}/><col style={{ width: 60 }}/><col style={{ width: 60 }}/><col style={{ width: 45 }}/><col style={{ width: 66 }}/><col style={{ width: 60 }}/><col style={{ width: 46 }}/><col style={{ width: 60 }}/><col style={{ width: 60 }}/><col style={{ width: 158 }}/></colgroup>
+      <table className="assembly-records-table assembly-records-table--history">
+        <colgroup>{showDate && <col style={{ width: '10%' }}/>}{[6.5, 8, 15, 6, 6, 5, 7, 6, 6, 6, 6, 22.5].map((width, index) => <col key={index} style={{ width: `${width * (showDate ? .9 : 1)}%` }}/>)}</colgroup>
         <thead className="bg-[var(--wj-success)] text-[var(--wj-on-accent)]">
           <tr>
             {showDate ? <th className="assembly-records-heading-left">{lang === 'zh' ? '生产日期' : '생산일'}</th> : null}
@@ -170,10 +176,10 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
             <th className="px-2 py-1">{t('assembly_defect_qty')}</th>
             <th className="px-2 py-1">{t('achievement_rate')}</th>
             <th className="px-2 py-1">{t('defect_rate')}</th>
-            <th>{lang === 'zh' ? '投入人数' : '투입인원'}</th>
+            <th>{lang === 'zh' ? <>投入<wbr/>人数</> : <>투입<wbr/>인원</>}</th>
             <th className="px-2 py-1">{t('uph')}</th>
             <th title={lang === 'zh' ? '人均每小时产量 = UPH ÷ 投入人数' : '인당 시간당 생산량 = UPH ÷ 투입인원'}>UPPH</th>
-            <th className="assembly-records-spark-heading"><span>{lang === 'zh' ? '最近10次 UPH' : '최근 10회 UPH'}<ChartNoAxesCombined size={13} aria-hidden="true"/></span><small>{lang === 'zh' ? '早期 → 最新' : '과거 → 최신'}</small></th>
+            <th className="assembly-records-spark-heading"><span>{lang === 'zh' ? '最近10次 UPH' : '최근 10회 UPH'}<ChartNoAxesCombined size={13} aria-hidden="true"/></span><small>{lang === 'zh' ? `整体均值偏差 ±${historyScale}%` : `전체 평균 대비 ±${historyScale}%`}</small></th>
           </tr>
         </thead>
         <tbody>
@@ -207,7 +213,7 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
               <td className="px-2 py-1 text-right">{r.workers ?? '—'}</td>
               <td className="px-2 py-1 text-right assembly-records-productivity">{assemblyTableProductivity(r).uph?.toFixed(1) ?? '—'}</td>
               <td className="px-2 py-1 text-right assembly-records-productivity">{assemblyTableProductivity(r).upph?.toFixed(1) ?? '—'}</td>
-              <td className="assembly-records-spark-cell"><AssemblyRecordSparkline partNo={r.part_no} history={sparklines.isError ? undefined : sparklinesById.get(r.id ?? 0)} status={sparklines.isError ? 'error' : sparklines.isPending && sparklineAnchors.length > 0 ? 'loading' : 'ready'} lang={lang} onOpen={() => setAnalysisRecord({ partNo: r.part_no, id: r.id })} onRetry={() => { void sparklines.refetch(); }}/></td>
+              <td className="assembly-records-spark-cell"><AssemblyRecordSparkline scale={historyScale} partNo={r.part_no} history={sparklines.isError ? undefined : sparklinesById.get(r.id ?? 0)} status={sparklines.isError ? 'error' : sparklines.isPending && sparklineAnchors.length > 0 ? 'loading' : 'ready'} lang={lang} onOpen={() => setAnalysisRecord({ partNo: r.part_no, id: r.id })} onRetry={() => { void sparklines.refetch(); }}/></td>
             </tr>
           ))}
         </tbody>
@@ -226,7 +232,7 @@ export default function AssemblyDateRecordsTable({ date, search, queryPending = 
       </div>
       <div className="assembly-records-pagination">
         <span>{((page - 1) * 100 + 1).toLocaleString()}–{((page - 1) * 100 + enrichedList.length).toLocaleString()} / {count.toLocaleString()}{lang === 'zh' ? ' 条' : '건'}</span>
-        <span className="assembly-records-spark-key">{lang === 'zh' ? '虚线：此前平均 · 各行独立纵轴' : '점선: 직전 평균 · 행별 개별 축'}</span>
+        <span className="assembly-records-spark-key">{lang === 'zh' ? '中线：最近10次整体均值 · 早期 → 最新 · Δ：最新值相对整体均值' : '중앙선: 최근 10회 전체 평균 · 과거 → 최신 · Δ: 최신값의 전체 평균 대비'}</span>
         <div><button type="button" disabled={!reportsData?.previous || isFetching} onClick={() => setPage(value => Math.max(1, value - 1))} aria-label={lang === 'zh' ? '上一页' : '이전 페이지'}><ChevronLeft size={17} /></button><span>{page} / {pageCount}</span><button type="button" disabled={!reportsData?.next || isFetching} onClick={() => setPage(value => value + 1)} aria-label={lang === 'zh' ? '下一页' : '다음 페이지'}><ChevronRight size={17} /></button></div>
       </div>
 

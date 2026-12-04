@@ -1,0 +1,30 @@
+.assembly-kpis { display: grid; grid-template-columns: 1.1fr .9fr 1.3fr 1fr 1fr; min-height: 64px; border: 1px solid var(--wj-border); border-radius: 7px; background: var(--wj-surface-solid); overflow: hidden; }
+.assembly-kpi { min-width: 0; padding: 7px 14px; text-align: left; border: 0; border-right: 1px solid var(--wj-border); background: transparent; }
+.assembly-kpi:last-child { border-right: 0; }
+.assembly-kpi > span { display: flex; align-items: center; gap: 8px; color: var(--wj-muted); font-size: 12px; line-height: 18px; }
+.assembly-kpi > span > small { font-size: 10px; font-weight: 400; }
+.assembly-kpi > div { display: flex; align-items: center; gap: 10px; line-height: 28px; }
+.assembly-kpi strong { color: var(--wj-text); white-space: nowrap; font-size: 23px; font-weight: 680; line-height: 28px; font-variant-numeric: tabular-nums; }
+.assembly-kpi em { margin-left: 3px; color: var(--wj-muted); font-size: 13px; font-style: normal; font-weight: 450; }
+.assembly-kpi strong i { margin-inline: 8px; color: var(--wj-muted); font-size: 18px; font-style: normal; font-weight: 350; }
+.assembly-kpi-delta { color: var(--wj-accent-strong); font-size: 12px; white-space: nowrap; }
+.assembly-kpi-delta.is-negative { color: var(--wj-warning); }
+.assembly-kpi--filter { cursor: pointer; }
+.assembly-kpi--filter:is(:hover, [aria-pressed=true]) { background: var(--wj-warning-bg); }
+.assembly-kpi--filter:disabled { cursor: default; }
+.assembly-kpi--filter strong { color: var(--wj-warning); }
+.assembly-kpi--filter > div > small { color: var(--wj-muted); font-size: 12px; white-space: nowrap; }
+.assembly-kpi:focus-visible { outline: 2px solid var(--wj-accent-strong); outline-offset: -3px; }
+.assembly-defect-mix { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; }
+.assembly-defect-mix > div { display: flex; flex: 1; min-width: 28px; max-width: 90px; height: 5px; background: var(--wj-surface-muted); overflow: hidden; border-radius: 2px; }
+.assembly-defect-mix .is-processing { background: var(--wj-accent-strong); }
+.assembly-defect-mix .is-injection { background: var(--wj-muted); }
+.assembly-defect-mix .is-outsourcing { background: var(--wj-warning); }
+.assembly-defect-major { color: var(--wj-muted); font-size: 13px; line-height: 18px; white-space: nowrap; }
+.assembly-defect-major b { color: var(--wj-text); font-weight: 550; }
+.assembly-kpis-status { min-height: 64px; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 10px; border: 1px solid var(--wj-border); border-radius: 7px; color: var(--wj-muted); font-size: 14px; background: var(--wj-surface-solid); }
+.assembly-kpis-status[role=alert] { color: var(--wj-danger); }
+.assembly-kpis-status button { padding: 5px 10px; border: 1px solid var(--wj-border); border-radius: 5px; color: var(--wj-text); background: var(--wj-surface-solid); cursor: pointer; }
+@media (max-width: 1500px) { .assembly-kpi { padding-inline: 10px; } .assembly-kpi > div { gap: 6px; } .assembly-kpi > span > small { display: none; } }
+@media (max-width: 1199px) { .assembly-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } .assembly-kpi { min-height: 64px; } .assembly-kpi:nth-child(3) { border-right: 0; } .assembly-kpi:nth-child(n+4) { border-top: 1px solid var(--wj-border); } }
+@media (max-width: 640px) { .assembly-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } .assembly-kpi:nth-child(3) { grid-column: 1 / -1; border-right: 0; border-top: 1px solid var(--wj-border); } .assembly-kpi:nth-child(2n) { border-right: 0; } .assembly-kpi:nth-child(4) { border-right: 1px solid var(--wj-border); } .assembly-kpi strong { font-size: 21px; } }
