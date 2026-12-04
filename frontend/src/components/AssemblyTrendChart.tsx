@@ -1,13 +1,14 @@
 import { useId, useMemo, useState } from 'react';
 import { AreaChart, Area, BarChart, Bar, CartesianGrid, XAxis, YAxis, Tooltip, ResponsiveContainer, ReferenceLine } from 'recharts';
 import type { TooltipProps } from 'recharts';
-import { ChartNoAxesCombined } from 'lucide-react';
+import { ChartNoAxesCombined, Info } from 'lucide-react';
 import { useLang } from '../i18n';
 import { useAssemblyDailyPerformance } from '../hooks/useAssemblyDailyPerformance';
 import {
   assemblyAchievementDomain, assemblyRecordedTrendDays, assemblyTrendValue,
   type AssemblyDailyPoint, type AssemblyTrendMetric,
 } from '../domains/assembly/record-trend';
+import '../styles/assembly-trend-chart.css';
 
 interface Props {
   selectedDate: string | null;
@@ -61,6 +62,7 @@ export default function AssemblyTrendChart({ selectedDate, onSelectDate, globalS
   const achievementDomain = useMemo(() => assemblyAchievementDomain(points), [points]);
   const hasMetricValues = metric === 'volume' || points.some(point => point[metric] !== null && Number.isFinite(point[metric]));
   const gradientId = `assembly-daily-${useId().replace(/:/g, '')}`;
+  const helpId = `${gradientId}-help`;
   const color = metric === 'defect_rate' ? 'var(--wj-danger)' : 'var(--wj-accent-strong)';
   const metrics: [AssemblyTrendMetric, string][] = [
     ['achievement_rate', zh ? '达成率' : '달성률'], ['volume', zh ? '计划·实际' : '계획·실적'],
@@ -79,22 +81,27 @@ export default function AssemblyTrendChart({ selectedDate, onSelectDate, globalS
     <Tooltip key="tooltip" content={<TrendTooltip zh={zh} globalSearch={globalSearch} />} cursor={{ stroke: 'var(--wj-muted)', strokeDasharray: '3 4' }} />,
   ];
   const summary = !isError ? data?.summary : undefined;
+  const periodLabel = data && !isError ? `${data.start_date} — ${data.end_date}` : '';
+  const dateHint = globalSearch
+    ? (zh ? '选择日期 → 更改趋势基准日期' : '날짜 선택 → 추이 기준일 변경')
+    : (zh ? '点击日期 → 查询当日记录' : '날짜 클릭 → 해당일 기록 조회');
+  const helpText = zh
+    ? `仅连接有记录的日期。${globalSearch ? '选择日期只更改趋势基准日期，保留跨日期搜索。' : '点击日期查看当日记录。'}UPH 为运行时间加权值。`
+    : `기록이 있는 날짜만 연결합니다. ${globalSearch ? '날짜를 선택하면 추이 기준일만 바뀌며 전체 기간 검색은 유지됩니다.' : '날짜를 누르면 해당일 기록을 조회합니다.'} UPH는 가동시간 가중값입니다.`;
 
-  return <section className="assembly-trend-card assembly-trend-card--records" aria-busy={isFetching}>
-    <header className="assembly-daily-heading"><div><h3>{zh ? '生产趋势' : '생산 추이'}</h3>
-      {data && !isError ? <span>{data.start_date} — {data.end_date}</span> : null}</div>
-      <div className="assembly-daily-period" role="group" aria-label={zh ? '趋势期间' : '추이 기간'}>
-        {([14, 30] as const).map(value => <button key={value} type="button" aria-pressed={days === value} onClick={() => setDays(value)}>{value}{zh ? '天' : '일'}</button>)}
-      </div>
-    </header>
-    <div className="assembly-daily-toolbar"><div className="assembly-daily-metrics" role="group" aria-label={zh ? '趋势指标' : '추이 지표'}>
+  return <section className="assembly-trend-card assembly-trend-card--records assembly-trend-card--compact" aria-busy={isFetching} aria-label={zh ? '生产趋势' : '생산 추이'}>
+    <header className="assembly-daily-toolbar"><h3 className="assembly-daily-title">{zh ? '生产趋势' : '생산 추이'}</h3><div className="assembly-daily-metrics" role="group" aria-label={zh ? '趋势指标' : '추이 지표'}>
       {metrics.map(([value, label]) => <button key={value} type="button" aria-pressed={metric === value} onClick={() => setMetric(value)}>{label}</button>)}
     </div><div className="assembly-daily-summary">
       <span>{zh ? '计划' : '계획'} <b>{assemblyTrendValue(summary?.plan_qty)}</b></span>
       <span>{zh ? '实际' : '실적'} <b>{assemblyTrendValue(summary?.actual_qty)}</b></span>
       <span title={zh ? '各记录未达计划数量之和，超产不抵扣' : '각 기록의 계획 미달분 합계 · 초과 생산으로 상쇄하지 않음'}>{zh ? '未达' : '미달'} <b className="assembly-daily-shortfall">{assemblyTrendValue(summary?.shortfall)}</b></span>
       <span>{zh ? '达成率' : '달성률'} <b>{assemblyTrendValue(summary?.achievement_rate, 1, '%')}</b></span>
-    </div></div>
+    </div><div className="assembly-daily-period" role="group" aria-label={zh ? '趋势期间' : '추이 기간'}>
+      {([14, 30] as const).map(value => <button key={value} type="button" aria-pressed={days === value} onClick={() => setDays(value)}>{value}{zh ? '天' : '일'}</button>)}
+    </div><span className="assembly-daily-help" tabIndex={0} aria-label={zh ? '生产趋势说明' : '생산 추이 안내'} aria-describedby={helpId}>
+      <Info size={15} aria-hidden="true" /><span id={helpId} role="tooltip">{helpText}</span>
+    </span></header>
     <div className="assembly-daily-chart">
       {!selectedDate ? <div className="assembly-daily-status" role="status">{zh ? '请选择有记录的日期。' : '생산 기록 날짜를 선택하세요.'}</div>
         : isPending ? <div className="assembly-daily-status" role="status">{zh ? '正在查询趋势…' : '생산 추이를 조회하고 있습니다…'}</div>
@@ -114,9 +121,9 @@ export default function AssemblyTrendChart({ selectedDate, onSelectDate, globalS
                   <ReferenceLine x={selectedDate} stroke="var(--wj-border)" strokeDasharray="2 4" />
                 </AreaChart></ResponsiveContainer>}
     </div>
-    <footer className="assembly-daily-caption"><span>{metric === 'volume' ? <><i className="assembly-daily-legend-plan" />{zh ? '计划' : '계획'}<i className="assembly-daily-legend-actual" />{zh ? '实际' : '실적'}<span> · {zh ? '仅记录日' : '기록일 기준'}</span></>
-      : metric === 'uph' ? (zh ? '加权 UPH · 件/小时 · 仅记录日' : '가중 UPH · 개/시간 · 기록일 기준') : (zh ? '仅显示有记录的日期' : '기록일 기준 · 무기록일 제외')}</span>
-      <span>{globalSearch ? (zh ? '选择日期 → 更改趋势基准日期' : '날짜 선택 → 추이 기준일 변경') : (zh ? '点击图表日期 → 查询当日记录' : '그래프의 날짜 클릭 → 해당일 기록 조회')}</span>
+    <footer className="assembly-daily-caption"><span className="assembly-daily-period-caption">{periodLabel}{periodLabel ? ' · ' : ''}{metric === 'uph' ? (zh ? '加权 UPH · 件/小时' : '가중 UPH · 개/시간') : (zh ? '仅记录日' : '기록일 기준')}</span>
+      {metric === 'volume' ? <span className="assembly-daily-volume-legend"><i className="assembly-daily-legend-plan" />{zh ? '计划' : '계획'}<i className="assembly-daily-legend-actual" />{zh ? '实际' : '실적'}</span> : null}
+      <span className="assembly-daily-date-hint">{dateHint}</span>
     </footer>
   </section>;
 }

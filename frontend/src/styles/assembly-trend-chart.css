@@ -1,0 +1,90 @@
+.assembly-trend-card.assembly-trend-card--records.assembly-trend-card--compact {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  height: 178px;
+  min-width: 0;
+  padding: 5px 14px 3px;
+  overflow: visible;
+  border: 1px solid var(--wj-border);
+  border-radius: 8px;
+  background: var(--wj-surface-solid);
+  color: var(--wj-text);
+  box-shadow: var(--wj-highlight), var(--wj-shadow-soft);
+}
+
+.assembly-trend-card--compact .assembly-daily-toolbar { display: flex; flex: 0 0 29px; flex-direction: row; flex-wrap: nowrap; align-items: center; gap: 12px; min-width: 0; min-height: 29px; margin: 0; }
+.assembly-trend-card--compact .assembly-daily-title { flex: none; margin: 0; color: var(--wj-text); font-size: 14px; font-weight: 700; line-height: 20px; white-space: nowrap; }
+.assembly-trend-card--compact .assembly-daily-metrics { display: flex; flex: none; align-items: center; gap: 3px; }
+.assembly-trend-card--compact .assembly-daily-metrics button { min-height: 29px; margin: 0; padding: 2px 8px 5px; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: var(--wj-muted); font-size: 14px; line-height: 20px; white-space: nowrap; cursor: pointer; }
+.assembly-trend-card--compact .assembly-daily-metrics button:first-child { padding-left: 0; padding-right: 10px; }
+.assembly-trend-card--compact .assembly-daily-metrics button[aria-pressed=true] { border-bottom-color: var(--wj-accent-strong); color: var(--wj-accent-strong); font-weight: 700; }
+.assembly-trend-card--compact .assembly-daily-summary { display: flex; flex: 0 1 auto; flex-wrap: nowrap; align-items: center; gap: 10px; min-width: 0; margin-left: auto; color: var(--wj-muted); font-size: 12px; line-height: 20px; font-variant-numeric: tabular-nums; }
+.assembly-trend-card--compact .assembly-daily-summary > span { white-space: nowrap; }
+.assembly-trend-card--compact .assembly-daily-summary b { margin-left: 3px; color: var(--wj-text); font-size: 14px; font-weight: 650; }
+.assembly-trend-card--compact .assembly-daily-summary b.assembly-daily-shortfall { color: var(--wj-warning); }
+.assembly-trend-card--compact .assembly-daily-period { display: flex; flex: none; padding: 1px; border: 1px solid var(--wj-border); border-radius: 5px; }
+.assembly-trend-card--compact .assembly-daily-period button { min-height: 25px; padding: 2px 7px; border: 0; border-radius: 3px; background: transparent; color: var(--wj-muted); font-size: 14px; line-height: 20px; white-space: nowrap; cursor: pointer; }
+.assembly-trend-card--compact .assembly-daily-period button[aria-pressed=true] { background: var(--wj-surface-muted); color: var(--wj-accent-strong); font-weight: 650; }
+.assembly-trend-card--compact .assembly-daily-help { position: relative; display: flex; flex: none; align-items: center; justify-content: center; width: 18px; height: 25px; color: var(--wj-muted); }
+.assembly-trend-card--compact .assembly-daily-help > [role=tooltip] { position: absolute; z-index: 5; top: 30px; right: 0; display: none; width: 260px; padding: 10px 12px; border: 1px solid var(--wj-border); border-radius: 6px; background: var(--wj-surface-solid); color: var(--wj-text); box-shadow: var(--wj-shadow-soft); font-size: 12px; line-height: 1.6; }
+.assembly-trend-card--compact .assembly-daily-help:is(:hover, :focus) > [role=tooltip] { display: block; }
+.assembly-trend-card--compact .assembly-daily-chart { flex: 0 0 126px; height: 126px; min-height: 126px; margin: 0 -4px 0 -10px; cursor: pointer; }
+.assembly-trend-card--compact .assembly-daily-caption { display: flex; flex: 0 0 13px; align-items: center; justify-content: flex-start; gap: 12px; min-height: 13px; margin: 0; padding: 0 0 0 34px; color: var(--wj-muted); font-size: 10px; line-height: 13px; }
+.assembly-trend-card--compact .assembly-daily-caption > span { display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.assembly-trend-card--compact .assembly-daily-caption .assembly-daily-date-hint { margin-left: auto; }
+.assembly-trend-card--compact .assembly-daily-caption i { display: inline-block; width: 7px; height: 7px; border-radius: 1px; }
+.assembly-trend-card--compact .assembly-daily-legend-plan { background: #aebec8; }
+.assembly-trend-card--compact .assembly-daily-legend-actual { margin-left: 5px; background: var(--wj-accent-strong); }
+.assembly-trend-card--compact .assembly-daily-date-target { outline: none; cursor: pointer; }
+.assembly-trend-card--compact .assembly-daily-date-marker { opacity: 0; }
+.assembly-trend-card--compact .assembly-daily-date-marker--single,
+.assembly-trend-card--compact .assembly-daily-date-target:hover .assembly-daily-date-marker,
+.assembly-trend-card--compact .assembly-daily-date-target:focus-visible .assembly-daily-date-marker { opacity: 1; }
+.assembly-trend-card--compact .assembly-daily-date-target:focus-visible .assembly-daily-date-marker { stroke: var(--wj-text); stroke-width: 2; }
+.assembly-trend-card--compact .assembly-daily-tooltip { min-width: 210px; max-width: min(285px, calc(100vw - 44px)); padding: 10px 12px; border: 1px solid var(--wj-border); border-radius: 6px; background: var(--wj-surface-solid); color: var(--wj-muted); box-shadow: var(--wj-shadow-soft); font-size: 12px; }
+.assembly-trend-card--compact .assembly-daily-tooltip > strong { display: block; margin-bottom: 7px; color: var(--wj-text); font-weight: 650; }
+.assembly-trend-card--compact .assembly-daily-tooltip > span { display: flex; justify-content: space-between; gap: 18px; margin-top: 3px; }
+.assembly-trend-card--compact .assembly-daily-tooltip b { color: var(--wj-text); font-weight: 600; }
+.assembly-trend-card--compact .assembly-daily-tooltip small { display: block; margin-top: 8px; font-size: 11px; }
+.assembly-trend-card--compact .assembly-daily-status { display: flex; height: 100%; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--wj-muted); text-align: center; font-size: 14px; cursor: default; }
+.assembly-trend-card--compact .assembly-daily-status[role=alert] { color: var(--wj-danger); }
+.assembly-trend-card--compact .assembly-daily-status button { padding: 4px 10px; border: 1px solid var(--wj-border); border-radius: 5px; background: var(--wj-surface-solid); color: var(--wj-text); cursor: pointer; }
+.assembly-trend-card--compact .assembly-daily-metrics button:focus-visible,
+.assembly-trend-card--compact .assembly-daily-period button:focus-visible,
+.assembly-trend-card--compact .assembly-daily-help:focus-visible { outline: 2px solid var(--wj-accent-strong); outline-offset: 2px; }
+
+@media (max-width: 1279px) {
+  .assembly-trend-card--compact .assembly-daily-title { display: none; }
+  .assembly-trend-card--compact .assembly-daily-toolbar { gap: 8px; }
+  .assembly-trend-card--compact .assembly-daily-summary { gap: 8px; }
+}
+
+@media (max-width: 1100px) {
+  .assembly-trend-card.assembly-trend-card--records.assembly-trend-card--compact { height: 207px; }
+  .assembly-trend-card--compact .assembly-daily-toolbar { flex-basis: 58px; flex-wrap: wrap; justify-content: flex-start; align-content: center; gap: 4px 10px; }
+  .assembly-trend-card--compact .assembly-daily-period { margin-left: auto; }
+  .assembly-trend-card--compact .assembly-daily-summary { order: 4; flex-basis: 100%; justify-content: flex-start; gap: 14px; margin-left: 0; }
+  .assembly-trend-card--compact .assembly-daily-caption .assembly-daily-date-hint { display: none; }
+}
+
+@media (max-width: 640px) {
+  .assembly-trend-card.assembly-trend-card--records.assembly-trend-card--compact { height: auto; padding: 7px 10px 5px; }
+  .assembly-trend-card--compact .assembly-daily-toolbar { flex-basis: auto; min-height: 76px; column-gap: 6px; row-gap: 4px; }
+  .assembly-trend-card--compact .assembly-daily-metrics { gap: 0; }
+  .assembly-trend-card--compact .assembly-daily-metrics button { padding-inline: 4px; }
+  .assembly-trend-card--compact .assembly-daily-metrics button:first-child { padding-left: 0; padding-right: 4px; }
+  .assembly-trend-card--compact .assembly-daily-period button { padding-inline: 4px; }
+  .assembly-trend-card--compact .assembly-daily-help { display: none; }
+  .assembly-trend-card--compact .assembly-daily-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px 10px; padding-block: 2px; }
+  .assembly-trend-card--compact .assembly-daily-summary > span { display: flex; align-items: baseline; justify-content: space-between; }
+  .assembly-trend-card--compact .assembly-daily-caption { flex-basis: auto; flex-wrap: wrap; gap: 2px 10px; padding-left: 0; line-height: 15px; }
+  .assembly-trend-card--compact .assembly-daily-tooltip { min-width: 200px; }
+}
+
+@media (pointer: coarse) {
+  .assembly-trend-card.assembly-trend-card--records.assembly-trend-card--compact { height: auto; }
+  .assembly-trend-card--compact .assembly-daily-toolbar { flex-basis: auto; min-height: 44px; }
+  .assembly-trend-card--compact .assembly-daily-metrics button,
+  .assembly-trend-card--compact .assembly-daily-period button { min-height: 44px; }
+}

@@ -23,3 +23,11 @@ test('server zero defects stay authoritative and derived incoming totals are not
   assert.equal(assemblyTotalDefects(report), 0);
   assert.equal(assemblyTotalDefects({ ...report, total_defect_qty: undefined }), 6);
 });
+
+
+test('shortfall scope stays on the KPI date and resets pagination independently of search', () => {
+  const filters = assemblyRecordFilters('2026-12-02', 'MODEL', false, true);
+  assert.deepEqual(filters, {date: '2026-12-02', search: 'MODEL', shortfall_only: true});
+  assert.notEqual(assemblyRecordScopeKey(filters), assemblyRecordScopeKey({...filters, shortfall_only: false}));
+  assert.deepEqual(assemblyRecordFilters(null, 'MODEL', false, true), {search: 'MODEL'});
+});

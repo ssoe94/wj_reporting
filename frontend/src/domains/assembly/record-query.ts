@@ -1,16 +1,17 @@
 import type { AssemblyReport, AssemblyReportFilters } from '../../types/assembly';
 
 /** An empty search stays on the chosen date; a search spans all dates by default. */
-export function assemblyRecordFilters(selectedDate: string | null, search: string, selectedOnly: boolean): AssemblyReportFilters {
+export function assemblyRecordFilters(selectedDate: string | null, search: string, selectedOnly: boolean, shortfallOnly = false): AssemblyReportFilters {
   const normalized = search.trim();
   return {
     ...(normalized ? { search: normalized } : {}),
-    ...((!normalized || selectedOnly) && selectedDate ? { date: selectedDate } : {}),
+    ...(shortfallOnly && selectedDate ? { shortfall_only: true } : {}),
+    ...((!normalized || selectedOnly || shortfallOnly) && selectedDate ? { date: selectedDate } : {}),
   };
 }
 
 export function assemblyRecordScopeKey(filters: AssemblyReportFilters): string {
-  return JSON.stringify([filters.date ?? null, filters.search ?? '']);
+  return JSON.stringify([filters.date ?? null, filters.search ?? '', filters.shortfall_only ?? false]);
 }
 
 const nonnegative = (value: unknown): number | null => {

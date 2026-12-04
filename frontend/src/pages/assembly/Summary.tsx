@@ -1,170 +1,58 @@
-import { Card, CardHeader, CardContent } from '../../components/ui/card';
+import { ChevronRight } from 'lucide-react';
 import { useAssemblyReportsSummary } from '../../hooks/useAssemblyReports';
 import { useLang } from '../../i18n';
+import '../../styles/assembly-summary.css';
 
-export default function AssemblySummaryPage() {
-  const { t } = useLang();
-  const { data: summary, isLoading } = useAssemblyReportsSummary();
+const number = (value: number | null | undefined, digits = 1) => value == null ? '—'
+  : value.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+function Delta({ value, suffix, title }: { value: number | null; suffix: string; title: string }) {
+  return <small className={`assembly-kpi-delta${value !== null && value < 0 ? ' is-negative' : ''}`} title={title}>
+    {value === null ? 'Δ —' : `${value >= 0 ? '+' : ''}${number(value)}${suffix}`}
+  </small>;
+}
 
-  const stats = [
-    {
-      title: t('total_prod'),
-      value: summary?.total_count || 0,
-      unit: t('total_prod_unit'),
-      color: 'bg-blue-500',
-    },
-    {
-      title: t('assembly_plan_qty'),
-      value: summary?.total_plan_qty || 0,
-      unit: t('pieces_unit'),
-      color: 'bg-gray-500',
-    },
-    {
-      title: t('assembly_actual_qty'),
-      value: summary?.total_actual_qty || 0,
-      unit: t('pieces_unit'),
-      color: 'bg-green-500',
-    },
-    {
-      title: t('assembly_defect_qty'),
-      value: summary?.total_defect_qty || 0,
-      unit: t('pieces_unit'),
-      color: 'bg-red-500',
-    },
-  ];
-
-  const performanceStats = [
-    {
-      title: t('achievement_rate'),
-      value: summary?.achievement_rate || 0,
-      unit: '%',
-      color: (summary?.achievement_rate || 0) >= 100 ? 'text-green-600' :
-        (summary?.achievement_rate || 0) >= 80 ? 'text-yellow-600' : 'text-red-600',
-    },
-    {
-      title: t('defect_rate'),
-      value: summary?.defect_rate || 0,
-      unit: '%',
-      color: (summary?.defect_rate || 0) <= 2 ? 'text-green-600' :
-        (summary?.defect_rate || 0) <= 5 ? 'text-yellow-600' : 'text-red-600',
-    },
-  ];
-
-  const defectBreakdown = [
-    {
-      type: t('assembly_injection_defect'),
-      value: summary?.total_injection_defect || 0,
-      color: 'bg-blue-500',
-    },
-    {
-      type: t('assembly_outsourcing_defect'),
-      value: summary?.total_outsourcing_defect || 0,
-      color: 'bg-purple-500',
-    },
-    {
-      type: t('assembly_incoming_defect'),
-      value: summary?.total_incoming_defect || 0,
-      color: 'bg-orange-500',
-    },
-    {
-      type: t('assembly_processing_defect'),
-      value: summary?.total_processing_defect || 0,
-      color: 'bg-red-500',
-    },
-  ];
-
-  return (
-    <div className="p-6">
-      <div className="mb-6">
-        <h1 className="text-2xl font-bold text-[var(--wj-text)]">{t('assembly_production_summary')}</h1>
-      </div>
-
-      {isLoading ? (
-        <div className="flex justify-center items-center h-64">
-          <div className="text-[var(--wj-muted)]">{t('loading')}</div>
-        </div>
-      ) : (
-        <div className="space-y-6">
-          {/* 메인 레이아웃: 2x2 기본 통계 + 성과 지표 */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* 2x2 기본 통계 카드 */}
-            <div className="lg:col-span-2 grid grid-cols-2 gap-4">
-              {stats.map((stat, index) => (
-                <Card key={index} className="p-3">
-                  <CardHeader className="text-[var(--wj-muted)] pb-1 text-sm">{stat.title}</CardHeader>
-                  <CardContent className="pt-0">
-                    <p className={`text-lg font-bold ${stat.color.replace('bg-', 'text-')}`}>
-                      {stat.value.toLocaleString()}{stat.unit}
-                    </p>
-                  </CardContent>
-                </Card>
-              ))}
-            </div>
-
-            {/* 성과 지표 (달성률과 불량률) */}
-            <div className="space-y-4">
-              {/* 달성률 */}
-              <Card className="p-4">
-                <div className="text-center">
-                  <h3 className="text-sm font-medium text-[var(--wj-text)] mb-1">{performanceStats[0].title}</h3>
-                  <div className={`text-2xl font-bold ${performanceStats[0].color}`}>
-                    {performanceStats[0].value.toFixed(1)}{performanceStats[0].unit}
-                  </div>
-                  <div className="mt-2">
-                    <div className="w-full bg-[var(--wj-bg-strong)] rounded-full h-2">
-                      <div
-                        className={`h-2 rounded-full ${performanceStats[0].value >= 100 ? 'bg-[var(--wj-success)]' :
-                            performanceStats[0].value >= 80 ? 'bg-[var(--wj-warning)]' : 'bg-[var(--wj-danger)]'
-                          }`}
-                        style={{ width: `${Math.min(performanceStats[0].value, 100)}%` }}
-                      ></div>
-                    </div>
-                  </div>
-                </div>
-              </Card>
-
-              {/* 불량률 (불량 분류 포함) */}
-              <Card className="p-4 relative">
-                <div className="text-center">
-                  <h3 className="text-sm font-medium text-[var(--wj-text)] mb-1">{performanceStats[1].title}</h3>
-                  <div className={`text-2xl font-bold ${performanceStats[1].color}`}>
-                    {performanceStats[1].value.toFixed(1)}{performanceStats[1].unit}
-                  </div>
-                  <div className="mt-2">
-                    <div className="w-full bg-[var(--wj-bg-strong)] rounded-full h-2">
-                      <div
-                        className={`h-2 rounded-full ${performanceStats[1].value <= 2 ? 'bg-[var(--wj-success)]' :
-                            performanceStats[1].value <= 5 ? 'bg-[var(--wj-warning)]' : 'bg-[var(--wj-danger)]'
-                          }`}
-                        style={{ width: `${Math.min(performanceStats[1].value * 10, 100)}%` }}
-                      ></div>
-                    </div>
-                  </div>
-
-                  {/* 불량 분류 오버레이 */}
-                  <div className="mt-3 space-y-1">
-                    {defectBreakdown.map((defect, index) => (
-                      <div key={index} className="flex justify-between items-center text-xs">
-                        <span className="text-[var(--wj-muted)]">{defect.type.replace(t('nav_machining') + ' ', '')}</span>
-                        <div className="flex items-center gap-1">
-                          <span className="font-medium">{defect.value}{t('pieces_unit')}</span>
-                          <span className="text-[var(--wj-muted)]">
-                            ({summary?.total_defect_qty && summary.total_defect_qty > 0
-                              ? `${((defect.value / summary.total_defect_qty) * 100).toFixed(1)}%`
-                              : '0%'
-                            })
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </Card>
-            </div>
-          </div>
-
-        </div>
-      )}
+export default function AssemblySummaryPage({ date, active, onShortfall }: {
+  date: string | null; active: boolean; onShortfall: () => void;
+}) {
+  const { lang } = useLang();
+  const zh = lang === 'zh';
+  const { data: kpis, isPending, isError, refetch } = useAssemblyReportsSummary(date);
+  if (isError) return <div className="assembly-kpis-status" role="alert">
+    <span>{zh ? '无法加载所选日期指标。' : '선택일 지표를 불러오지 못했습니다.'}</span>
+    <button type="button" onClick={() => { void refetch(); }}>{zh ? '重试' : '다시 시도'}</button>
+  </div>;
+  if (!kpis) return <div className="assembly-kpis-status" role="status" aria-busy={Boolean(date) && isPending}>
+    {date ? (zh ? '正在查询所选日期指标…' : '선택일 지표를 조회하고 있습니다…') : (zh ? '请选择生产日期。' : '생산 날짜를 선택하세요.')}
+  </div>;
+  const basis = (days: number) => zh ? `相比此前 ${days} 个记录日的日均值` : `직전 ${days}기록일 일별 평균 대비`;
+  const achievementBasis = basis(kpis.achievement.comparisonDays);
+  const upphBasis = basis(kpis.upph.comparisonDays);
+  const labels = { processing: zh ? '加工' : '가공', injection: zh ? '注塑' : '사출', outsourcing: zh ? '外协' : '외주' };
+  const defectDetail = [...kpis.defects.categories.map(category => `${labels[category.key]} ${number(category.quantity, 0)} (${number(category.share)}%)`),
+    `${zh ? '来料小计（注塑+外协）' : '입고 소계(사출+외주)'} ${number(kpis.defects.incoming.quantity, 0)} (${number(kpis.defects.incoming.share)}%)`].join('\n');
+  const major = kpis.defects.major;
+  return <section className="assembly-kpis" aria-label={zh ? '所选日期关键指标' : '선택일 핵심 지표'}>
+    <div className="assembly-kpi" title={`${achievementBasis}\n${kpis.comparisonDates.join(', ')}\n${zh ? '此前均值' : '직전 평균'} ${number(kpis.achievement.previousMean)}%`}>
+      <span>{zh ? '达成率' : '달성률'}<small>{kpis.achievement.comparisonDays ? (zh ? `前${kpis.achievement.comparisonDays}记录日比` : `직전 ${kpis.achievement.comparisonDays}기록일 대비`) : (zh ? '记录日均值比' : '기록일 평균 대비')}</small></span>
+      <div><strong>{number(kpis.achievement.value)}<em>%</em></strong><Delta value={kpis.achievement.deltaPp} suffix="%p" title={achievementBasis}/></div>
     </div>
-  );
+    <button type="button" className="assembly-kpi assembly-kpi--filter" aria-pressed={active} onClick={onShortfall} disabled={!active && kpis.shortfall.count === 0}
+      title={zh ? '同一完整品号当日计划与实际之和比较，点击筛选表格' : '동일 품번의 당일 계획·실적 합계 비교 · 클릭하여 표 필터'}>
+      <span>{zh ? '未达品号' : '미달 품번'}<ChevronRight size={13}/></span>
+      <div><strong>{number(kpis.shortfall.count, 0)}<em>{zh ? '个' : '개'}</em></strong><small>{zh ? '未达' : '미달'} {number(kpis.shortfall.quantity, 0)}{zh ? '件' : '개'}</small></div>
+    </button>
+    <div className="assembly-kpi assembly-kpi--defect" tabIndex={0} title={defectDetail}>
+      <span>{zh ? '不良率' : '불량률'}<small>{zh ? '类型占比' : '유형 비중'}</small></span>
+      <div><strong>{number(kpis.defects.rate, 2)}<em>%</em></strong><div className="assembly-defect-mix" aria-label={defectDetail}>
+        <div>{kpis.defects.categories.map(category => <i key={category.key} className={`is-${category.key}`} style={{ width: `${category.share ?? 0}%` }}/>)}</div>
+        <span className="assembly-defect-major">{major ? <>{zh ? '主要' : '주요'} {labels[major.key]} <b>{number(major.share, 0)}%</b></> : '—'}</span>
+      </div></div>
+    </div>
+    <div className="assembly-kpi" title={`${upphBasis}\n${zh ? '总实际数量 ÷ 总人时；此前日均值' : '총 실적 ÷ 총 인시 · 직전 일평균'} ${number(kpis.upph.previousMean)}`}>
+      <span>{zh ? '平均 UPPH' : '평균 UPPH'}</span><div><strong>{number(kpis.upph.value)}</strong><Delta value={kpis.upph.deltaPercent} suffix="%" title={upphBasis}/></div>
+    </div>
+    <div className="assembly-kpi" title={`${kpis.lines.values.join(', ')}\n${zh ? '人数为每条记录平均投入，不是去重总人数。' : '인원은 기록당 평균 투입인원입니다.'}`}>
+      <span>{zh ? '产线 / 平均人数' : '라인 / 평균 투입'}</span><div><strong>{kpis.lines.count}<em>{zh ? '条' : '개'}</em><i>/</i>{number(kpis.staffing.averagePerRecord)}<em>{zh ? '人' : '명'}</em></strong></div>
+    </div>
+  </section>;
 }

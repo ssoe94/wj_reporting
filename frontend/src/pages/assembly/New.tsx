@@ -38,11 +38,6 @@ export default function AssemblyNewPage() {
         <span aria-hidden="true"><ClipboardPlus /></span>
         <div>
           <h2>{lang === 'zh' ? '新增加工生产记录' : '가공 생산 기록 등록'}</h2>
-          <p>
-            {lang === 'zh'
-              ? '所有输入项使用相同高度，按生产流程依次填写。'
-              : '입력 규격을 맞춰 생산 흐름에 따라 순서대로 기록합니다.'}
-          </p>
         </div>
       </div>
       <div className="assembly-new-section__form">

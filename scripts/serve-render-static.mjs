@@ -22,8 +22,8 @@ if (!mockAuth && !proxyAuthPassthrough) {
   );
 }
 
-function json(res, body) {
-  res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+function json(res, body, status = 200) {
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
   res.end(JSON.stringify(body));
 }
 
@@ -125,13 +125,23 @@ function emptyReportSummary() {
   };
 }
 
-function emptyAssemblyReportSummary() {
+function emptyAssemblyPageKpis(date) {
   return {
-    ...emptyReportSummary(),
-    total_injection_defect: 0,
-    total_outsourcing_defect: 0,
-    total_incoming_defect: 0,
-    total_processing_defect: 0,
+    date,
+    recordCount: 0,
+    comparisonDates: [],
+    achievement: { value: null, previousMean: null, deltaPp: null, comparisonDays: 0, plan: 0, actual: 0 },
+    shortfall: { count: 0, quantity: 0, partNos: [], recordIds: [], parts: [] },
+    defects: {
+      rate: null, quantity: 0, population: 0,
+      categories: ["processing", "injection", "outsourcing"].map(key => ({ key, quantity: 0, share: null })),
+      major: null,
+      incoming: { quantity: 0, share: null },
+      unclassified: { quantity: 0, share: null },
+    },
+    upph: { value: null, previousMean: null, deltaPercent: null, comparisonDays: 0, recordCount: 0, workerHours: null },
+    lines: { count: 0, values: [] },
+    staffing: { averagePerRecord: null, recordCount: 0 },
   };
 }
 
@@ -206,10 +216,7 @@ function apiResponse(url) {
     return [];
   }
   if (url.pathname.startsWith("/api/assembly/reports/summary")) {
-    return emptyAssemblyReportSummary();
-  }
-  if (url.pathname.startsWith("/api/assembly/reports/trend-data")) {
-    return [];
+    return emptyAssemblyPageKpis(date);
   }
   if (url.pathname.startsWith("/api/assembly/reports")) {
     return emptyPage();
@@ -275,6 +282,17 @@ const server = createServer((req, res) => {
       return;
     }
 
+    if (/^\/api\/assembly\/reports\/summary\/?$/.test(url.pathname)) {
+      const dates = url.searchParams.getAll("date");
+      const date = dates[0];
+      const parsed = new Date(`${date}T00:00:00Z`);
+      if (dates.length !== 1 || [...url.searchParams.keys()].some(key => key !== "date") ||
+          !/^\d{4}-\d{2}-\d{2}$/.test(date || "") || Number.isNaN(parsed.getTime()) || parsed.getUTCFullYear() < 1 ||
+          parsed.toISOString().slice(0, 10) !== date) {
+        json(res, { detail: "Use date=YYYY-MM-DD." }, 400);
+        return;
+      }
+    }
     json(res, apiResponse(url));
     return;
   }

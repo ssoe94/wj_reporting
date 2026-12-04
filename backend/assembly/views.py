@@ -2,8 +2,10 @@ from rest_framework import viewsets
 from rest_framework.decorators import action
 from rest_framework import status
 from rest_framework.response import Response
+from rest_framework.exceptions import ValidationError
 from .models import AssemblyReport, DefectHistory
 from .performance import performance_payload
+from .page_kpis import page_kpis, parse_kpi_date, filter_shortfall_parts
 from .record_insights import daily_performance, parse_record_ids, positive_record_id, uph_sparklines
 from .serializers import (
     AssemblyReportSerializer,
@@ -14,7 +16,6 @@ import io
 from django.http import HttpResponse, JsonResponse
 import datetime as dt
 from datetime import date
-from django.utils import timezone
 from django_filters import rest_framework as filters
 from django.db import models
 
@@ -34,16 +35,20 @@ class AssemblyReportViewSet(viewsets.ModelViewSet):
     # Stable boundaries for record search pagination, including identical date/line/model rows.
     ordering = ['-date', 'line_no', 'model', '-id']
 
-    @action(detail=False, methods=['get'], url_path='trend-data')
-    def trend_data(self, request):
-        """
-        Returns data for the last 30 days for the trend chart.
-        Not paginated.
-        """
-        thirty_days_ago = timezone.now().date() - dt.timedelta(days=30)
-        queryset = AssemblyReport.objects.filter(date__gte=thirty_days_ago).order_by('date')
-        serializer = self.get_serializer(queryset, many=True)
-        return Response(serializer.data)
+    def filter_queryset(self, queryset):
+        params = self.request.query_params
+        if 'shortfall_only' in params:
+            if len(params.getlist('shortfall_only')) != 1 or params['shortfall_only'] not in ('true', 'false'):
+                raise ValidationError({'shortfall_only': 'Use true or false.'})
+            if params['shortfall_only'] == 'true':
+                try:
+                    if len(params.getlist('date')) != 1:
+                        raise ValueError
+                    selected_date = parse_kpi_date(params.get('date'))
+                except ValueError:
+                    raise ValidationError({'date': 'Shortfall filtering requires date=YYYY-MM-DD.'})
+                queryset = filter_shortfall_parts(queryset, selected_date)
+        return super().filter_queryset(queryset)
 
     @action(detail=False, methods=['get'], url_path='uph-sparklines')
     def uph_sparklines(self, request):
@@ -77,48 +82,15 @@ class AssemblyReportViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=['get'])
     def summary(self, request):
-        """전체 통계 정보를 제공하는 엔드포인트"""
-        qs = self.get_queryset()
-        date_str = request.query_params.get('date')
-        if date_str:
-            qs = qs.filter(date=date_str)
-
-        today_reports = qs
-        
-        total_count = today_reports.count()
-        total_plan_qty = sum(r.plan_qty for r in today_reports)
-        total_actual_qty = sum(r.actual_qty for r in today_reports)
-        total_injection_defect = sum(r.injection_defect for r in today_reports)
-        total_outsourcing_defect = sum(r.outsourcing_defect for r in today_reports)
-        total_processing_defect = sum(r.processing_defect for r in today_reports)
-        total_incoming_defect = total_injection_defect + total_outsourcing_defect
-        total_defect_qty = total_injection_defect + total_outsourcing_defect + total_processing_defect
-
-        achievement_rate = (
-            round((total_actual_qty / total_plan_qty) * 100, 1)
-            if total_plan_qty else 0
-        )
-        
-        total_production = total_actual_qty + total_defect_qty
-        defect_rate = (
-            round((total_defect_qty / total_production) * 100, 1)
-            if total_production else 0
-        )
-        
-        summary_data = {
-            'total_count': total_count,
-            'total_plan_qty': total_plan_qty,
-            'total_actual_qty': total_actual_qty,
-            'total_injection_defect': total_injection_defect,
-            'total_outsourcing_defect': total_outsourcing_defect,
-            'total_incoming_defect': total_incoming_defect,
-            'total_processing_defect': total_processing_defect,
-            'total_defect_qty': total_defect_qty,
-            'achievement_rate': achievement_rate,  # %
-            'defect_rate': defect_rate,  # %
-        }
-        
-        return Response(summary_data)
+        """Selected-day KPIs against the preceding seven recorded dates."""
+        params = request.query_params
+        try:
+            if set(params) != {'date'} or len(params.getlist('date')) != 1:
+                raise ValueError
+            selected_date = parse_kpi_date(params['date'])
+        except (ValueError, KeyError):
+            return Response({'detail': 'Use date=YYYY-MM-DD.'}, status=400)
+        return Response(page_kpis(self.get_queryset(), selected_date))
 
     @action(detail=False, methods=['get'])
     def dates(self, request):

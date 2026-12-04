@@ -1136,7 +1136,6 @@ textarea:focus-visible {
   padding: 18px 20px 16px;
 }
 
-.assembly-trend-card__header,
 .assembly-records-section__heading,
 .assembly-new-section__heading,
 .assembly-calendar-card__header,
@@ -1145,12 +1144,7 @@ textarea:focus-visible {
   align-items: center;
 }
 
-.assembly-trend-card__header {
-  justify-content: space-between;
-  gap: 18px;
-}
 
-.assembly-trend-card__title,
 .assembly-records-section__heading,
 .assembly-new-section__heading {
   display: flex;
@@ -1159,9 +1153,7 @@ textarea:focus-visible {
   gap: 12px;
 }
 
-.assembly-trend-card__title > span,
 .assembly-records-section__icon,
-.assembly-new-section__heading > span,
 .assembly-calendar-card__icon {
   display: grid;
   flex: 0 0 auto;
@@ -1172,15 +1164,12 @@ textarea:focus-visible {
   box-shadow: var(--wj-highlight);
 }
 
-.assembly-trend-card__title > span,
-.assembly-records-section__icon,
-.assembly-new-section__heading > span {
+.assembly-records-section__icon {
   width: 44px;
   height: 44px;
   border-radius: var(--wj-radius-card);
 }
 
-.assembly-trend-card__title svg,
 .assembly-records-section__icon svg,
 .assembly-new-section__heading svg {
   width: 21px;
@@ -1188,7 +1177,6 @@ textarea:focus-visible {
   stroke-width: 1.8;
 }
 
-.assembly-trend-card__title h2,
 .assembly-records-section__heading h2,
 .assembly-new-section__heading h2 {
   margin: 0;
@@ -1199,117 +1187,52 @@ textarea:focus-visible {
 }
 
 .assembly-new-section__heading h2 {
-  font-size: 1.24rem;
-  font-weight: 700;
+  font-size: 18px;
 }
 
-.assembly-trend-card__title p,
-.assembly-records-section__heading p,
-.assembly-new-section__heading p {
+.assembly-records-section__heading p {
   margin: 4px 0 0;
   color: var(--wj-muted);
   font-size: 0.76rem;
   line-height: 1.45;
 }
 
-.assembly-new-section__heading p {
-  font-size: 0.92rem;
-  line-height: 1.55;
-}
 
-.assembly-trend-card__summary {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-}
 
-.assembly-trend-card__summary span {
-  display: inline-flex;
-  min-height: 32px;
-  align-items: center;
-  gap: 6px;
-  border: 1px solid var(--wj-border);
-  border-radius: 10px;
-  padding: 6px 9px;
-  background: var(--wj-surface-solid);
-  color: var(--wj-muted);
-  font-size: 0.75rem;
-  white-space: nowrap;
-}
 
-.assembly-trend-card__summary svg {
-  width: 14px;
-  height: 14px;
-  color: var(--wj-accent-strong);
-}
 
-.assembly-trend-card__summary strong {
-  color: var(--wj-text);
-  font-size: 0.76rem;
-  font-variant-numeric: tabular-nums;
-}
 
-.assembly-trend-card__legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin: 16px 4px 2px;
-  color: var(--wj-muted);
-  font-size: 0.75rem;
-}
 
-.assembly-trend-card__legend span {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
 
-.assembly-trend-card__legend i {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-}
 
-.assembly-trend-card__chart {
-  height: 320px;
-  margin-top: 4px;
-}
 
-.assembly-trend-card__empty {
-  display: grid;
-  height: 100%;
-  place-content: center;
-  justify-items: center;
-  gap: 7px;
-  border-radius: var(--wj-radius-card);
-  background: var(--wj-surface-muted);
-  color: var(--wj-muted);
-  text-align: center;
-}
 
-.assembly-trend-card__empty svg {
-  width: 32px;
-  height: 32px;
-  color: var(--wj-muted);
-  stroke-width: 1.5;
-}
 
-.assembly-trend-card__empty strong {
-  color: var(--wj-muted);
-  font-size: 0.9rem;
-}
 
-.assembly-trend-card__empty p {
-  margin: 0;
-  font-size: 0.75rem;
-}
 
-.assembly-records-section,
-.assembly-new-section {
+.assembly-records-section {
   display: grid;
   gap: 14px;
   padding: 0 24px 24px;
+}
+
+.assembly-new-section {
+  display: grid;
+  gap: 12px;
+  padding: 0;
+}
+
+.assembly-new-section__heading {
+  gap: 6px;
+  min-height: 30px;
+}
+
+.assembly-new-section__heading > span {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 30px;
+  color: var(--wj-accent-strong);
 }
 
 .assembly-records-section {
@@ -1370,8 +1293,8 @@ section#new {
 }
 
 .assembly-records-panel__body {
-  max-height: 520px;
-  overflow: auto;
+  max-height: none;
+  overflow: visible;
   padding: 15px 16px 18px;
 }
 
@@ -1402,11 +1325,6 @@ section#new {
   font-size: 0.75rem;
 }
 
-.assembly-records-sidebar {
-  display: grid;
-  height: 100%;
-  grid-template-rows: minmax(0, 1fr);
-}
 
 .assembly-calendar-card {
   box-sizing: border-box;
@@ -1650,43 +1568,66 @@ section#new {
 }
 
 .assembly-new-section__form {
-  border-radius: var(--wj-radius-card);
-  padding: 24px;
-}
-
-.assembly-record-form__identity > div {
-  display: flex;
   min-width: 0;
-  flex-direction: column;
+  border-radius: var(--wj-radius-card);
+  padding: 16px;
 }
 
 .assembly-record-form {
-  font-size: 1rem;
+  --wj-control-height: 36px;
+  --wj-control-height-inner: 30px;
+  --wj-font-control: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  font-size: 14px;
 }
 
-.assembly-record-form .ui-label,
-.assembly-record-form__identity > div > label {
-  display: flex;
-  min-height: 26px;
-  align-items: flex-end;
-  margin-bottom: 8px;
+.assembly-record-form__identity,
+.assembly-record-form__production-grid,
+.assembly-record-form__injection-grid,
+.assembly-record-form__dynamic-grid {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.assembly-record-form__identity { grid-template-columns: 1fr 1fr 1.4fr 1.4fr 1fr; }
+.assembly-record-form__production-grid,
+.assembly-record-form__injection-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.assembly-record-form__dynamic-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 14px; gap: 20px; }
+
+.assembly-record-form__identity > div,
+.assembly-record-form__production-grid > div,
+.assembly-record-form__injection-grid > div,
+.assembly-record-form__footer > div {
+  min-width: 0;
+}
+
+.assembly-record-form .ui-label {
+  display: block;
+  min-height: 18px;
+  margin-bottom: 4px;
   color: var(--wj-muted);
-  font-size: var(--wj-font-label);
-  font-weight: 700;
-  line-height: 1.25;
+  font-size: 14px;
+  font-weight: 550;
+  line-height: 18px;
 }
 
 .assembly-record-form input:not([type="checkbox"]):not([type="radio"]),
 .assembly-record-form select,
 .assembly-record-form .ui-input {
+  box-sizing: border-box;
   height: var(--wj-control-height) !important;
   min-height: var(--wj-control-height) !important;
+  padding-block: 6px;
   border-color: var(--wj-control-border);
   border-radius: var(--wj-control-radius);
   background: var(--wj-surface-solid);
   color: var(--wj-text);
   font-size: var(--wj-font-control);
-  font-weight: 600;
+  font-weight: 500;
 }
 
 .assembly-record-form input:disabled,
@@ -1695,10 +1636,14 @@ section#new {
   color: var(--wj-muted);
 }
 
-.assembly-record-form .MuiAutocomplete-root,
-.assembly-record-form .MuiFormControl-root {
-  width: 100%;
+.assembly-record-form .assembly-form-select {
+  text-align: left;
+  text-align-last: left;
+  font-weight: 400;
 }
+
+.assembly-record-form .MuiAutocomplete-root,
+.assembly-record-form .MuiFormControl-root { width: 100%; min-width: 0; }
 
 .assembly-record-form .MuiOutlinedInput-root {
   border: 0;
@@ -1709,113 +1654,67 @@ section#new {
   background: var(--wj-surface-solid);
   color: var(--wj-text);
   font-size: var(--wj-font-control);
-  font-weight: 600;
 }
 
-.assembly-record-form .MuiOutlinedInput-root .MuiOutlinedInput-notchedOutline {
-  border-color: var(--wj-border);
-}
-
+.assembly-record-form .MuiOutlinedInput-root .MuiOutlinedInput-notchedOutline,
 .assembly-record-form .MuiOutlinedInput-root:hover .MuiOutlinedInput-notchedOutline {
-  border-color: var(--wj-border);
+  border-color: var(--wj-control-border);
 }
 
-.assembly-record-form .MuiAutocomplete-inputRoot {
-  padding-top: 3px !important;
-  padding-bottom: 3px !important;
-}
-
+.assembly-record-form .MuiAutocomplete-inputRoot { padding-block: 3px !important; }
 .assembly-record-form .MuiAutocomplete-inputRoot input.MuiAutocomplete-input {
   box-sizing: border-box;
   height: var(--wj-control-height-inner) !important;
   min-height: var(--wj-control-height-inner) !important;
-  padding-top: 9px !important;
-  padding-bottom: 9px !important;
+  padding-block: 4px !important;
   font-size: var(--wj-font-control);
-  font-weight: 600;
 }
 
-.assembly-record-form__section-card {
-  border-color: var(--wj-border);
-  box-shadow: none;
-  background: var(--wj-surface-muted);
+.assembly-record-form__section { border-top: 1px solid var(--wj-border); padding-top: 12px; }
+.assembly-record-form__section > h3 { margin: 0 0 10px; font-size: 15px; line-height: 20px; font-weight: 650; color: var(--wj-text); }
+.assembly-record-form__time-start { border-left: 1px solid var(--wj-border); padding-left: 12px; }
+.assembly-record-form__defect-heading { display: flex; align-items: center; gap: 10px; border: 0; padding: 0; margin-bottom: 10px; color: var(--wj-text); background: none; font-size: 14px; font-weight: 600; cursor: pointer; }
+.assembly-record-form__defect-heading:focus-visible { outline: 2px solid var(--wj-accent-strong); outline-offset: 3px; }
+.assembly-record-form__sum { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--wj-muted); }
+.assembly-record-form__sum strong { padding: 1px 6px; border-radius: 4px; }
+
+.assembly-record-form .assembly-defect-input { border: 0; border-radius: 0; background: none; box-shadow: none; min-width: 0; }
+.assembly-record-form .assembly-defect-input__heading { padding: 0; margin-bottom: 7px; }
+.assembly-defect-input__title-row { display: flex; align-items: center; gap: 10px; }
+.assembly-defect-input__title { font-size: 14px; font-weight: 600; }
+.assembly-record-form .assembly-defect-input__content { padding: 0; }
+.assembly-defect-input__columns { display: grid; grid-template-columns: minmax(0, 1fr) 84px 30px; align-items: center; gap: 8px; }
+.assembly-defect-input__labels { color: var(--wj-muted); font-size: 13px; margin-bottom: 4px; }
+.assembly-defect-input__rows { display: grid; gap: 6px; max-height: 256px; overflow-y: auto; padding: 2px; margin: -2px; }
+.assembly-record-form .assembly-defect-input__add { min-height: 28px; height: 28px; padding: 2px 0; gap: 5px; margin-top: 4px; color: var(--wj-accent-strong); background: transparent; border: 0; box-shadow: none; font-size: 13px; }
+
+.assembly-record-form__metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); margin: 0; padding: 10px 12px; border-block: 1px solid var(--wj-border); background: var(--wj-surface-muted); gap: 12px; }
+.assembly-record-form__metrics > div { display: flex; align-items: baseline; flex-wrap: wrap; min-width: 0; gap: 4px 10px; }
+.assembly-record-form__metrics > div + div { border-left: 1px solid var(--wj-border); padding-left: 12px; }
+.assembly-record-form__metrics dt { color: var(--wj-muted); font-size: 14px; }
+.assembly-record-form__metrics dd { margin: 0; color: var(--wj-text); font-size: 17px; font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.assembly-record-form__footer { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; }
+.assembly-record-form .ui-button { min-height: var(--wj-control-height); font-size: 14px; font-weight: 600; }
+.assembly-record-form .ui-button--icon { min-height: 30px; height: 30px; width: 30px; }
+.assembly-record-form .assembly-record-form__save { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 6px 16px; border-radius: var(--wj-control-radius); background: var(--wj-accent-strong); color: var(--wj-on-accent); white-space: nowrap; }
+
+@media (max-width: 1100px) {
+  .assembly-record-form__identity { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .assembly-record-form__production-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .assembly-record-form__time-start { border-left: 0; padding-left: 0; }
+  .assembly-record-form__metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .assembly-record-form__metrics > div:nth-child(odd) { border-left: 0; padding-left: 0; }
 }
 
-.assembly-record-form__section-card > .ui-card__header {
-  padding: 18px 20px 11px;
-  font-size: 1.12rem;
-  line-height: 1.3;
-}
-
-.assembly-record-form__section-card > .ui-card__content {
-  padding: 0 20px 20px;
-}
-
-.assembly-record-form__section-card .ui-card {
-  box-shadow: none;
-  background: var(--wj-surface-solid);
-}
-
-.assembly-record-form__group-card {
-  min-height: 142px;
-  border-color: var(--wj-border);
-  background: var(--wj-surface-muted) !important;
-}
-
-.assembly-record-form__group-card > .ui-card__header {
-  min-height: 48px;
-  padding: 13px 16px 8px;
-}
-
-.assembly-record-form__group-card > .ui-card__content {
-  padding: 0 16px 16px;
-}
-
-.assembly-record-form__group-title {
-  color: var(--wj-text);
-  font-size: 1.02rem;
-  line-height: 1.3;
-}
-
-.assembly-record-form .text-xs {
-  font-size: var(--wj-font-xs);
-  line-height: 1.4;
-}
-
-.assembly-record-form .text-sm {
-  font-size: var(--wj-font-sm);
-  line-height: 1.42;
-}
-
-.assembly-record-form .text-base {
-  font-size: var(--wj-font-base);
-  line-height: 1.45;
-}
-
-.assembly-record-form .ui-button {
-  min-height: var(--wj-control-height);
-  font-size: var(--wj-font-control);
-  font-weight: 700;
-}
-
-.assembly-record-form .ui-button--icon {
-  min-height: var(--wj-control-height);
-  width: var(--wj-control-height);
-}
-
-.assembly-record-form__metric-input:disabled {
-  border-color: var(--wj-control-border);
-  background: var(--wj-surface-muted);
-  color: var(--wj-text);
-}
-
-.assembly-record-form textarea {
-  min-height: 164px;
-  border-color: var(--wj-control-border);
-  border-radius: var(--wj-control-radius);
-  background: var(--wj-surface-solid);
-  font-size: var(--wj-font-control);
-  line-height: 1.5;
+@media (max-width: 640px) {
+  .assembly-record-form__identity,
+  .assembly-record-form__production-grid,
+  .assembly-record-form__dynamic-grid { grid-template-columns: minmax(0, 1fr); }
+  .assembly-record-form__injection-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .assembly-record-form__metrics { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .assembly-record-form__metrics > div + div { border-left: 0; padding-left: 0; border-top: 1px solid var(--wj-border); padding-top: 8px; }
+  .assembly-record-form__footer { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .assembly-record-form__footer .assembly-record-form__save { justify-self: end; }
 }
 
 @media (max-width: 1024px) {
@@ -1831,9 +1730,6 @@ section#new {
     grid-template-columns: 1fr;
   }
 
-  .assembly-records-sidebar {
-    grid-row: 1;
-  }
 
   .assembly-calendar-card {
     width: min(100%, 420px);
@@ -1966,27 +1862,14 @@ section#new {
     padding: 15px 14px 12px;
   }
 
-  .assembly-trend-card__header {
-    align-items: flex-start;
-    flex-direction: column;
-  }
 
-  .assembly-trend-card__summary {
-    width: 100%;
-    justify-content: flex-start;
-  }
 
-  .assembly-trend-card__chart {
-    height: 278px;
-  }
 
-  .assembly-records-section,
-  .assembly-new-section {
+  .assembly-records-section {
     padding: 0 0 18px;
   }
 
-  .assembly-records-section__heading,
-  .assembly-new-section__heading {
+  .assembly-records-section__heading {
     padding: 0 4px;
   }
 
@@ -2019,11 +1902,11 @@ section#new {
   }
 
   .assembly-new-section__form {
-    padding: 18px 15px;
+    padding: 12px;
   }
 
   .assembly-new-section__heading h2 {
-    font-size: 1.14rem;
+    font-size: 17px;
   }
 }
 

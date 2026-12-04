@@ -3,7 +3,7 @@ import { api } from '../lib/api';
 import type {
   AssemblyReport,
   AssemblyReportFilters,
-  AssemblyReportSummary,
+  AssemblyPageKpis,
   AssemblyReportListResponse
 } from '../types/assembly';
 
@@ -59,20 +59,6 @@ export const useAssemblyReports = (
   });
 };
 
-export const useAssemblyReportsTrendData = () => {
-  return useQuery<AssemblyReport[]> ({
-    queryKey: ['assembly-reports-trend-data'],
-    queryFn: async () => {
-      const response = await api.get<AssemblyReport[]>('/assembly/reports/trend-data/');
-      return Array.isArray(response.data) ? response.data : [];
-    },
-    staleTime: 60_000,
-    gcTime: 5 * 60_000,
-    placeholderData: (previousData) => previousData,
-    refetchOnWindowFocus: false,
-  });
-};
-
 export const useAssemblyReportDates = () => {
   return useQuery({
     queryKey: ['assembly-report-dates'],
@@ -85,14 +71,18 @@ export const useAssemblyReportDates = () => {
   });
 };
 
-export const useAssemblyReportsSummary = (date?: string) => {
-  return useQuery({
+export const useAssemblyReportsSummary = (date: string | null) => {
+  return useQuery<AssemblyPageKpis>({
     queryKey: ['assembly-reports-summary', date],
-    queryFn: async () => {
-      const params = date ? `?date=${date}` : '';
-      const response = await api.get(`/assembly/reports/summary/${params}`);
-      return response.data as AssemblyReportSummary;
+    enabled: Boolean(date),
+    queryFn: async ({ signal }) => {
+      const response = await api.get<AssemblyPageKpis>('/assembly/reports/summary/', { params: { date }, signal });
+      if (response.data?.date !== date) throw new Error('Unexpected assembly KPI date');
+      return response.data;
     },
+    staleTime: 60_000,
+    placeholderData: undefined,
+    refetchOnWindowFocus: false,
   });
 };
 
@@ -109,7 +99,6 @@ export const useCreateAssemblyReport = () => {
       queryClient.invalidateQueries({ queryKey: ['assembly-reports'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-summary'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-report-dates'] });
-      queryClient.invalidateQueries({ queryKey: ['assembly-reports-trend-data'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-record-sparklines'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-daily-performance'] });
     },
@@ -129,7 +118,6 @@ export const useUpdateAssemblyReport = () => {
       queryClient.invalidateQueries({ queryKey: ['assembly-reports'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-summary'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-report-dates'] });
-      queryClient.invalidateQueries({ queryKey: ['assembly-reports-trend-data'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-record-sparklines'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-daily-performance'] });
     },
@@ -148,7 +136,6 @@ export const useDeleteAssemblyReport = () => {
       queryClient.invalidateQueries({ queryKey: ['assembly-reports'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-reports-summary'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-report-dates'] });
-      queryClient.invalidateQueries({ queryKey: ['assembly-reports-trend-data'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-record-sparklines'] });
       queryClient.invalidateQueries({ queryKey: ['assembly-daily-performance'] });
     },

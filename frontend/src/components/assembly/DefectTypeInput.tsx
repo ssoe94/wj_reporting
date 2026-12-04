@@ -93,10 +93,10 @@ export function DefectTypeInput({
   };
 
   return (
-    <Card className={className}>
-      <CardHeader className="py-3">
-        <div className="flex justify-between items-center">
-          <div className="text-base font-semibold">{title}</div>
+    <Card className={`assembly-defect-input ${className}`}>
+      <CardHeader className="assembly-defect-input__heading">
+        <div className="assembly-defect-input__title-row">
+          <div className="assembly-defect-input__title">{title}</div>
           <div className="flex items-center gap-2">
             <span className="text-sm text-[var(--wj-muted)]">{t('sum')}:</span>
             <span className={`px-2 py-0.5 rounded-md font-semibold text-sm ${badgeClassFor(totalQuantity)}`}>
@@ -105,24 +105,25 @@ export function DefectTypeInput({
           </div>
         </div>
       </CardHeader>
-      <CardContent className="space-y-3">
+      <CardContent className="assembly-defect-input__content">
         {/* 테이블 헤더 */}
-        <div className="grid grid-cols-[1fr_100px_40px] gap-2 pb-1 text-sm font-medium text-[var(--wj-muted)]">
+        <div className="assembly-defect-input__columns assembly-defect-input__labels">
           <div>{t('defect_type')}</div>
           <div className="text-center">{t('quantity')}</div>
           <div></div>
         </div>
 
         {/* 데이터 행들 */}
-        <div className="max-h-64 overflow-y-auto space-y-3 -mx-2 px-2">
+        <div className="assembly-defect-input__rows">
           {value.map((entry) => (
-            <div key={entry.id} className="grid grid-cols-[1fr_100px_40px] gap-2 items-center py-1">
+            <div key={entry.id} className="assembly-defect-input__columns">
               <ComboBox
                 options={historyOptions}
                 value={entry.type}
                 onChange={(newType) => handleTypeChange(entry.id, newType)}
                 onSelect={(newType) => handleTypeChange(entry.id, newType)}
                 onDelete={onDeleteHistory}
+                ariaLabel={`${title} ${t('defect_type')}`}
                 placeholder={t('select_or_input_type')}
                 allowCustomInput={true}
                 disabled={disabled}
@@ -131,6 +132,7 @@ export function DefectTypeInput({
               <Input
                 type="number"
                 inputMode="numeric"
+                aria-label={`${title} ${t('quantity')}`}
                 min={0}
                 className="text-center"
                 placeholder="0"
@@ -154,14 +156,14 @@ export function DefectTypeInput({
         </div>
 
         {/* 행 추가 버튼 */}
-        <div className="pt-2">
+        <div>
           <Button
             type="button"
             size="sm"
-            variant="secondary"
+            variant="ghost"
             onClick={handleAddRow}
             disabled={disabled}
-            className="w-full gap-2"
+            className="assembly-defect-input__add"
           >
             <Plus className="h-4 w-4" />
             {t('add_row')}

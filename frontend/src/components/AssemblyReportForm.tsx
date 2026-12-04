@@ -1,11 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { format } from 'date-fns';
 import { Button } from './ui/button';
-import { Card, CardContent, CardHeader } from './ui/card';
 import PermissionButton from './common/PermissionButton';
 import { Input } from './ui/input';
 import { Label } from './ui/label';
-import { Textarea } from './ui/textarea';
 import { Autocomplete, TextField } from '@mui/material';
 import type { AssemblyReport } from '../types/assembly';
 import { DefectTypeInput } from '@/components/assembly/DefectTypeInput';
@@ -296,6 +294,8 @@ export default function AssemblyReportForm({ onSubmit, isLoading, initialData, c
     try {
       const payload: any = {
         ...formData,
+        // Persist the same total shown in the form and used by the utilization metric.
+        total_time: (Number(formData.operation_time) || 0) + (Number(formData.idle_time) || 0),
       };
       // 상세 불량 JSON 포함
       payload.incoming_defects_detail = { ...incomingDefectsDetail };
@@ -404,12 +404,12 @@ export default function AssemblyReportForm({ onSubmit, isLoading, initialData, c
   };
 
   return (
-    <form onSubmit={handleSubmit} onKeyDown={handleKeyDown} className="assembly-record-form flex flex-col gap-y-6">
+    <form onSubmit={handleSubmit} onKeyDown={handleKeyDown} className={`assembly-record-form${compact ? ' assembly-record-form--compact' : ''}`}>
       {/* 상단: 보고일자 / 라인 / 모델 / Part No. */}
-      <div className="assembly-record-form__identity grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-4">
+      <div className="assembly-record-form__identity">
         <div>
           <Label htmlFor="date">{t('report_date')}</Label>
-          <Input type="date" value={formData.date} onChange={(e) => handleChange('date', e.target.value)} required className="text-center" />
+          <Input id="date" type="date" value={formData.date} onChange={(e) => handleChange('date', e.target.value)} required className="text-center" />
         </div>
         <div>
           <Label htmlFor="line_no">{t('assembly_line_no')}</Label>
@@ -418,7 +418,7 @@ export default function AssemblyReportForm({ onSubmit, isLoading, initialData, c
             value={formData.line_no}
             onChange={(e) => handleChange('line_no', e.target.value)}
             required
-            className="assembly-form-select block w-full rounded-md border border-[var(--wj-border)] bg-[var(--wj-surface-solid)] px-3 py-2 text-[var(--wj-text)] focus:border-[var(--wj-accent)] focus:ring-[var(--wj-accent)] text-center"
+            className="assembly-form-select block w-full rounded-md border border-[var(--wj-border)] bg-[var(--wj-surface-solid)] px-3 py-2 text-[var(--wj-text)] focus:border-[var(--wj-accent)] focus:ring-[var(--wj-accent)] text-left"
           >
             <option value="">{t('line_select')}</option>
             <option value="Line A">Line A</option>
@@ -428,8 +428,9 @@ export default function AssemblyReportForm({ onSubmit, isLoading, initialData, c
           </select>
         </div>
         <div>
-          <Label>{t('model_search')}</Label>
+          <Label htmlFor="assembly-model">{t('model_search')}</Label>
           <Autocomplete<PartSpec>
+            id="assembly-model"
             options={uniqueModelDesc}
             getOptionLabel={(opt) => `${opt.model_code} – ${opt.description}`}
             onInputChange={(_, v) => setProductQuery(v)}
@@ -497,8 +498,9 @@ export default function AssemblyReportForm({ onSubmit, isLoading, initialData, c
           />
         </div>
         <div>
-          <Label>Part No.</Label>
+          <Label htmlFor="assembly-part">Part No.</Label>
           <Autocomplete<PartSpec | { isAddNew: boolean; part_no: string } | { isAddNewForModel: boolean }>
+            id="assembly-part"
             options={(() => {
               const baseOptions = selectedModelDesc
                 ? (
@@ -775,7 +777,7 @@ export default function AssemblyReportForm({ onSubmit, isLoading, initialData, c
             id="supply_type"
             value={formData.supply_type}
             onChange={(e) => handleChange('supply_type', e.target.value)}
-            className="assembly-form-select block w-full rounded-md border border-[var(--wj-border)] bg-[var(--wj-surface-solid)] px-3 py-2 text-[var(--wj-text)] focus:border-[var(--wj-accent)] focus:ring-[var(--wj-accent)] text-center"
+            className="assembly-form-select block w-full rounded-md border border-[var(--wj-border)] bg-[var(--wj-surface-solid)] px-3 py-2 text-[var(--wj-text)] focus:border-[var(--wj-accent)] focus:ring-[var(--wj-accent)] text-left"
           >
             <option value="JIT">{t('jit_online')}</option>
             <option value="CSK">CSKD</option>
@@ -786,176 +788,112 @@ export default function AssemblyReportForm({ onSubmit, isLoading, initialData, c
         </div>
       </div>
 
-      {/* 생산기록 / 불량기록 레이아웃 */}
-      <div className={`grid grid-cols-1 gap-6 mt-2 items-stretch ${compact ? 'text-sm' : ''}`}>
-        <Card className={`assembly-record-form__section-card h-full flex flex-col ${compact ? 'col-span-2' : ''}`}>
-          <CardHeader className={`font-semibold text-[var(--wj-accent-strong)] ${compact ? 'text-base' : ''}`}>{t('production_record')}</CardHeader>
-          <CardContent className="flex-1">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* 수량/인원 기록 섹션 카드 */}
-              <Card className="assembly-record-form__group-card md:order-1">
-                <CardHeader className="assembly-record-form__group-title py-2 font-medium">{t('qty_personnel_record')}</CardHeader>
-                <CardContent className="space-y-4">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div className="flex flex-col">
-                      <Label htmlFor="plan_qty">{t('plan_qty_required')}</Label>
-                      <Input id="plan_qty" type="number" inputMode="numeric" min={0} value={formData.plan_qty as any} onChange={(e) => handleChange('plan_qty', e.target.value === '' ? '' : Number(e.target.value || 0))} onFocus={selectOnFocus} className={`text-center ${compact ? 'h-8 text-sm px-2' : ''}`} required />
-                    </div>
-                    <div className="flex flex-col">
-                      <Label htmlFor="actual_qty">{t('production_qty_required')}</Label>
-                      <Input id="actual_qty" type="number" inputMode="numeric" min={0} value={formData.actual_qty as any} onChange={(e) => handleChange('actual_qty', e.target.value === '' ? '' : Number(e.target.value || 0))} onFocus={selectOnFocus} className={`text-center ${compact ? 'h-8 text-sm px-2' : ''}`} required />
-                    </div>
-                    <div className="flex flex-col">
-                      <Label htmlFor="workers">{t('worker_count')}</Label>
-                      <Input id="workers" type="number" min={0} value={formData.workers as any} onChange={(e) => handleChange('workers', e.target.value === '' ? '' : Number(e.target.value))} onFocus={selectOnFocus} className="text-center" />
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-
-              {/* 시간 기록 섹션 카드 */}
-              <Card className="assembly-record-form__group-card md:order-2">
-                <CardHeader className="assembly-record-form__group-title py-2 font-medium">{t('time_record')}</CardHeader>
-                <CardContent>
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                    <div className="flex flex-col">
-                      <Label htmlFor="operation_time">{t('operation_time_min')}</Label>
-                      <Input id="operation_time" type="number" inputMode="numeric" min={0} value={formData.operation_time as any} onChange={(e) => handleChange('operation_time', e.target.value === '' ? '' : Number(e.target.value || 0))} onFocus={selectOnFocus} className={`text-center ${compact ? 'h-8 text-sm px-2' : ''}`} required />
-                    </div>
-                    <div className="flex flex-col">
-                      <Label htmlFor="idle_time">{t('idle_time_min')}</Label>
-                      <Input id="idle_time" type="number" inputMode="numeric" min={0} value={formData.idle_time as any} onChange={(e) => handleChange('idle_time', e.target.value === '' ? '' : Number(e.target.value || 0))} onFocus={selectOnFocus} className={`text-center ${compact ? 'h-8 text-sm px-2' : ''}`} required />
-                    </div>
-                    <div className="flex flex-col">
-                      <Label htmlFor="total_time">{t('total_time')}</Label>
-                      <Input id="total_time" value={(formData.operation_time === '' && formData.idle_time === '') ? '' : (Number(formData.operation_time || 0) + Number(formData.idle_time || 0))} disabled className={`text-center bg-[var(--wj-bg-strong)] ${compact ? 'h-8 text-sm px-2' : ''}`} />
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            </div>
-          </CardContent>
-        </Card>
-
-        <Card className={`assembly-record-form__section-card h-full flex flex-col ${compact ? 'col-span-3' : ''}`}>
-          <CardHeader className={`font-semibold text-[var(--wj-accent-strong)] ${compact ? 'text-base' : ''}`}>{t('defect_record')}</CardHeader>
-          <CardContent className="flex-1 space-y-4">
-            {/* 사출불량 (기존 입고불량에서 변경) */}
-            <Card className="assembly-record-form__group-card">
-              <CardHeader className="assembly-record-form__group-title py-2 font-medium">
-                <button
-                  type="button"
-                  className="w-full flex flex-row items-center justify-between cursor-pointer select-none"
-                  onClick={() => setIncomingOpen(o => !o)}
-                >
-                  <span>{t('injection_defect')}</span>
-                  <div className="flex items-center gap-2">
-                    <span className="text-sm text-[var(--wj-muted)]">{t('sum')}:</span>
-                    <span className={`px-2 py-0.5 rounded-md font-semibold ${badgeClassFor(totalIncoming)}`}>{totalIncoming}</span>
-                  </div>
-                </button>
-              </CardHeader>
-              {incomingOpen && (
-                <CardContent className="grid grid-cols-1 md:grid-cols-4 gap-3">
-                  {incomingDefectItems.map(it => (
-                    <div key={it.key} className="flex flex-col">
-                      <Label className="text-[var(--wj-muted)]">{it.key === 'other' ? t('def_incoming_other') : t(`def_${it.key}`)}</Label>
-                      <Input type="number" inputMode="numeric" min={0} className={`text-center ${compact ? 'h-8 text-sm px-2' : ''}`} value={incomingDefectsDetail[it.key] as any} onFocus={selectOnFocus}
-                        onChange={(e) => { setIncomingDefectsDetail(prev => ({ ...prev, [it.key]: e.target.value === '' ? '' : (Number(e.target.value) || 0) })); }} />
-                    </div>
-                  ))}
-                </CardContent>
-              )}
-            </Card>
-
-            {/* 새로운 2열 불량 관리 섹션 */}
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {/* 가공불량 */}
-              <DefectTypeInput
-                defectType="processing"
-                value={processingDefects}
-                onChange={setProcessingDefects}
-                historyOptions={processingDefectHistory}
-                onSelect={(type) => recordDefectTypeUsage('processing', type)}
-                onDeleteHistory={(type) => deleteDefectType('processing', type)}
-                className="assembly-record-form__group-card"
-              />
-
-              {/* 외주불량 */}
-              <DefectTypeInput
-                defectType="outsourcing"
-                value={outsourcingDefects}
-                onChange={setOutsourcingDefects}
-                historyOptions={outsourcingDefectHistory}
-                onSelect={(type) => recordDefectTypeUsage('outsourcing', type)}
-                onDeleteHistory={(type) => deleteDefectType('outsourcing', type)}
-                className="assembly-record-form__group-card"
-              />
-            </div>
-          </CardContent>
-        </Card>
-      </div>
-
-      {/* 성과지표 + 비고를 한 카드로 가로 2컬럼 구성 */}
-      <Card className="assembly-record-form__section-card">
-        <CardHeader className="font-semibold text-[var(--wj-accent-strong)]">{t('performance_indicators')}</CardHeader>
-        <CardContent>
-          <div className="flex flex-col md:flex-row gap-4">
-            {/* 좌: 성과지표 50% */}
-            <div className="basis-full md:basis-[50%]">
-              <div className="grid grid-cols-2 gap-4">
-                <div>
-                  <Label>{t('analysis_metric_uph')}</Label>
-                  <Input value={calculatedValues.uph} disabled className="assembly-record-form__metric-input text-center font-semibold" />
-                  <p className="text-xs text-[var(--wj-muted)] mt-1">{t('production_per_hour')}</p>
-                </div>
-                <div>
-                  <Label>{t('analysis_metric_upph')}</Label>
-                  <Input value={calculatedValues.upph} disabled className="assembly-record-form__metric-input text-center font-semibold" />
-                  <p className="text-xs text-[var(--wj-muted)] mt-1">{t('production_per_person_hour')}</p>
-                </div>
-                <div>
-                  <Label>{t('operation_rate_percent')}</Label>
-                  <Input value={calculatedValues.operationRate} disabled className="assembly-record-form__metric-input text-center font-semibold" />
-                  <p className="text-xs text-[var(--wj-muted)] mt-1">{t('operation_time_ratio')}</p>
-                </div>
-                <div>
-                  <Label>{t('production_achievement_rate')}</Label>
-                  <Input value={calculatedValues.achievementRate} disabled className="assembly-record-form__metric-input text-center font-semibold" />
-                  <p className="text-xs text-[var(--wj-muted)] mt-1">{t('production_vs_plan')}</p>
-                </div>
-              </div>
-            </div>
-
-            {/* 우: 비고 50% */}
-            <div className="basis-full md:basis-[50%] flex flex-col">
-              <Label>{t('header_note')}</Label>
-              <Textarea
-                id="note"
-                rows={5}
-                value={formData.note}
-                onChange={(e) => handleChange('note', e.target.value)}
-                className="resize-none w-full"
-              />
-              {/* 저장 버튼 */}
-              <div className="flex justify-end mt-3">
-                <PermissionButton
-                  permission="can_edit_assembly"
-                  type="submit"
-                  className="px-6 py-3 bg-[var(--wj-accent-strong)] text-[var(--wj-on-accent)] hover:bg-[var(--wj-accent-strong)] rounded-lg font-medium transition-all duration-200 inline-flex items-center gap-2 whitespace-nowrap"
-                  disabled={isLoading}
-                >
-                  {!isLoading && <PlusCircle className="h-5 w-5 shrink-0" />}
-                  {isLoading ? t('saving') : t('save')}
-                </PermissionButton>
-              </div>
-            </div>
+      <section className="assembly-record-form__section">
+        <h3>{t('production_record')}</h3>
+        <div className="assembly-record-form__production-grid">
+          <div>
+            <Label htmlFor="plan_qty">{t('plan_qty_required')}</Label>
+            <Input id="plan_qty" type="number" inputMode="numeric" min={0} value={formData.plan_qty as any} onChange={(e) => handleChange('plan_qty', e.target.value === '' ? '' : Number(e.target.value || 0))} onFocus={selectOnFocus} className="text-center" required />
           </div>
-        </CardContent>
-      </Card>
+          <div>
+            <Label htmlFor="actual_qty">{t('production_qty_required')}</Label>
+            <Input id="actual_qty" type="number" inputMode="numeric" min={0} value={formData.actual_qty as any} onChange={(e) => handleChange('actual_qty', e.target.value === '' ? '' : Number(e.target.value || 0))} onFocus={selectOnFocus} className="text-center" required />
+          </div>
+          <div>
+            <Label htmlFor="workers">{t('worker_count')}</Label>
+            <Input id="workers" type="number" min={0} value={formData.workers as any} onChange={(e) => handleChange('workers', e.target.value === '' ? '' : Number(e.target.value))} onFocus={selectOnFocus} className="text-center" />
+          </div>
+          <div className="assembly-record-form__time-start">
+            <Label htmlFor="operation_time">{t('operation_time_min')}</Label>
+            <Input id="operation_time" type="number" inputMode="numeric" min={0} value={formData.operation_time as any} onChange={(e) => handleChange('operation_time', e.target.value === '' ? '' : Number(e.target.value || 0))} onFocus={selectOnFocus} className="text-center" required />
+          </div>
+          <div>
+            <Label htmlFor="idle_time">{t('idle_time_min')}</Label>
+            <Input id="idle_time" type="number" inputMode="numeric" min={0} value={formData.idle_time as any} onChange={(e) => handleChange('idle_time', e.target.value === '' ? '' : Number(e.target.value || 0))} onFocus={selectOnFocus} className="text-center" required />
+          </div>
+          <div>
+            <Label htmlFor="total_time">{t('total_time')}</Label>
+            <Input id="total_time" value={(formData.operation_time === '' && formData.idle_time === '') ? '' : (Number(formData.operation_time || 0) + Number(formData.idle_time || 0))} disabled className="text-center" />
+          </div>
+        </div>
+      </section>
 
+      <section className="assembly-record-form__section">
+        <h3>{t('defect_record')}</h3>
+        <div className="assembly-record-form__injection">
+          <button
+            type="button"
+            className="assembly-record-form__defect-heading"
+            aria-expanded={incomingOpen}
+            onClick={() => setIncomingOpen(o => !o)}
+          >
+            <span>{t('injection_defect')}</span>
+            <span className="assembly-record-form__sum">{t('sum')} <strong className={badgeClassFor(totalIncoming)}>{totalIncoming}</strong></span>
+          </button>
+          {incomingOpen && (
+            <div className="assembly-record-form__injection-grid">
+              {incomingDefectItems.map(it => (
+                <div key={it.key}>
+                  <Label htmlFor={`incoming-${it.key}`}>{it.key === 'other' ? t('def_incoming_other') : t(`def_${it.key}`)}</Label>
+                  <Input id={`incoming-${it.key}`} type="number" inputMode="numeric" min={0} className="text-center" value={incomingDefectsDetail[it.key] as any} onFocus={selectOnFocus}
+                    onChange={(e) => { setIncomingDefectsDetail(prev => ({ ...prev, [it.key]: e.target.value === '' ? '' : (Number(e.target.value) || 0) })); }} />
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+        <div className="assembly-record-form__dynamic-grid">
+          <DefectTypeInput
+            defectType="processing"
+            value={processingDefects}
+            onChange={setProcessingDefects}
+            historyOptions={processingDefectHistory}
+            onSelect={(type) => recordDefectTypeUsage('processing', type)}
+            onDeleteHistory={(type) => deleteDefectType('processing', type)}
+            className="assembly-record-form__defect-input"
+          />
+          <DefectTypeInput
+            defectType="outsourcing"
+            value={outsourcingDefects}
+            onChange={setOutsourcingDefects}
+            historyOptions={outsourcingDefectHistory}
+            onSelect={(type) => recordDefectTypeUsage('outsourcing', type)}
+            onDeleteHistory={(type) => deleteDefectType('outsourcing', type)}
+            className="assembly-record-form__defect-input"
+          />
+        </div>
+      </section>
 
+      <dl className="assembly-record-form__metrics" aria-label={t('performance_indicators')}>
+        <div title={t('production_per_hour')}>
+          <dt>{t('analysis_metric_uph')}</dt><dd><output>{calculatedValues.uph}</output></dd>
+        </div>
+        <div title={t('production_per_person_hour')}>
+          <dt>{t('analysis_metric_upph')}</dt><dd><output>{calculatedValues.upph}</output></dd>
+        </div>
+        <div title={t('operation_time_ratio')}>
+          <dt>{t('operation_rate_percent')}</dt><dd><output>{calculatedValues.operationRate}%</output></dd>
+        </div>
+        <div title={t('production_vs_plan')}>
+          <dt>{t('production_achievement_rate')}</dt><dd><output>{calculatedValues.achievementRate}%</output></dd>
+        </div>
+      </dl>
 
+      <div className="assembly-record-form__footer">
+        <div>
+          <Label htmlFor="note">{t('header_note')}</Label>
+          <Input id="note" value={formData.note} onChange={(e) => handleChange('note', e.target.value)} />
+        </div>
+        <PermissionButton
+          permission="can_edit_assembly"
+          type="submit"
+          className="assembly-record-form__save"
+          disabled={isLoading}
+        >
+          {!isLoading && <PlusCircle className="h-4 w-4 shrink-0" />}
+          {isLoading ? t('saving') : t('save')}
+        </PermissionButton>
+      </div>
 
       {/* Add Part Modal */}
       {showAddPartModal && (

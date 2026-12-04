@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  assemblySparklinesRequest, readAssemblySparklines, fetchAssemblySparklines, assemblySparklineDisplay, assemblyTableProductivity,
+  assemblySparklinesRequest, readAssemblySparklines, fetchAssemblySparklines, assemblyTableProductivity,
   type AssemblySparklineAnchor, type AssemblyRecordSparklinesResponse,
 } from '../src/domains/assembly/record-sparklines.ts';
 
@@ -31,12 +31,9 @@ test('bounded chronological response preserves server precision, null time and l
   const value = response();
   assert.equal(readAssemblySparklines(value, [anchor]), value);
   const history = value.results[0];
-  const display = assemblySparklineDisplay(history);
-  assert.deepEqual(display.points.map(point => point.id), [7, 9]);
-  assert.equal(display.points[0].uph, 0);
-  assert.equal(display.points[1].uph, 185.4);
-  assert.equal(display.average, 0);
-  assert.equal(display.delta, null);
+  assert.deepEqual(history.points.map(point => point.id), [7, 8, 9]);
+  assert.equal(history.points[0].uph, 0);
+  assert.equal(history.points[2].uph, 185.4);
   assert.equal(history.points.length, 3);
   assert.equal(history.points[1].uph, null);
 });
@@ -60,24 +57,16 @@ test('validator rejects wrong parts, duplicate/missing anchors, future records a
   for (const mutate of mutations) { const value = response(); mutate(value); assert.throws(() => readAssemblySparklines(value, [anchor])); }
 });
 
-test('empty/all-null and single-point histories have explicit states without manufactured zeroes', () => {
+test('validator accepts empty, all-null and single-point histories without manufacturing zeroes', () => {
   const empty = response(); empty.results[0] = { record_id: anchor.id, part_no: anchor.part_no, count: 0, valid_count: 0, points: [] };
   assert.equal(readAssemblySparklines(empty, [anchor]), empty);
-  assert.deepEqual(assemblySparklineDisplay(empty.results[0]).points, []);
+  assert.deepEqual(empty.results[0].points, []);
   const one = response(); one.results[0].points = [one.results[0].points[2]]; one.results[0].count = 1; one.results[0].valid_count = 1;
   assert.equal(readAssemblySparklines(one, [anchor]), one);
-  assert.equal(assemblySparklineDisplay(one.results[0]).points.length, 1);
-  assert.equal(assemblySparklineDisplay(one.results[0]).average, null);
+  assert.equal(one.results[0].points[0].uph, 185.4);
   one.results[0].points[0].uph = null; one.results[0].valid_count = 0;
-  assert.deepEqual(assemblySparklineDisplay(readAssemblySparklines(one, [anchor]).results[0]).points, []);
-});
-
-test('latest missing UPH does not falsely compare the preceding valid value as current', () => {
-  const history = response().results[0]; history.points[0].uph = 120; history.points[2].uph = null;
-  const display = assemblySparklineDisplay(history);
-  assert.deepEqual(display.points.map(point => point.id), [7]);
-  assert.equal(display.average, 120);
-  assert.equal(display.delta, null);
+  assert.equal(readAssemblySparklines(one, [anchor]), one);
+  assert.equal(one.results[0].points[0].uph, null);
 });
 
 test('fetch issues one batch request and forwards abort through the existing transport', async () => {

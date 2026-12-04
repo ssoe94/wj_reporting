@@ -43,19 +43,32 @@ export interface AssemblyReportFilters {
   part_no?: string;
   page?: number;
   search?: string;
+  shortfall_only?: boolean;
 }
 
-export interface AssemblyReportSummary {
-  total_count: number;
-  total_plan_qty: number;
-  total_actual_qty: number;
-  total_injection_defect: number;
-  total_outsourcing_defect: number;
-  total_incoming_defect: number;
-  total_processing_defect: number;
-  total_defect_qty: number;
-  achievement_rate: number;
-  defect_rate: number;
+export interface AssemblyDefectShare {
+  key: 'processing' | 'injection' | 'outsourcing';
+  quantity: number | null;
+  share: number | null;
+}
+
+/** Server-owned selected-day metrics; the baseline averages daily values. */
+export interface AssemblyPageKpis {
+  date: string;
+  recordCount: number;
+  comparisonDates: string[];
+  achievement: { value: number | null; previousMean: number | null; deltaPp: number | null; comparisonDays: number; plan: number; actual: number };
+  shortfall: { count: number; quantity: number; partNos: string[]; recordIds: number[] };
+  defects: {
+    rate: number | null;
+    quantity: number;
+    categories: AssemblyDefectShare[];
+    major: AssemblyDefectShare | null;
+    incoming: { quantity: number | null; share: number | null };
+  };
+  upph: { value: number | null; previousMean: number | null; deltaPercent: number | null; comparisonDays: number };
+  lines: { count: number; values: string[] };
+  staffing: { averagePerRecord: number | null; recordCount: number };
 }
 
 export interface AssemblyPartSpec {

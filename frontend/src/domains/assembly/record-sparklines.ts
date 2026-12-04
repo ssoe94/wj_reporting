@@ -100,20 +100,6 @@ export async function fetchAssemblySparklines(anchors: readonly AssemblySparklin
   return readAssemblySparklines(data, request.anchors);
 }
 
-/** The curve connects valid observations only; raw records remain available for coverage and dates. */
-export function assemblySparklineDisplay(history: AssemblyRecordSparkline) {
-  const points = history.points.filter((point): point is AssemblySparklinePoint & { uph: number } => point.uph !== null);
-  const prior = history.points.slice(0, -1).flatMap(point => point.uph === null ? [] : [point.uph]);
-  const average = prior.length ? prior.reduce((sum, value) => sum + value, 0) / prior.length : null;
-  const latest = history.points.at(-1)?.uph ?? null;
-  const delta = latest !== null && average !== null && average > 0 ? (latest / average - 1) * 100 : null;
-  const values = points.map(point => point.uph);
-  const min = values.length ? Math.min(...values) : 0;
-  const max = values.length ? Math.max(...values) : 1;
-  const padding = Math.max(1, (max - min) * .2, (average ?? latest ?? 0) * .035);
-  return { points, average, delta, domain: [Math.max(0, min - padding), max + padding] as [number, number] };
-}
-
 /** Keep the existing server calculation, including its rounding, and distinguish missing inputs from true zero. */
 export function assemblyTableProductivity(report: { operation_time?: number; workers?: number; uph?: number; upph?: number }) {
   const validTime = typeof report.operation_time === 'number' && Number.isFinite(report.operation_time) && report.operation_time > 0;

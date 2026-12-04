@@ -12,6 +12,7 @@ interface ComboBoxProps {
   allowCustomInput?: boolean;
   maxOptions?: number;
   className?: string;
+  ariaLabel?: string;
 }
 
 export function ComboBox({
@@ -24,7 +25,8 @@ export function ComboBox({
   disabled = false,
   allowCustomInput = false,
   maxOptions = 10,
-  className = ''
+  className = '',
+  ariaLabel,
 }: ComboBoxProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [inputValue, setInputValue] = useState(value);
@@ -155,6 +157,7 @@ export function ComboBox({
         <input
           ref={inputRef}
           type="text"
+          aria-label={ariaLabel}
           value={inputValue}
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
