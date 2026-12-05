@@ -28,10 +28,13 @@ export interface InjectionOverviewRow {
   expected_qty_by_time: number | null;
   status: InjectionOverviewRowStatus;
   standard_ct: number | null;
+  standard_sample_count: number;
   standard_setup_id: number | null;
-  standard_source: 'machine_part_approved' | 'part_fallback_approved' | 'machine_part_registered' | 'machine_part' | 'part_fallback' | null;
+  standard_source: 'part_recent_20' | 'machine_part_approved' | 'part_fallback_approved' | 'machine_part_registered' | 'machine_part' | 'part_fallback' | null;
   actual_ct: number | null;
   ct_delta_pct: number | null;
+  // Shared business-date/machine/Part evidence, repeated across matching plan rows.
+  // Never sum these row fields to calculate machine or page totals.
   positive_interval_seconds: number | null;
   accepted_shots: number | null;
 }

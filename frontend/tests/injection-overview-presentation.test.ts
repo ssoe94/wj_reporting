@@ -20,7 +20,7 @@ const jsx = { jsx: (type: unknown, props: any) => ({ type, props }), jsxs: (type
 const row: InjectionOverviewRow = {
   plan_id: 1, sequence: 1, part_no: 'SYN-PART', model_name: 'SYNTHETIC', lot_no: '', cavity: 1,
   planned_qty: 100, observed_qty: 90, achievement: 90, expected_qty_by_time: 100, status: 'shortfall',
-  standard_ct: 60, standard_setup_id: 10, standard_source: 'machine_part_registered',
+  standard_ct: 60, standard_sample_count: 20, standard_setup_id: null, standard_source: 'part_recent_20',
   actual_ct: 62, ct_delta_pct: 3.3, positive_interval_seconds: 620, accepted_shots: 10,
 };
 function data(): InjectionProductionOverview {
@@ -94,26 +94,56 @@ test('prepared points replace pending state without losing chronological history
   assert.doesNotMatch(dialog, /이력 준비 중|이력이 없습니다/);
 });
 
-test('registered values cannot be presented as approved; explicit and legacy approval sources remain clear', () => {
-  const cases: Array<[InjectionOverviewRow['standard_source'], string | undefined]> = [
-    ['machine_part_registered', '등록값(승인 전)'], ['machine_part_approved', '동일 설비 · Part 승인 기준'],
-    ['machine_part', '동일 설비 · Part 승인 기준'], ['part_fallback_approved', '동일 Part의 다른 설비 승인 기준'],
-    ['part_fallback', '동일 Part의 다른 설비 승인 기준'], [null, undefined],
-  ];
-  for (const [source, expected] of cases) {
-    const payload = data(); payload.machines[0].rows[0].standard_source = source;
+test('standard cells display the saved baseline and actual production-day count, not a frontend history average', () => {
+  for (const count of [5, 9, 20]) {
+    const payload = data();
+    Object.assign(payload.machines[0].rows[0], { standard_sample_count: count, standard_ct: 62.7 });
+    payload.part_histories['SYN-PART'] = [{ date: '2026-12-02', ct: 10 }, { date: '2026-12-03', ct: 20 }];
     const cell = nodes(fixture(payload).render()).find(node => node.type === 'td' && node.props['data-label'] === '기준 C/T');
-    assert.equal(cell?.props.title, expected);
+    assert.equal(cell?.props.title, `최근 ${count}회 평균`);
+    assert.match(text(cell), /62\.7\s*s/);
   }
 });
 
-test('Chinese pending and registration state use the same contract', () => {
-  const f = fixture(data(), 'zh');
+test('insufficient baseline is unknown and historical registry values are not relabelled as recent averages', () => {
+  const payload = data();
+  Object.assign(payload.machines[0].rows[0], { standard_sample_count: 4, standard_ct: null, ct_delta_pct: null });
+  let cell = nodes(fixture(payload).render()).find(node => node.type === 'td' && node.props['data-label'] === '기준 C/T');
+  assert.equal(cell?.props.title, '이력 부족');
+  assert.equal(text(cell).trim(), '—');
+  const historical: InjectionOverviewRow['standard_source'][] = ['machine_part_registered', 'machine_part_approved', 'machine_part', 'part_fallback_approved', 'part_fallback'];
+  for (const source of historical) {
+    Object.assign(payload.machines[0].rows[0], { standard_ct: 60, standard_sample_count: 0, standard_source: source });
+    cell = nodes(fixture(payload).render()).find(node => node.type === 'td' && node.props['data-label'] === '기준 C/T');
+    assert.equal(cell?.props.title, '이전 기준값');
+  }
+});
+
+test('same-Part rows display shared measured CT without recalculating server KPI totals', () => {
+  const payload = data();
+  payload.machines[0].rows.push({ ...payload.machines[0].rows[0], plan_id: 2, sequence: 2, lot_no: 'ANOTHER-LOT' });
+  payload.page_kpis.ct_efficiency.value = 77.7;
+  const f = fixture(payload);
+  const cells = nodes(f.render()).filter(node => node.type === 'td' && node.props['data-label'] === '실측 C/T');
+  assert.equal(cells.length, 2);
+  assert.ok(cells.every(cell => cell.props.title === '같은 업무일 · 설비 · Part의 실측 평균 (LOT·순번 공통)'));
+  assert.ok(cells.every(cell => /62/.test(text(cell))));
+  assert.match(text(f.kpis()), /C\/T 효율\s+77\.7/);
+  assert.match(text(f.kpis()), /기준=최근 20회 평균/);
+});
+
+test('Chinese pending, baseline sample count and insufficient history use the same contract', () => {
+  const payload = data(); payload.machines[0].rows[0].standard_sample_count = 7;
+  const f = fixture(payload, 'zh');
   const pending = nodes(f.render()).find(node => node.type === 'button' && node.props['aria-label'] === 'SYN-PART · 历史记录准备中');
   assert.ok(pending); pending.props.onClick();
   assert.match(text(nodes(f.render()).find(node => node.type === 'dialog')), /历史记录准备中/);
-  const cell = nodes(f.render()).find(node => node.type === 'td' && node.props['data-label'] === '基准C/T');
-  assert.equal(cell?.props.title, '登记值（待审批）');
+  let cell = nodes(f.render()).find(node => node.type === 'td' && node.props['data-label'] === '基准C/T');
+  assert.equal(cell?.props.title, '最近7次平均');
+  assert.match(text(f.kpis()), /基准=最近20次平均/);
+  payload.machines[0].rows[0].standard_ct = null;
+  cell = nodes(f.render()).find(node => node.type === 'td' && node.props['data-label'] === '基准C/T');
+  assert.equal(cell?.props.title, '历史不足');
 });
 
 test('expired raw coverage stays unknown in machine and KPI utilization', () => {

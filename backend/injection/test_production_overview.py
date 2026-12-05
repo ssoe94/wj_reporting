@@ -13,7 +13,6 @@ from .production_overview import (
     reference_time_for_business_day,
     row_metrics,
     row_status,
-    select_standard,
     totals,
 )
 
@@ -99,31 +98,6 @@ class ProductionOverviewReasonTests(SimpleTestCase):
 
 
 class ProductionOverviewStandardTests(SimpleTestCase):
-    def setUp(self):
-        self.setups = [
-            SimpleNamespace(status='APPROVED', setup_date=START, pk=1, machine_no=1, part_no='PART-A', approved_at=START, final_cycle_time=40),
-            SimpleNamespace(status='APPROVED', setup_date=START, pk=2, machine_no=1, part_no='PART-A', approved_at=START + timedelta(hours=1), final_cycle_time=42),
-            SimpleNamespace(status='APPROVED', setup_date=START, pk=3, machine_no=2, part_no='PART-A', approved_at=START + timedelta(hours=2), final_cycle_time=50),
-            SimpleNamespace(status='APPROVED', setup_date=START, pk=4, machine_no=1, part_no='PART-A-SUFFIX', approved_at=START + timedelta(hours=3), final_cycle_time=10),
-        ]
-
-    def test_same_machine_part_latest_beats_newer_other_machine_standard(self):
-        self.assertEqual(select_standard(self.setups, 1, 'PART-A', END),
-                         dict(standard_ct=42, standard_setup_id=2, standard_source='machine_part_approved'))
-
-    def test_other_machine_fallback_requires_the_exact_part_number(self):
-        self.assertEqual(select_standard(self.setups, 9, 'PART-A', END),
-                         dict(standard_ct=50, standard_setup_id=3, standard_source='part_fallback_approved'))
-        self.assertEqual(select_standard(self.setups, 1, 'PART', END),
-                         dict(standard_ct=None, standard_setup_id=None, standard_source=None))
-        self.assertEqual(select_standard([], 1, 'NEW-PART', END),
-                         dict(standard_ct=None, standard_setup_id=None, standard_source=None))
-
-    def test_equal_approval_times_choose_latest_id_independently_of_input_order(self):
-        newer_id = SimpleNamespace(status='APPROVED', setup_date=START, pk=9, machine_no=1, part_no='PART-A',
-                                   approved_at=START + timedelta(hours=1), final_cycle_time=44)
-        self.assertEqual(select_standard([newer_id, *self.setups], 1, 'PART-A', END)['standard_setup_id'], 9)
-
     def test_row_measured_ct_uses_seconds_over_shots_and_missing_denominators_stay_null(self):
         result = row_metrics(dict(planned_qty=100, observed_qty=80, standard_ct=40,
                                   positive_interval_seconds=440, accepted_shots=10))

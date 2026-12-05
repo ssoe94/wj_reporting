@@ -13,6 +13,8 @@ class InjectionProductionPartHistory(models.Model):
     business_date = models.DateField()
     part_no = models.CharField(max_length=100)
     points = models.JSONField(default=list)
+    baseline_ct = models.FloatField(null=True)
+    baseline_sample_count = models.PositiveSmallIntegerField(default=0)
     calc_version = models.CharField(max_length=64)
 
     class Meta:
@@ -61,6 +63,7 @@ class InjectionProductionPartDay(models.Model):
     observed_qty = models.IntegerField(null=True)
     status = models.CharField(max_length=20)
     standard_ct = models.FloatField(null=True)
+    standard_sample_count = models.PositiveSmallIntegerField(default=0)
     standard_setup_id = models.BigIntegerField(null=True)
     standard_source = models.CharField(max_length=30, null=True)
     positive_interval_seconds = models.FloatField(null=True)

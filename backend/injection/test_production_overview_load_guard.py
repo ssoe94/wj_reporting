@@ -11,7 +11,8 @@ from production.ai_metrics import business_range
 from production.models import ProductionPlan
 from . import test_production_overview_ct as fixtures
 from .models import InjectionMonitoringRecord, InjectionProductionPartHistory
-from .production_overview import VERSION, get_production_overview, part_histories
+from .production_overview import get_production_overview, part_histories
+from .production_overview_constants import CHART_HISTORY_DAYS, HISTORY_VERSION, VERSION
 from .production_overview_ct import read_ct_archive
 from .production_overview_snapshot import refresh_day
 
@@ -36,7 +37,9 @@ class ProductionOverviewLoadGuardTests(TestCase):
                 sequence=index // 17, planned_quantity=100, lot_no=f'LOT-{index}')
             if index < 39:
                 InjectionProductionPartHistory.objects.create(business_date=DAY, part_no=name,
-                    calc_version=VERSION, points=[{'date': (DAY-timedelta(days=1)).isoformat(), 'ct': 30}])
+                    calc_version=HISTORY_VERSION, baseline_sample_count=1,
+                    points=[{'date': (DAY-timedelta(days=1)).isoformat(), 'ct': 30,
+                             'positive_interval_seconds': 300, 'accepted_shots': 10}])
         for machine in range(1, 18):
             for stamp, count in ((START, 0), (START+timedelta(minutes=2), 10)):
                 InjectionMonitoringRecord.objects.create(machine_name=f'{machine}호기',
@@ -67,6 +70,8 @@ class ProductionOverviewLoadGuardTests(TestCase):
 
     def test_cold_closed_get_is_read_only_and_decodes_zero_archives(self):
         self.forty_part_fixture()
+        InjectionProductionPartHistory.objects.create(business_date=DAY, part_no='PART-39',
+            calc_version=HISTORY_VERSION, points=[])
         with patch('django.utils.timezone.now', return_value=END+timedelta(minutes=11)):
             refresh_day(DAY)
             cache.clear()
@@ -91,7 +96,7 @@ class ProductionOverviewLoadGuardTests(TestCase):
         self.assertEqual(cache.get_many(existing), existing)
 
     def test_history_empty_and_pending_are_distinct_and_normalize_tail_only(self):
-        InjectionProductionPartHistory.objects.create(business_date=DAY, part_no='PART-A', points=[], calc_version=VERSION)
+        InjectionProductionPartHistory.objects.create(business_date=DAY, part_no='PART-A', points=[], calc_version=HISTORY_VERSION)
         InjectionProductionPartHistory.objects.create(business_date=DAY, part_no='PART-B', points=[], calc_version='old')
         with self.assertNumQueries(1):
             values, pending = part_histories(DAY, {'PART-A(1#)', 'PART-B', 'PART-AB'})
@@ -99,6 +104,30 @@ class ProductionOverviewLoadGuardTests(TestCase):
         self.assertEqual(pending, ['PART-AB', 'PART-B'])
         with self.assertNumQueries(0):
             self.assertEqual(part_histories(DAY, set()), ({}, []))
+
+    def test_web_history_projects_latest_ten_from_twenty_saved_days_without_decoding(self):
+        points = [dict(date=(DAY-timedelta(days=index)).isoformat(), ct=index,
+                       positive_interval_seconds=index*10, accepted_shots=10)
+                  for index in range(20, 0, -1)]
+        InjectionProductionPartHistory.objects.create(business_date=DAY, part_no='PART-A',
+            calc_version=HISTORY_VERSION, points=points, baseline_ct=10.5, baseline_sample_count=20)
+        with patch('injection.production_overview_ct.read_ct_archive', side_effect=AssertionError('Web archive forbidden')), patch(
+            'injection.production_overview_ct.unpack', side_effect=AssertionError('Web decoding forbidden')):
+            with self.assertNumQueries(1):
+                values, pending = part_histories(DAY, {'PART-A'})
+        self.assertEqual(len(values['PART-A']), CHART_HISTORY_DAYS)
+        self.assertEqual([point['date'] for point in values['PART-A']],
+                         [point['date'] for point in points[-CHART_HISTORY_DAYS:]])
+        self.assertEqual(pending, [])
+
+    def test_placeholder_parts_are_not_returned_or_marked_pending(self):
+        placeholders = {'-', '', '   ', '…', '---', '(1#)'}
+        with self.assertNumQueries(0):
+            self.assertEqual(part_histories(DAY, placeholders), ({}, []))
+        with self.assertNumQueries(1):
+            values, pending = part_histories(DAY, placeholders | {'PART-A'})
+        self.assertEqual(values, {'PART-A': []})
+        self.assertEqual(pending, ['PART-A'])
 
     def test_live_response_cache_avoids_recalculation_until_sixty_seconds(self):
         result = {'scope': {'is_closed': False}, 'revision': 1}

@@ -6,8 +6,12 @@ from django.db import connection, transaction
 from django.utils import timezone
 
 from production.ai_metrics import SHANGHAI_TZ, business_range
-from .models import InjectionProductionDay, InjectionProductionMachineDay, InjectionProductionPartDay
+from production.models import ProductionPlan
+from .models import (InjectionProductionDay, InjectionProductionMachineDay, InjectionProductionPartDay,
+                     InjectionProductionPartHistory)
 from .production_overview import VERSION, calculate_day
+from .production_overview_constants import BASELINE_TRANSITION_VERSION, HISTORY_VERSION
+from .production_overview_identity import normalize_history_part_no
 
 logger = logging.getLogger(__name__)
 
@@ -27,10 +31,21 @@ def refresh_day(day, *, now=None, force=False):
         standards = {}
         if existing:
             for row in InjectionProductionPartDay.objects.filter(machine_day__day=existing):
-                # Preserve chosen values. On this contract upgrade only, an old
-                # missing standard may be initialized from the as-of registry.
-                if existing.calc_version == VERSION or row.standard_ct is not None:
-                    standards[row.plan_id_snapshot] = {name: getattr(row, name) for name in ('standard_ct', 'standard_setup_id', 'standard_source')}
+                # Replace legacy registry values only during this transition.
+                # Chosen recent-20 baselines (including insufficient/null) stay frozen.
+                reset_legacy = (VERSION == BASELINE_TRANSITION_VERSION and existing.calc_version != VERSION
+                                and row.standard_source != 'part_recent_20')
+                if not reset_legacy:
+                    standards[row.plan_id_snapshot] = {name: getattr(row, name) for name in (
+                        'standard_ct', 'standard_sample_count', 'standard_setup_id', 'standard_source')}
+        required = {name for pk, part in ProductionPlan.objects.filter(plan_date=day, plan_type='injection')
+                    .values_list('pk', 'part_no') if pk not in standards and (name := normalize_history_part_no(part))}
+        ready = set(InjectionProductionPartHistory.objects.filter(business_date=day,
+                    calc_version=HISTORY_VERSION, part_no__in=required).values_list('part_no', flat=True)) if required else set()
+        if required - ready:
+            # Wait for the bounded history batch without freezing a temporary null.
+            return {'date': day.isoformat(), 'status': 'history_pending', 'parts': len(required - ready),
+                    'calc_version': VERSION}
         result = calculate_day(day, preserved_standards=standards)
         if not result['is_closed']:
             raise ValueError('Source reference has not closed this business day.')
@@ -50,7 +65,7 @@ def refresh_day(day, *, now=None, force=False):
             InjectionProductionPartDay.objects.bulk_create([
                 InjectionProductionPartDay(machine_day=record, plan_id_snapshot=row['plan_id'], calc_version=VERSION,
                     **{name: row[name] for name in ('sequence', 'part_no', 'model_name', 'lot_no', 'cavity', 'planned_qty',
-                        'observed_qty', 'status', 'standard_ct', 'standard_setup_id', 'standard_source',
+                        'observed_qty', 'status', 'standard_ct', 'standard_sample_count', 'standard_setup_id', 'standard_source',
                         'positive_interval_seconds', 'accepted_shots')}) for row in machine['rows']])
         return {'date': day.isoformat(), 'status': 'refreshed', 'machines': len(result['machines']), 'calc_version': VERSION}
 
@@ -81,16 +96,16 @@ def refresh_due_days(*, now=None):
 
 def run_after_collection(*, now=None):
     """Snapshot failure is independent from the collector's success status."""
-    result = None
-    try:
-        result = refresh_due_days(now=now)
-        logger.info('Injection production day mart: %s', result)
-    except Exception:
-        logger.exception('Injection overview refresh deferred; live snapshot is saved.')
     try:
         from .production_overview_history import refresh_part_histories
         histories = refresh_part_histories(now=now)
         logger.info('Injection production part histories: %s', histories)
     except Exception:
         logger.exception('Injection history refresh deferred; live snapshot is saved.')
+    result = None
+    try:
+        result = refresh_due_days(now=now)
+        logger.info('Injection production day mart: %s', result)
+    except Exception:
+        logger.exception('Injection overview refresh deferred; live snapshot is saved.')
     return result

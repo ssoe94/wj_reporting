@@ -180,3 +180,16 @@ def latest_part_histories(day_part_totals, part_nos, *, before, limit=10):
     for values in result.values():
         values.reverse()
     return result
+
+
+def machine_part_totals(row_totals):
+    """Match daily actual C/T independently of archived plan LOT/sequence.
+
+    Duplicate plan rows share this evidence. Machine totals still come only
+    from physical_groups, where shared mould intervals are counted once.
+    """
+    result = {}
+    for (day, machine, part, _lot, _sequence), metrics in row_totals.items():
+        target = result.setdefault((day, machine, normalize_part_no(part)), _metrics())
+        _add(target, metrics['positive_interval_seconds'], metrics['shot_count'])
+    return result
