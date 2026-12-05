@@ -4,9 +4,7 @@ Live output uses the existing counter/plan allocator. Closed output is read only
 from the dedicated mart; neither a dashboard GET nor a history read persists data.
 """
 from collections import defaultdict
-from datetime import timedelta
 from statistics import mean
-from threading import Lock
 
 from django.core.cache import cache
 from django.db.models import Max, Q, Sum
@@ -15,18 +13,17 @@ from django.utils import timezone
 from production.ai_metrics import (DELAY_THRESHOLD_PERCENTAGE_POINT, business_range,
                                    reference_time_for_business_day, safe_int)
 from production.ai_retrievers import MACHINE_TONNAGE, get_injection_summary, parse_machine_number
-from production.cavity import normalize_part_no
 from production.models import InjectionDowntimeConfirmation, ProductionPlan
-from .models import (CycleTimeSetup, InjectionMonitoringRecord, InjectionMonitoringRollup,
-                     InjectionProductionMachineDay)
+from .models import (CycleTimeSetup, InjectionMonitoringRecord, InjectionProductionMachineDay,
+                     InjectionProductionPartHistory)
+from .production_overview_identity import normalize_ct_part_no
+from .production_overview_utilization import read_utilization
 
-VERSION = 'injection-overview-v1'
+VERSION = 'injection-overview-v2'
 CT_SLOW_RATIO = 1.05
 HISTORY_WINDOW_DAYS = 120
-HISTORY_CACHE_SECONDS = 6 * 60 * 60
 LIVE_CACHE_SECONDS = 60
 HISTORY_SCOPE = 'recent_10_production_days_within_120_days_before_selected_date'
-_history_cache_lock = Lock()
 
 
 def rate(numerator, denominator, digits=1):
@@ -57,49 +54,22 @@ def pace_status(planned, gap):
     return 'on_track'
 
 
-def select_standard(setups, machine_no, part_no):
-    matching = [s for s in setups if s.part_no == part_no]
-    exact = [s for s in matching if s.machine_no == machine_no]
-    candidates = exact or matching
-    if not candidates:
-        return {'standard_ct': None, 'standard_setup_id': None, 'standard_source': None}
-    chosen = max(candidates, key=lambda s: (s.approved_at, s.pk))
+def select_standard(setups, machine_no, part_no, end):
+    matching = [s for s in setups if normalize_ct_part_no(s.part_no) == normalize_ct_part_no(part_no)
+                and s.status in ('SETUP', 'TESTING', 'APPROVED') and s.setup_date < end]
+    approved = [s for s in matching if s.status == 'APPROVED' and s.approved_at and s.approved_at < end]
+    exact = [s for s in approved if s.machine_no == machine_no]
+    if approved:
+        chosen = max(exact or approved, key=lambda s: (s.approved_at, s.pk))
+        source = 'machine_part_approved' if exact else 'part_fallback_approved'
+    else:
+        registered = [s for s in matching if s.machine_no == machine_no]
+        if not registered:
+            return {'standard_ct': None, 'standard_setup_id': None, 'standard_source': None}
+        chosen = max(registered, key=lambda s: (s.setup_date, s.pk))
+        source = 'machine_part_registered'
     return {'standard_ct': float(chosen.final_cycle_time), 'standard_setup_id': chosen.pk,
-            'standard_source': 'machine_part' if exact else 'part_fallback'}
-
-
-def utilization_from_buckets(buckets, start, reference, cutoff):
-    """Integrate the union; duplicate devices cannot inflate observed/active time.
-
-    For a partially elapsed bucket the stored active duration is apportioned by
-    duration, because rollups don't retain positions of individual active spans.
-    5m and 60m evidence cover disjoint intervals at the retention boundary.
-    """
-    spans = []
-    for b in buckets:
-        minutes = b['bucket_minutes']
-        if b['sample_count'] <= 0 or minutes not in (5, 60):
-            continue
-        lo, hi = max(start, b['bucket_start']), min(reference, b['bucket_start'] + timedelta(minutes=minutes))
-        if minutes == 5:
-            lo = max(lo, cutoff)
-        else:
-            hi = min(hi, cutoff)
-        if hi > lo:
-            spans.append((lo, hi, min(1, max(0, b['active_minutes']) / minutes)))
-    boundaries = sorted({point for a, b, _ in spans for point in (a, b)})
-    observed = active = 0.0
-    for a, b in zip(boundaries, boundaries[1:]):
-        weights = [w for lo, hi, w in spans if lo < b and hi > a]
-        if weights:
-            duration = (b - a).total_seconds() / 60
-            observed += duration
-            active += duration * max(weights)
-    elapsed = max(0, (reference - start).total_seconds() / 60)
-    return dict(observed_minutes=round(observed, 6), active_minutes=round(active, 6),
-                missing_minutes=round(max(0, elapsed - observed), 6),
-                idle_minutes=round(max(0, observed - active), 6) if observed else None,
-                utilization=rate(active, observed))
+            'standard_source': source}
 
 
 def reason_minutes(confirmations, start, reference):
@@ -145,17 +115,9 @@ def calculate_day(day, *, machine_no=None, archive=None, preserved_standards=Non
     progress = source['time_progress_rate']
     archive = archive if archive is not None else read_ct_archive(day, day, machine_no=machine_no)
     original_plans = {p.pk: p for p in ProductionPlan.objects.filter(plan_date=day, plan_type='injection')}
-    setups = list(CycleTimeSetup.objects.filter(status='APPROVED', approved_at__lt=end, approved_at__isnull=False))
-    # Retention cuts on a whole UTC hour, matching rollup_retention.retention_cutoff.
-    from .rollup_retention import retention_cutoff
-    cutoff = retention_cutoff()
-    bucket_map = defaultdict(list)
-    for bucket in InjectionMonitoringRollup.objects.filter(
-        Q(bucket_minutes=5, bucket_start__gte=max(start, cutoff)) |
-        Q(bucket_minutes=60, bucket_start__lt=cutoff),
-        bucket_start__gte=start, bucket_start__lt=reference,
-    ).values('machine_name', 'bucket_start', 'bucket_minutes', 'sample_count', 'active_minutes'):
-        bucket_map[parse_machine_number(bucket['machine_name'])].append(bucket)
+    setups = list(CycleTimeSetup.objects.filter(status__in=('SETUP', 'TESTING', 'APPROVED'), setup_date__lt=end))
+    utilization = read_utilization(start, reference)
+    elapsed = max(0, (reference - start).total_seconds() / 60)
     confirmation_map = defaultdict(list)
     for confirmation in InjectionDowntimeConfirmation.objects.filter(
         business_date=day, resolution='confirmed', detected_start__lt=reference, detected_end__gt=start,
@@ -173,17 +135,18 @@ def calculate_day(day, *, machine_no=None, archive=None, preserved_standards=Non
                        reason_minutes=reason_minutes(confirmation_map[number], start, reference),
                        positive_interval_seconds=0.0, accepted_shots=0.0,
                        standard_weighted_seconds=0.0, efficiency_observed_seconds=0.0,
-                       **utilization_from_buckets(bucket_map[number], start, reference, cutoff))
+                       **(dict(observed_minutes=None, active_minutes=None, missing_minutes=None) if utilization is None
+                          else utilization.get(number, dict(observed_minutes=0.0, active_minutes=0.0, missing_minutes=elapsed))))
         remaining = m['expected_qty_by_time']
         standards = {}
         for p in m['parts']:
             original = original_plans[p['plan_id']]
             expected = min(p['planned_qty'], max(0, remaining))
             remaining -= expected
-            key = (day, number, p['part_no'], original.lot_no or '', original.sequence)
+            key = (day, number, normalize_ct_part_no(p['part_no']), original.lot_no or '', original.sequence)
             ct = archive['row_totals'].get(key, {})
-            standard = preserved_standards.get(p['plan_id']) or select_standard(setups, number, p['part_no'])
-            standards[(p['part_no'], original.lot_no or '', original.sequence)] = standard['standard_ct']
+            standard = preserved_standards.get(p['plan_id']) or select_standard(setups, number, p['part_no'], end)
+            standards[(normalize_ct_part_no(p['part_no']), original.lot_no or '', original.sequence)] = standard['standard_ct']
             actual = p['estimated_qty'] if available else None
             row = dict(plan_id=p['plan_id'], sequence=p['sequence'], part_no=p['part_no'], model_name=p['model_name'],
                        lot_no=original.lot_no or '', cavity=p['cavity'], planned_qty=p['planned_qty'], observed_qty=actual,
@@ -196,7 +159,7 @@ def calculate_day(day, *, machine_no=None, archive=None, preserved_standards=Non
             seconds, shots = group['positive_interval_seconds'], group['shot_count']
             machine['positive_interval_seconds'] += seconds
             machine['accepted_shots'] += shots
-            group_standards = [standards.get((p['part_no'], p.get('lot_no') or '', p['sequence'])) for p in group['members']]
+            group_standards = [standards.get((normalize_ct_part_no(p['part_no']), p.get('lot_no') or '', p['sequence'])) for p in group['members']]
             valid = [value for value in group_standards if value is not None and value > 0]
             if valid:
                 # Simultaneous mould members share a cycle; its limiting standard is the longest.
@@ -224,6 +187,8 @@ def read_mart_days(until, machine_no=None):
         machine = {key: getattr(m, key) for key in ('machine_no', 'machine_name', 'planned_qty', 'observed_qty',
             'observed_minutes', 'active_minutes', 'missing_minutes', 'reason_minutes', 'positive_interval_seconds',
             'accepted_shots', 'standard_weighted_seconds', 'efficiency_observed_seconds')}
+        if m.calc_version != VERSION or not m.source.get('utilization_available', True):
+            machine.update(observed_minutes=None, active_minutes=None, missing_minutes=None)
         machine['state'] = m.source.get('state', 'stopped')
         machine['rows'] = []
         for p in sorted(m.rows.all(), key=lambda p: (p.sequence, p.plan_id_snapshot)):
@@ -243,15 +208,16 @@ def totals(machines):
     known = [m for m in machines if m['observed_qty'] is not None]
     planned = sum(m['planned_qty'] for m in known)
     actual = sum(m['observed_qty'] for m in known) if known else None
-    observed = sum(m['observed_minutes'] for m in machines)
-    active = sum(m['active_minutes'] for m in machines)
+    timed = [m for m in machines if m['observed_minutes'] is not None]
+    observed = sum(m['observed_minutes'] for m in timed)
+    active = sum(m['active_minutes'] for m in timed)
     return dict(planned_qty=planned, observed_qty=actual, achievement=rate(actual, planned),
         ct_slow_parts=len({r['part_no'] for r in rows if r['actual_ct'] is not None and r['standard_ct'] and r['actual_ct'] >= r['standard_ct'] * CT_SLOW_RATIO}),
         ct_efficiency=rate(sum(m['standard_weighted_seconds'] for m in machines), sum(m['efficiency_observed_seconds'] for m in machines)),
         utilization=rate(active, observed), attention_parts=len({r['part_no'] for r in rows if r['status'] in ('delayed', 'shortfall')}),
-        running_machines=sum(m['active_minutes'] > 0 for m in machines), planned_machines=len(machines),
+        running_machines=sum(m['active_minutes'] > 0 for m in timed), planned_machines=len(machines),
         mes_missing_machines=len(machines) - len(known),
-        idle_minutes=max(0, observed - active) if observed else None, missing_minutes=sum(m['missing_minutes'] for m in machines))
+        idle_minutes=max(0, observed - active) if observed else None, missing_minutes=sum(m['missing_minutes'] for m in timed) if timed else None)
 
 
 def kpis_for_day(selected, prior_days):
@@ -283,27 +249,13 @@ def kpis_for_day(selected, prior_days):
 
 
 def part_histories(day, part_nos):
-    """One cache entry per date, including empty histories for new Parts."""
-    from .production_overview_ct import read_ct_archive, latest_part_histories
-    names = {normalize_part_no(part) for part in part_nos if normalize_part_no(part)}
-    if not names:
-        return {}
-    key = f'injection:ct-history:{VERSION}:{day.isoformat()}'
-    cached = cache.get(key, {})
-    missing = names - cached.keys()
-    if missing:
-        archive = read_ct_archive(day - timedelta(days=HISTORY_WINDOW_DAYS), day - timedelta(days=1),
-            part_nos=missing, include_physical_groups=False, history_limit=10)
-        histories = latest_part_histories(archive['day_part_totals'], missing, before=day, limit=10)
-        fresh = {part: [{'date': point['business_date'], 'ct': point['cycle_time_seconds']}
-                        for point in points] for part, points in histories.items()}
-        # The production cache is process-local. Merge concurrent filter reads
-        # without allocating lock keys or holding a lock during archive queries.
-        with _history_cache_lock:
-            cached.update(cache.get(key, {}))
-            cached.update(fresh)
-            cache.set(key, cached, timeout=HISTORY_CACHE_SECONDS)
-    return {part: cached[part] for part in names}
+    """GET reads persisted history only; missing rows are pending, never decoded."""
+    names = {name: normalize_ct_part_no(name) for name in part_nos if normalize_ct_part_no(name)}
+    saved = dict(InjectionProductionPartHistory.objects.filter(
+        business_date=day, calc_version=VERSION, part_no__in=set(names.values()),
+    ).values_list('part_no', 'points')) if names else {}
+    return ({name: saved.get(normalized, []) for name, normalized in names.items()},
+            sorted(name for name, normalized in names.items() if normalized not in saved))
 
 
 def get_production_overview(day, machine_no=None):
@@ -341,9 +293,9 @@ def _build_production_overview(day, machine_no=None):
     for d in ordered[-14:]:
         t = totals(d['machines'])
         trend.append({key: d[key] for key in ('date', 'is_closed')} | {key: t[key] for key in ('planned_qty', 'observed_qty', 'achievement', 'utilization')})
-    histories = part_histories(day, parts)
+    histories, history_pending = part_histories(day, parts)
     return dict(schema_version=VERSION, generated_at=timezone.now().isoformat(),
         scope={key: selected[key] for key in ('date', 'is_closed', 'reference_time', 'time_progress_rate')} |
               dict(machine_no=machine_no, comparison_dates=comparison_dates, history_scope=HISTORY_SCOPE),
         machine_options=[dict(machine_no=n, machine_name=f'{tonnage}-{n}') for n, tonnage in MACHINE_TONNAGE.items()],
-        page_kpis=kpis, trend=trend, machines=selected['machines'], part_histories=histories)
+        page_kpis=kpis, trend=trend, machines=selected['machines'], part_histories=histories, history_pending=history_pending)

@@ -41,7 +41,9 @@ export default function InjectionProductionOverview({ data, onDateChange, onRefr
   const visibleRows = groups.flatMap(group => group.visible);
   const visibleParts = [...new Set(visibleRows.map(row => row.part_no))];
   const scale = chooseHistoryScale(visibleParts.map(part => (data.part_histories[part] ?? []).map(point => normalizeHistoryValue(point.ct, 'positive'))));
+  const pendingHistories = new Set(data.history_pending ?? []);
   const detailHistory = detail ? data.part_histories[detail.part_no] ?? [] : [];
+  const detailPending = detail !== null && pendingHistories.has(detail.part_no);
   const detailDeviation = buildHistoryDeviation(detailHistory.map(point => normalizeHistoryValue(point.ct, 'positive')), scale);
   const statusText: Record<InjectionOverviewRowStatus, string> = {
     complete: tx('완료', '完成'), running: tx('진행', '进行'), waiting: tx('대기', '等待'),
@@ -51,6 +53,13 @@ export default function InjectionProductionOverview({ data, onDateChange, onRefr
   const issueLabel = data.scope.is_closed ? tx('미달', '未达') : tx('지연', '进度落后');
   const reasonLabel = (code: string) => injectionDowntimeReasonLabels[code as keyof typeof injectionDowntimeReasonLabels]?.[lang] ?? code;
   const historyPeriod = tx('최근 120일 중 최근 10회', '最近120天内最近10次');
+  const historyPendingLabel = tx('이력 준비 중', '历史记录准备中');
+  const standardTitle = (source: InjectionOverviewRow['standard_source']) => {
+    if (source === 'machine_part_registered') return tx('등록값(승인 전)', '登记值（待审批）');
+    if (source === 'part_fallback_approved' || source === 'part_fallback') return tx('동일 Part의 다른 설비 승인 기준', '同品号其他设备的已审批基准');
+    if (source === 'machine_part_approved' || source === 'machine_part') return tx('동일 설비 · Part 승인 기준', '同设备、品号的已审批基准');
+    return undefined;
+  };
   return <div className="ipo-overview">
     <InjectionProductionKpis data={data} attentionOnly={attentionOnly} onAttentionToggle={() => setAttentionOnly(!attentionOnly)} />
     <InjectionProductionTrend points={data.trend} onDateChange={onDateChange} />
@@ -71,10 +80,10 @@ export default function InjectionProductionOverview({ data, onDateChange, onRefr
             <td data-label={tx('모델', '型号')} className="model-column" title={row.model_name ?? ''}>{row.model_name || '—'}</td><td data-label="Cavity" className="cavity-column">{number(row.cavity, lang)}</td>
             <td data-label={tx('계획', '计划')}>{number(row.planned_qty, lang)}</td><td data-label={tx('관측 실적', '观测实绩')} className="actual-cell">{number(row.observed_qty, lang)}</td>
             <td data-label={tx('달성률', '达成率')}><div className={`ipo-achievement ${row.status === 'shortfall' || row.status === 'delayed' ? 'warn' : ''}`}><span><i style={{ width: `${Math.max(0, Math.min(100, row.achievement ?? 0))}%` }} /></span><b>{number(row.achievement, lang, 1)}{row.achievement === null ? '' : '%'}</b></div></td>
-            <td data-label={tx('기준 C/T', '基准C/T')} title={row.standard_source === 'part_fallback' ? tx('동일 Part의 다른 설비 승인 기준', '同品号其他设备的已审批基准') : undefined}><span>{number(row.standard_ct, lang, 1)}<span className="ipo-unit">{row.standard_ct === null ? '' : 's'}</span></span></td>
+            <td data-label={tx('기준 C/T', '基准C/T')} title={standardTitle(row.standard_source)}><span>{number(row.standard_ct, lang, 1)}<span className="ipo-unit">{row.standard_ct === null ? '' : 's'}</span></span></td>
             <td data-label={tx('실측 C/T', '实测C/T')} className="ct-cell"><span>{number(row.actual_ct, lang, 1)}<span className="ipo-unit">{row.actual_ct === null ? '' : 's'}</span></span><small title={tx('기준 C/T 대비', '与基准C/T相比')} className={row.ct_delta_pct !== null && row.ct_delta_pct >= 5 ? 'warn' : row.ct_delta_pct !== null && row.ct_delta_pct <= -5 ? 'good' : ''}>{row.ct_delta_pct === null ? '' : formatHistoryDelta(row.ct_delta_pct)}</small></td>
             <td data-label={tx('상태', '状态')} className="status-cell"><span className={`ipo-status ${row.status}`}>{statusText[row.status]}</span></td>
-            <td className="history-cell" data-label={tx('최근 10회 C/T', '最近10次C/T')}><HistoryDeviationSparkline partNo={row.part_no} points={(data.part_histories[row.part_no] ?? []).map(point => ({ id: point.date, date: point.date, contextLabel: tx('동일 Part · 설비 통합', '同品号 · 汇总各设备'), value: point.ct }))} scale={scale} lang={lang} onOpen={() => setDetail(row)} metricLabel={tx('실측 C/T', '实测C/T')} unit="s" colorDirection="lower-is-better" valuePolicy="positive" periodLabel={historyPeriod} directionLabel={tx('위: 느려짐 · 아래: 빨라짐', '上：变慢 · 下：变快')} /></td>
+            <td className="history-cell" data-label={tx('최근 10회 C/T', '最近10次C/T')}>{pendingHistories.has(row.part_no) ? <button type="button" className="assembly-row-spark" aria-haspopup="dialog" aria-label={`${row.part_no} · ${historyPendingLabel}`} onClick={() => setDetail(row)}><span className="assembly-spark-pending">{historyPendingLabel}</span></button> : <HistoryDeviationSparkline partNo={row.part_no} points={(data.part_histories[row.part_no] ?? []).map(point => ({ id: point.date, date: point.date, contextLabel: tx('동일 Part · 설비 통합', '同品号 · 汇总各设备'), value: point.ct }))} scale={scale} lang={lang} onOpen={() => setDetail(row)} metricLabel={tx('실측 C/T', '实测C/T')} unit="s" colorDirection="lower-is-better" valuePolicy="positive" periodLabel={historyPeriod} directionLabel={tx('위: 느려짐 · 아래: 빨라짐', '上：变慢 · 下：变快')} />}</td>
           </tr>)}
           {!group.rows.length && <tr className="ipo-unplanned"><td colSpan={compactColumns ? 9 : 11}>{tx('등록된 생산계획이 없습니다.', '暂无已登记的生产计划。')}</td></tr>}
         </tbody>)}
@@ -83,8 +92,8 @@ export default function InjectionProductionOverview({ data, onDateChange, onRefr
       <div className="ipo-records-foot"><span>{visibleRows.length}{tx('개 계획', '个计划')} · {groups.length}{tx('대', '台')}</span><span>{tx('중앙선 = 실측 C/T 전체 평균 · 위: 느려짐 / 아래: 빨라짐 · 과거 → 최신 · Δ = 최근값 / 전체 평균 − 1', '中线 = 实测C/T整体均值 · 上：变慢 / 下：变快 · 早期 → 最新 · Δ = 最近值 / 整体均值 − 1')}</span></div>
     </section>
     <dialog ref={dialogRef} className="ipo-detail" aria-labelledby="ipo-detail-title" onCancel={() => setDetail(null)} onClick={event => { if (event.target === event.currentTarget) setDetail(null); }}><header><div><small>{tx('Part 생산 이력', '品号生产记录')}</small><h2 id="ipo-detail-title">{detail?.part_no}</h2></div><button type="button" aria-label={tx('분석 닫기', '关闭分析')} onClick={() => setDetail(null)}><X size={20} /></button></header>
-      <p>{data.scope.date} {tx('이전 120일 중 최근', '之前120天内最近')} {detailHistory.length}{tx('개 생산일 · 설비 통합 · 실측 C/T 전체 평균', '个生产日 · 汇总各设备 · 实测C/T整体均值')} {number(detailDeviation.average, lang, 1)}{detailDeviation.average === null ? '' : 's'}</p>
-      {detailHistory.length ? <table><thead><tr><th>{tx('생산일', '生产日')}</th><th>{tx('실측 C/T', '实测C/T')}</th><th>{tx('전체 평균 대비', '整体均值偏差')}</th></tr></thead><tbody>{detailHistory.map((point, index) => { const deviation = detailDeviation.points[index].deviation; return <tr key={point.date}><td>{point.date}</td><td>{number(normalizeHistoryValue(point.ct, 'positive'), lang, 1)}{normalizeHistoryValue(point.ct, 'positive') === null ? '' : 's'}</td><td className={deviation === null || Math.abs(deviation) < .05 ? 'neutral' : deviation > 0 ? 'warn' : 'good'}>{formatHistoryDelta(deviation)}</td></tr>; })}</tbody></table> : <p className="ipo-detail-empty">{tx('선택일 이전 120일 안에 생산 이력이 없습니다.', '所选日期之前120天内暂无生产记录。')}</p>}
+      {detailPending ? <p>{data.scope.date} · {historyPeriod}</p> : <p>{data.scope.date} {tx('이전 120일 중 최근', '之前120天内最近')} {detailHistory.length}{tx('개 생산일 · 설비 통합 · 실측 C/T 전체 평균', '个生产日 · 汇总各设备 · 实测C/T整体均值')} {number(detailDeviation.average, lang, 1)}{detailDeviation.average === null ? '' : 's'}</p>}
+      {detailPending ? <p className="ipo-detail-empty">{historyPendingLabel}</p> : detailHistory.length ? <table><thead><tr><th>{tx('생산일', '生产日')}</th><th>{tx('실측 C/T', '实测C/T')}</th><th>{tx('전체 평균 대비', '整体均值偏差')}</th></tr></thead><tbody>{detailHistory.map((point, index) => { const deviation = detailDeviation.points[index].deviation; return <tr key={point.date}><td>{point.date}</td><td>{number(normalizeHistoryValue(point.ct, 'positive'), lang, 1)}{normalizeHistoryValue(point.ct, 'positive') === null ? '' : 's'}</td><td className={deviation === null || Math.abs(deviation) < .05 ? 'neutral' : deviation > 0 ? 'warn' : 'good'}>{formatHistoryDelta(deviation)}</td></tr>; })}</tbody></table> : <p className="ipo-detail-empty">{tx('선택일 이전 120일 안에 생산 이력이 없습니다.', '所选日期之前120天内暂无生产记录。')}</p>}
     </dialog>
   </div>;
 }

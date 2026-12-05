@@ -7,7 +7,8 @@ from collections import defaultdict
 from itertools import groupby
 import math
 
-from production.cavity import build_cavity_plan_groups, normalize_part_no
+from production.cavity import build_cavity_plan_groups, normalize_part_no as normalize_plan_part_no
+from .production_overview_identity import normalize_ct_part_no as normalize_part_no
 
 from .cycle_time_codec import unpack
 from .models import InjectionCycleTimeBucket
@@ -45,7 +46,7 @@ def _finish(target):
 def _occurrence_map(payload):
     """Rebuild the archived grouping, including repeated A/B LOT occurrences."""
     plans = payload.get('source_plan_snapshots') or []
-    cavity_map = {normalize_part_no(plan.get('part_no')): plan['cavity']
+    cavity_map = {normalize_plan_part_no(plan.get('part_no')): plan['cavity']
                   for plan in plans if isinstance(plan.get('cavity'), dict)}
     identities, source_ids = {}, {}
     for index, group in enumerate(build_cavity_plan_groups(plans, cavity_map)):
