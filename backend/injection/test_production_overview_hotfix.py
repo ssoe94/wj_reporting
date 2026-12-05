@@ -11,11 +11,12 @@ from django.test.utils import CaptureQueriesContext
 from production.ai_metrics import business_range
 from production.models import ProductionPlan
 from .models import (CycleTimeSetup, InjectionMonitoringRecord, InjectionMonitoringRollup,
-                     InjectionProductionDay, InjectionProductionPartDay, InjectionProductionPartHistory)
-from .production_overview import HISTORY_WINDOW_DAYS, VERSION, calculate_day, get_production_overview, select_standard
+                     InjectionProductionPartHistory)
+from .production_overview import calculate_day, get_production_overview
+from .production_overview_constants import HISTORY_VERSION, HISTORY_WINDOW_DAYS
 from .production_overview_ct import read_ct_archive
 from .production_overview_history import HISTORY_PARTS_PER_RUN, refresh_part_histories
-from .production_overview_identity import normalize_ct_part_no
+from .production_overview_identity import normalize_ct_part_no, normalize_history_part_no
 from .production_overview_snapshot import refresh_day, run_after_collection
 from . import test_production_overview_ct as fixtures
 
@@ -48,30 +49,23 @@ class ProductionOverviewHotfixTests(TestCase):
         setup.refresh_from_db()
         return setup
 
-    def test_registered_latest_exact_machine_excludes_rejected_future_and_uses_final_value(self):
+    def test_registered_and_approved_ct_are_not_read_as_overview_baselines(self):
         self.plan()
-        self.setup_ct(seconds=10)
-        chosen = self.setup_ct('PART-A(1#)', status='TESTING', seconds=20, setup_at=START+timedelta(hours=1))
-        CycleTimeSetup.objects.filter(pk=chosen.pk).update(mean_cycle_time=33, standard_cycle_time=31)
-        self.setup_ct(status='REJECTED', seconds=80, setup_at=START+timedelta(hours=2))
-        self.setup_ct(seconds=90, setup_at=END)
-        self.setup_ct(machine=2, seconds=99, setup_at=START+timedelta(hours=3))
-        row = calculate_day(DAY)['machines'][0]['rows'][0]
-        self.assertEqual((row['standard_ct'], row['standard_setup_id'], row['standard_source']),
-                         (33, chosen.pk, 'machine_part_registered'))
-
-    def test_approved_priority_asof_boundary_and_other_machine_fallback(self):
-        registered = self.setup_ct(setup_at=START+timedelta(hours=3), seconds=90)
-        approved = self.setup_ct(status='APPROVED', seconds=30, approved_at=START)
-        future_approval = self.setup_ct(status='APPROVED', seconds=99, approved_at=END)
-        self.assertEqual(select_standard([registered, approved, future_approval], 1, 'PART-A', END)['standard_setup_id'], approved.pk)
-        fallback = select_standard([registered, approved], 2, 'PART-A', END)
-        self.assertEqual(fallback['standard_source'], 'part_fallback_approved')
-        self.assertIsNone(select_standard([registered], 2, 'PART-A', END)['standard_ct'])
+        self.setup_ct(seconds=30)
+        self.setup_ct(status='APPROVED', seconds=50, approved_at=START)
+        with CaptureQueriesContext(connection) as queries:
+            row = calculate_day(DAY)['machines'][0]['rows'][0]
+        self.assertEqual((row['standard_ct'], row['standard_sample_count'], row['standard_setup_id']),
+                         (None, 0, None))
+        self.assertEqual(row['standard_source'], 'part_recent_20')
+        self.assertFalse(any('cycletimesetup' in query['sql'].lower() for query in queries))
 
     def test_tail_normalization_matches_plan_row_archive_and_standard_without_reallocation(self):
         self.plan('ACQ30776309')
-        self.setup_ct('ACQ30776309(1#)', seconds=30)
+        InjectionProductionPartHistory.objects.create(business_date=DAY, part_no='ACQ30776309',
+            calc_version=HISTORY_VERSION, baseline_ct=30, baseline_sample_count=20,
+            points=[dict(date=(DAY-timedelta(days=offset)).isoformat(), ct=30,
+                         positive_interval_seconds=300, accepted_shots=10) for offset in range(20, 0, -1)])
         self.bucket([self.part('ACQ30776309(1#)', seconds=600, shots=20)])
         InjectionMonitoringRecord.objects.create(machine_name='1호기', device_code='DEV-1', timestamp=START, capacity=0)
         InjectionMonitoringRecord.objects.create(machine_name='1호기', device_code='DEV-1', timestamp=START+timedelta(minutes=2), capacity=10)
@@ -91,19 +85,6 @@ class ProductionOverviewHotfixTests(TestCase):
         self.assertEqual(result['physical_groups'][0]['shot_count'], 10)
         self.assertEqual({m['part_no'] for m in result['physical_groups'][0]['members']}, {'PART-A', 'PART-B'})
 
-    def test_snapshot_upgrade_initializes_only_previously_missing_standard_then_freezes(self):
-        self.plan()
-        refresh_day(DAY)
-        InjectionProductionDay.objects.filter(business_date=DAY).update(calc_version='injection-overview-v1')
-        chosen = self.setup_ct(seconds=30)
-        refresh_day(DAY)
-        row = InjectionProductionPartDay.objects.get()
-        self.assertEqual((row.standard_ct, row.standard_setup_id), (30, chosen.pk))
-        self.setup_ct(status='APPROVED', seconds=80, approved_at=START)
-        refresh_day(DAY, force=True)
-        row = InjectionProductionPartDay.objects.get()
-        self.assertEqual((row.standard_ct, row.standard_setup_id, row.standard_source), (30, chosen.pk, 'machine_part_registered'))
-
     def test_raw_interval_utilization_ignores_corrupt_rollup_and_roundtrips_mart(self):
         self.plan()
         for minute in range(0, 61, 2):
@@ -115,6 +96,7 @@ class ProductionOverviewHotfixTests(TestCase):
             calculated = calculate_day(DAY)['machines'][0]
         self.assertEqual((calculated['observed_minutes'], calculated['active_minutes'], calculated['utilization']), (60, 30, 50))
         self.assertFalse(any('injectionmonitoringrollup' in q['sql'].lower() for q in queries))
+        refresh_part_histories()
         refresh_day(DAY)
         response = get_production_overview(DAY)
         self.assertEqual(response['machines'][0]['utilization'], 50)
@@ -123,6 +105,7 @@ class ProductionOverviewHotfixTests(TestCase):
 
     def test_old_raw_day_stays_unknown_in_persisted_mart(self):
         self.plan()
+        refresh_part_histories()
         with patch('django.utils.timezone.now', return_value=END+timedelta(days=8)):
             refresh_day(DAY)
             response = get_production_overview(DAY)
@@ -132,19 +115,20 @@ class ProductionOverviewHotfixTests(TestCase):
         self.assertIsNone(machine['utilization'])
         self.assertIsNone(response['page_kpis']['utilization']['value'])
 
-    def test_history_cron_has_120_day_lower_bound_latest_ten_and_empty_is_complete(self):
+    def test_history_cron_has_120_day_lower_bound_and_short_history_is_complete(self):
         self.plan(); self.plan('NEW-PART', sequence=11)
         oldest = DAY-timedelta(days=HISTORY_WINDOW_DAYS)
         for date in (oldest-timedelta(days=1), oldest, DAY-timedelta(days=1), DAY):
             self.bucket([self.part()], day=date, packed=True)
         with CaptureQueriesContext(connection) as queries:
             result = refresh_part_histories()
-        self.assertEqual(result, [dict(date=DAY.isoformat(), parts=2, calc_version=VERSION)])
+        self.assertEqual(result, [dict(date=DAY.isoformat(), parts=2, calc_version=HISTORY_VERSION)])
         archive_sql = [q['sql'] for q in queries if 'injectioncycletimebucket' in q['sql'].lower()]
         self.assertEqual(len(archive_sql), 1)
         self.assertIn(f'"business_date" >= \'{oldest.isoformat()}\'', archive_sql[0])
         self.assertEqual(InjectionProductionPartHistory.objects.get(part_no='PART-A').points,
-            [{'date': oldest.isoformat(), 'ct': 60}, {'date': (DAY-timedelta(days=1)).isoformat(), 'ct': 60}])
+            [dict(date=date.isoformat(), ct=60, positive_interval_seconds=600, accepted_shots=10)
+             for date in (oldest, DAY-timedelta(days=1))])
         self.assertEqual(InjectionProductionPartHistory.objects.get(part_no='NEW-PART').points, [])
         with patch('injection.production_overview_history.read_ct_archive', side_effect=AssertionError('No repeat scan')):
             self.assertEqual(refresh_part_histories(), [])
@@ -170,7 +154,16 @@ class ProductionOverviewHotfixTests(TestCase):
         self.assertEqual(refresh_part_histories(now=END+timedelta(minutes=9)), [])
         self.assertEqual(refresh_part_histories()[0]['parts'], 1)
         self.assertEqual(InjectionProductionPartHistory.objects.count(), 1)
-        self.assertEqual(InjectionProductionPartHistory.objects.get().calc_version, VERSION)
+        self.assertEqual(InjectionProductionPartHistory.objects.get().calc_version, HISTORY_VERSION)
+
+    def test_history_cron_excludes_placeholders_before_archive_lookup(self):
+        for index, name in enumerate(('-', '', '   ', '…', '---', '(1#)')):
+            self.plan(name, sequence=index)
+        with patch('injection.production_overview_history.read_ct_archive', side_effect=AssertionError('No placeholder archive scan')):
+            self.assertEqual(refresh_part_histories(), [])
+        self.assertFalse(InjectionProductionPartHistory.objects.exists())
+        self.assertEqual(normalize_history_part_no('부품(2#)'), '부품')
+        self.assertEqual(normalize_history_part_no('配件(3#)'), '配件')
 
     def test_failed_history_has_no_partial_write_and_does_not_change_collector_result(self):
         self.plan()

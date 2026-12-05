@@ -16,9 +16,11 @@ from rest_framework.test import APIClient
 
 from production.ai_metrics import business_range
 from production.models import InjectionDowntimeConfirmation, ProductionPlan
-from .models import (CycleTimeSetup, InjectionCycleTimeBucket, InjectionMonitoringRecord, InjectionMonitoringRollup,
-                     InjectionProductionDay, InjectionProductionMachineDay, InjectionProductionPartDay)
-from .production_overview import VERSION, calculate_day, get_production_overview
+from .models import (InjectionCycleTimeBucket, InjectionMonitoringRecord, InjectionMonitoringRollup,
+                     InjectionProductionDay, InjectionProductionMachineDay, InjectionProductionPartDay,
+                     InjectionProductionPartHistory)
+from .production_overview import HISTORY_VERSION, VERSION, calculate_day, get_production_overview
+from .production_overview_identity import normalize_history_part_no
 from .production_overview_snapshot import refresh_day, refresh_due_days, run_after_collection
 
 DAY = date(2026, 12, 3)
@@ -36,16 +38,17 @@ class ProductionOverviewPersistenceTests(TestCase):
         self.now_patch.start()
         self.addCleanup(self.now_patch.stop)
 
-    def plan(self, part='P-A', machine=1, sequence=0, qty=100):
+    def plan(self, part='P-A', machine=1, sequence=0, qty=100, prepared=True):
+        if prepared:
+            InjectionProductionPartHistory.objects.get_or_create(business_date=DAY,
+                part_no=normalize_history_part_no(part), defaults={'calc_version': HISTORY_VERSION})
         return ProductionPlan.objects.create(plan_date=DAY, plan_type='injection', machine_name=f'850T-{machine}',
             part_no=part, sequence=sequence, planned_quantity=qty, model_name='MODEL', lot_no='LOT')
 
-    def setup_ct(self, machine=1, part='P-A', seconds=30, stamp=None):
-        setup = CycleTimeSetup.objects.create(machine_no=machine, part_no=part, target_cycle_time=seconds,
-            status='APPROVED', approved_at=stamp or START, setup_by=self.user)
-        CycleTimeSetup.objects.filter(pk=setup.pk).update(setup_date=START)
-        setup.refresh_from_db()
-        return setup
+    def baseline(self, part='P-A', seconds=30, count=20):
+        return InjectionProductionPartHistory.objects.update_or_create(business_date=DAY,
+            part_no=normalize_history_part_no(part), defaults={'calc_version': HISTORY_VERSION,
+                'baseline_ct': seconds, 'baseline_sample_count': count})[0]
 
     def sample(self, machine=1, count=80):
         InjectionMonitoringRecord.objects.create(machine_name=f'{machine}호기', device_code=f'D-{machine}', timestamp=START, capacity=0)
@@ -53,27 +56,26 @@ class ProductionOverviewPersistenceTests(TestCase):
         InjectionMonitoringRollup.objects.create(machine_name=f'{machine}호기', device_code=f'D-{machine}',
             bucket_start=START, bucket_minutes=5, sample_count=2, active_minutes=4)
 
-    def test_asof_exact_fallback_and_null(self):
-        self.plan(); self.plan('P-B', sequence=1); self.plan('P-C', sequence=2)
-        chosen = self.setup_ct(seconds=30)
-        self.setup_ct(seconds=40, stamp=END)  # Strictly before business end only.
-        self.setup_ct(machine=2, seconds=35, stamp=START + timedelta(hours=1))
-        fallback = self.setup_ct(machine=2, part='P-B', seconds=60)
-        rows = calculate_day(DAY)['machines'][0]['rows']
-        self.assertEqual((rows[0]['standard_ct'], rows[0]['standard_setup_id'], rows[0]['standard_source']), (30, chosen.pk, 'machine_part_approved'))
-        self.assertEqual((rows[1]['standard_setup_id'], rows[1]['standard_source']), (fallback.pk, 'part_fallback_approved'))
-        self.assertIsNone(rows[2]['standard_ct'])
+    def test_baseline_is_exact_part_across_machines_with_actual_sample_count(self):
+        self.plan(); self.plan('P-B', sequence=1); self.plan('P-A(1#)', machine=2)
+        self.baseline(seconds=30, count=12)
+        machines = calculate_day(DAY)['machines']
+        for row in (machines[0]['rows'][0], machines[1]['rows'][0]):
+            self.assertEqual((row['standard_ct'], row['standard_sample_count'], row['standard_source']),
+                             (30, 12, 'part_recent_20'))
+            self.assertIsNone(row['standard_setup_id'])
+        self.assertIsNone(machines[0]['rows'][1]['standard_ct'])
 
     def test_snapshot_idempotent_and_standard_frozen_across_recalculation(self):
-        self.plan(); self.sample(); chosen = self.setup_ct()
+        self.plan(); self.sample(); self.baseline(count=12)
         self.assertEqual(refresh_day(DAY)['status'], 'refreshed')
         self.assertEqual(refresh_day(DAY)['status'], 'unchanged')
-        self.setup_ct(seconds=70, stamp=START + timedelta(hours=1))
+        self.baseline(seconds=70, count=20)
         refresh_day(DAY, force=True)
         self.assertEqual(InjectionProductionDay.objects.count(), 1)
         self.assertEqual(InjectionProductionMachineDay.objects.count(), 1)
         row = InjectionProductionPartDay.objects.get()
-        self.assertEqual((row.standard_ct, row.standard_setup_id), (30, chosen.pk))
+        self.assertEqual((row.standard_ct, row.standard_sample_count, row.standard_source), (30, 12, 'part_recent_20'))
         self.assertEqual(row.status, 'shortfall')
         self.assertEqual(row.observed_qty, 80)
 
@@ -130,7 +132,7 @@ class ProductionOverviewPersistenceTests(TestCase):
         self.assertEqual(InjectionProductionDay.objects.count(), 0)
 
     def test_closed_get_uses_only_saved_actual_and_standard(self):
-        self.plan(); self.sample(); self.setup_ct(); refresh_day(DAY)
+        self.plan(); self.sample(); self.baseline(); refresh_day(DAY)
         InjectionMonitoringRecord.objects.all().delete()
         ProductionPlan.objects.all().delete()
         with patch('injection.production_overview.get_injection_summary', side_effect=AssertionError('Closed reads must use mart')):
@@ -168,7 +170,7 @@ class ProductionOverviewPersistenceTests(TestCase):
 
     def test_common_mould_efficiency_counts_physical_seconds_and_shots_once(self):
         a = self.plan('P-A', sequence=0); b = self.plan('P-B', sequence=1)
-        self.sample(); self.setup_ct(part='P-A', seconds=30); self.setup_ct(part='P-B', seconds=40)
+        self.sample(); self.baseline(part='P-A', seconds=30); self.baseline(part='P-B', seconds=40)
         archive = {'row_totals': {(DAY, 1, p.part_no, 'LOT', p.sequence):
             {'positive_interval_seconds': 500, 'shot_count': 10} for p in (a, b)},
             'physical_groups': [{'business_date': DAY, 'machine_number': 1, 'positive_interval_seconds': 500,
@@ -180,7 +182,7 @@ class ProductionOverviewPersistenceTests(TestCase):
         self.assertEqual(machine['efficiency_observed_seconds'], 500)
 
     def test_backfill_dry_run_reads_sources_reports_counts_and_never_writes(self):
-        self.plan(); self.sample(); self.setup_ct()
+        self.plan(); self.sample(); self.baseline()
         self.plan('P-B', machine=2)
         output = StringIO()
         with patch('injection.management.commands.backfill_injection_production_overview.refresh_day') as save:
@@ -213,7 +215,7 @@ class ProductionOverviewPersistenceTests(TestCase):
         save.assert_not_called()
 
     def test_backfill_apply_is_the_only_write_path(self):
-        self.plan(); self.sample(); self.setup_ct()
+        self.plan(); self.sample(); self.baseline()
         output = StringIO()
         call_command('backfill_injection_production_overview', start=DAY.isoformat(), end=DAY.isoformat(), apply=True, stdout=output)
         self.assertEqual(json.loads(output.getvalue())['status'], 'refreshed')
@@ -302,3 +304,73 @@ class ProductionOverviewPersistenceTests(TestCase):
         self.assertLessEqual(len(queries), 25)
         json.dumps(result, allow_nan=False)
         print(f'OVERVIEW_QUERY_BUDGET closed={len(queries)}')
+
+    def test_missing_history_defers_but_confirmed_short_history_freezes_null(self):
+        self.plan(prepared=False)
+        self.assertEqual(refresh_day(DAY)['status'], 'history_pending')
+        self.assertFalse(InjectionProductionDay.objects.exists())
+        self.baseline(seconds=None, count=4)
+        self.assertEqual(refresh_day(DAY)['status'], 'refreshed')
+        self.baseline(seconds=30, count=20)
+        refresh_day(DAY, force=True)
+        row = InjectionProductionPartDay.objects.get()
+        self.assertEqual((row.standard_ct, row.standard_sample_count, row.standard_source),
+                         (None, 4, 'part_recent_20'))
+
+    def test_transition_replaces_legacy_once_and_preserves_new_baseline_on_later_version(self):
+        self.plan(); self.baseline(seconds=30, count=12); refresh_day(DAY)
+        InjectionProductionDay.objects.update(calc_version='injection-overview-v2')
+        InjectionProductionPartDay.objects.update(standard_ct=99, standard_sample_count=0,
+            standard_source='machine_part_registered', standard_setup_id=123)
+        self.baseline(seconds=60, count=7)
+        self.assertEqual(refresh_day(DAY)['status'], 'refreshed')
+        row = InjectionProductionPartDay.objects.get()
+        self.assertEqual((row.standard_ct, row.standard_sample_count, row.standard_source, row.standard_setup_id),
+                         (60, 7, 'part_recent_20', None))
+        self.baseline(seconds=90, count=20)
+        with patch('injection.production_overview_snapshot.VERSION', 'injection-overview-v4'):
+            refresh_day(DAY)
+        row = InjectionProductionPartDay.objects.get()
+        self.assertEqual((row.standard_ct, row.standard_sample_count), (60, 7))
+
+    def test_transition_does_not_replace_old_mart_until_new_history_is_ready(self):
+        self.plan(); self.baseline(seconds=30); refresh_day(DAY)
+        InjectionProductionDay.objects.update(calc_version='injection-overview-v2')
+        InjectionProductionPartDay.objects.update(standard_ct=99, standard_source='machine_part_registered')
+        InjectionProductionPartHistory.objects.update(calc_version='injection-overview-v2')
+        self.assertEqual(refresh_day(DAY)['status'], 'history_pending')
+        self.assertEqual(InjectionProductionPartDay.objects.get().standard_ct, 99)
+        self.assertEqual(InjectionProductionDay.objects.get().calc_version, 'injection-overview-v2')
+        self.baseline(seconds=40, count=5)
+        refresh_day(DAY)
+        self.assertEqual(InjectionProductionPartDay.objects.get().standard_ct, 40)
+
+    def test_ct_version_upgrade_keeps_verified_raw_utilization_in_unrefreshed_dates(self):
+        self.plan(); refresh_day(DAY)
+        InjectionProductionMachineDay.objects.update(calc_version='injection-overview-v2',
+            observed_minutes=100, active_minutes=70, source={'state': 'stopped', 'utilization_available': True})
+        self.assertEqual(get_production_overview(DAY)['machines'][0]['utilization'], 70)
+        InjectionProductionMachineDay.objects.update(calc_version='injection-overview-v1', source={})
+        self.assertIsNone(get_production_overview(DAY)['machines'][0]['utilization'])
+
+    def test_later_contract_upgrade_does_not_repeat_legacy_reset(self):
+        self.plan(); self.baseline(seconds=30); refresh_day(DAY)
+        InjectionProductionPartDay.objects.update(standard_ct=99, standard_source='machine_part_registered')
+        with patch('injection.production_overview_snapshot.VERSION', 'injection-overview-v4'):
+            refresh_day(DAY)
+        self.assertEqual(InjectionProductionPartDay.objects.get().standard_ct, 99)
+
+    def test_cron_prepares_history_before_mart_and_defers_incomplete_forty_part_batch(self):
+        for index in range(41):
+            self.plan(f'PART-{index:02d}', sequence=index, prepared=False)
+        first = run_after_collection()
+        self.assertEqual(next(row['status'] for row in first if row['date'] == DAY.isoformat()), 'history_pending')
+        self.assertEqual(InjectionProductionPartHistory.objects.count(), 40)
+        self.assertFalse(InjectionProductionDay.objects.filter(business_date=DAY).exists())
+        second = run_after_collection()
+        self.assertEqual(next(row['status'] for row in second if row['date'] == DAY.isoformat()), 'refreshed')
+        self.assertEqual(InjectionProductionPartHistory.objects.count(), 41)
+        self.assertEqual(InjectionProductionPartDay.objects.filter(standard_source='part_recent_20').count(), 41)
+        with patch('injection.production_overview_history.read_ct_archive', side_effect=AssertionError('No history recomputation')), patch(
+            'injection.production_overview_ct.read_ct_archive', side_effect=AssertionError('No mart recomputation')):
+            self.assertEqual(run_after_collection(), [])

@@ -54,11 +54,10 @@ export default function InjectionProductionOverview({ data, onDateChange, onRefr
   const reasonLabel = (code: string) => injectionDowntimeReasonLabels[code as keyof typeof injectionDowntimeReasonLabels]?.[lang] ?? code;
   const historyPeriod = tx('최근 120일 중 최근 10회', '最近120天内最近10次');
   const historyPendingLabel = tx('이력 준비 중', '历史记录准备中');
-  const standardTitle = (source: InjectionOverviewRow['standard_source']) => {
-    if (source === 'machine_part_registered') return tx('등록값(승인 전)', '登记值（待审批）');
-    if (source === 'part_fallback_approved' || source === 'part_fallback') return tx('동일 Part의 다른 설비 승인 기준', '同品号其他设备的已审批基准');
-    if (source === 'machine_part_approved' || source === 'machine_part') return tx('동일 설비 · Part 승인 기준', '同设备、品号的已审批基准');
-    return undefined;
+  const standardTitle = (row: InjectionOverviewRow) => {
+    if (row.standard_ct === null) return tx('이력 부족', '历史不足');
+    if (row.standard_source === 'part_recent_20') return tx(`최근 ${row.standard_sample_count}회 평균`, `最近${row.standard_sample_count}次平均`);
+    return tx('이전 기준값', '历史基准值');
   };
   return <div className="ipo-overview">
     <InjectionProductionKpis data={data} attentionOnly={attentionOnly} onAttentionToggle={() => setAttentionOnly(!attentionOnly)} />
@@ -80,8 +79,8 @@ export default function InjectionProductionOverview({ data, onDateChange, onRefr
             <td data-label={tx('모델', '型号')} className="model-column" title={row.model_name ?? ''}>{row.model_name || '—'}</td><td data-label="Cavity" className="cavity-column">{number(row.cavity, lang)}</td>
             <td data-label={tx('계획', '计划')}>{number(row.planned_qty, lang)}</td><td data-label={tx('관측 실적', '观测实绩')} className="actual-cell">{number(row.observed_qty, lang)}</td>
             <td data-label={tx('달성률', '达成率')}><div className={`ipo-achievement ${row.status === 'shortfall' || row.status === 'delayed' ? 'warn' : ''}`}><span><i style={{ width: `${Math.max(0, Math.min(100, row.achievement ?? 0))}%` }} /></span><b>{number(row.achievement, lang, 1)}{row.achievement === null ? '' : '%'}</b></div></td>
-            <td data-label={tx('기준 C/T', '基准C/T')} title={standardTitle(row.standard_source)}><span>{number(row.standard_ct, lang, 1)}<span className="ipo-unit">{row.standard_ct === null ? '' : 's'}</span></span></td>
-            <td data-label={tx('실측 C/T', '实测C/T')} className="ct-cell"><span>{number(row.actual_ct, lang, 1)}<span className="ipo-unit">{row.actual_ct === null ? '' : 's'}</span></span><small title={tx('기준 C/T 대비', '与基准C/T相比')} className={row.ct_delta_pct !== null && row.ct_delta_pct >= 5 ? 'warn' : row.ct_delta_pct !== null && row.ct_delta_pct <= -5 ? 'good' : ''}>{row.ct_delta_pct === null ? '' : formatHistoryDelta(row.ct_delta_pct)}</small></td>
+            <td data-label={tx('기준 C/T', '基准C/T')} title={standardTitle(row)}><span>{number(row.standard_ct, lang, 1)}<span className="ipo-unit">{row.standard_ct === null ? '' : 's'}</span></span></td>
+            <td data-label={tx('실측 C/T', '实测C/T')} className="ct-cell" title={tx('같은 업무일 · 설비 · Part의 실측 평균 (LOT·순번 공통)', '同业务日、设备、品号的实测均值（LOT、顺序共用）')}><span>{number(row.actual_ct, lang, 1)}<span className="ipo-unit">{row.actual_ct === null ? '' : 's'}</span></span><small title={tx('기준 C/T 대비', '与基准C/T相比')} className={row.ct_delta_pct !== null && row.ct_delta_pct >= 5 ? 'warn' : row.ct_delta_pct !== null && row.ct_delta_pct <= -5 ? 'good' : ''}>{row.ct_delta_pct === null ? '' : formatHistoryDelta(row.ct_delta_pct)}</small></td>
             <td data-label={tx('상태', '状态')} className="status-cell"><span className={`ipo-status ${row.status}`}>{statusText[row.status]}</span></td>
             <td className="history-cell" data-label={tx('최근 10회 C/T', '最近10次C/T')}>{pendingHistories.has(row.part_no) ? <button type="button" className="assembly-row-spark" aria-haspopup="dialog" aria-label={`${row.part_no} · ${historyPendingLabel}`} onClick={() => setDetail(row)}><span className="assembly-spark-pending">{historyPendingLabel}</span></button> : <HistoryDeviationSparkline partNo={row.part_no} points={(data.part_histories[row.part_no] ?? []).map(point => ({ id: point.date, date: point.date, contextLabel: tx('동일 Part · 설비 통합', '同品号 · 汇总各设备'), value: point.ct }))} scale={scale} lang={lang} onOpen={() => setDetail(row)} metricLabel={tx('실측 C/T', '实测C/T')} unit="s" colorDirection="lower-is-better" valuePolicy="positive" periodLabel={historyPeriod} directionLabel={tx('위: 느려짐 · 아래: 빨라짐', '上：变慢 · 下：变快')} />}</td>
           </tr>)}

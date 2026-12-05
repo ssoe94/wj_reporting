@@ -103,7 +103,8 @@ jobs:
             injection.test_production_overview_persistence injection.test_production_overview_missing \
             injection.test_production_overview_load_guard \
             injection.test_rollup_window injection.test_production_overview_utilization \
-            injection.test_production_overview_hotfix
+            injection.test_production_overview_hotfix \
+            injection.test_production_overview_ct_matching injection.test_production_overview_baseline
 
       - name: Validate isolated OAuth and existing authentication contracts
         if: steps.scope.outputs.backend_required != 'false'
