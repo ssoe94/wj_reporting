@@ -139,7 +139,9 @@ class HeavyRequestLogMiddleware:
         try:
             elapsed = perf_counter() - started_at
             after = read_rss_mib()
-            if _should_log(before, after, elapsed):
+            # Keep latency/RSS evidence for the overview hotfix even when its
+            # cold database-only request is below the usual heavy threshold.
+            if route == "injection_production_overview" or _should_log(before, after, elapsed):
                 _LOG.info(
                     "heavy_request route=%s method=%s status=%s dt_ms=%.1f rss_before_mib=%s "
                     "rss_after_mib=%s inflight=%d bytes=%s pid=%d",

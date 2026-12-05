@@ -29,7 +29,7 @@ export interface InjectionOverviewRow {
   status: InjectionOverviewRowStatus;
   standard_ct: number | null;
   standard_setup_id: number | null;
-  standard_source: 'machine_part' | 'part_fallback' | null;
+  standard_source: 'machine_part_approved' | 'part_fallback_approved' | 'machine_part_registered' | 'machine_part' | 'part_fallback' | null;
   actual_ct: number | null;
   ct_delta_pct: number | null;
   positive_interval_seconds: number | null;
@@ -40,10 +40,10 @@ export interface InjectionOverviewMachine extends InjectionOverviewMachineOption
   planned_qty: number;
   observed_qty: number | null;
   achievement: number | null;
-  observed_minutes: number;
-  active_minutes: number;
+  observed_minutes: number | null;
+  active_minutes: number | null;
   idle_minutes: number | null;
-  missing_minutes: number;
+  missing_minutes: number | null;
   utilization: number | null;
   top_reasons: Array<{ code: string; minutes: number }>;
   rows: InjectionOverviewRow[];
@@ -78,9 +78,10 @@ export interface InjectionProductionOverview {
     planned_machines: number;
     mes_missing_machines: number;
     idle_minutes: number | null;
-    missing_minutes: number;
+    missing_minutes: number | null;
   };
   trend: InjectionOverviewTrendPoint[];
   machines: InjectionOverviewMachine[];
   part_histories: Record<string, InjectionOverviewHistoryPoint[]>;
+  history_pending: string[];
 }

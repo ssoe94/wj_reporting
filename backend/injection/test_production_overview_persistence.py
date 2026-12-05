@@ -41,8 +41,11 @@ class ProductionOverviewPersistenceTests(TestCase):
             part_no=part, sequence=sequence, planned_quantity=qty, model_name='MODEL', lot_no='LOT')
 
     def setup_ct(self, machine=1, part='P-A', seconds=30, stamp=None):
-        return CycleTimeSetup.objects.create(machine_no=machine, part_no=part, target_cycle_time=seconds,
+        setup = CycleTimeSetup.objects.create(machine_no=machine, part_no=part, target_cycle_time=seconds,
             status='APPROVED', approved_at=stamp or START, setup_by=self.user)
+        CycleTimeSetup.objects.filter(pk=setup.pk).update(setup_date=START)
+        setup.refresh_from_db()
+        return setup
 
     def sample(self, machine=1, count=80):
         InjectionMonitoringRecord.objects.create(machine_name=f'{machine}호기', device_code=f'D-{machine}', timestamp=START, capacity=0)
@@ -57,8 +60,8 @@ class ProductionOverviewPersistenceTests(TestCase):
         self.setup_ct(machine=2, seconds=35, stamp=START + timedelta(hours=1))
         fallback = self.setup_ct(machine=2, part='P-B', seconds=60)
         rows = calculate_day(DAY)['machines'][0]['rows']
-        self.assertEqual((rows[0]['standard_ct'], rows[0]['standard_setup_id'], rows[0]['standard_source']), (30, chosen.pk, 'machine_part'))
-        self.assertEqual((rows[1]['standard_setup_id'], rows[1]['standard_source']), (fallback.pk, 'part_fallback'))
+        self.assertEqual((rows[0]['standard_ct'], rows[0]['standard_setup_id'], rows[0]['standard_source']), (30, chosen.pk, 'machine_part_approved'))
+        self.assertEqual((rows[1]['standard_setup_id'], rows[1]['standard_source']), (fallback.pk, 'part_fallback_approved'))
         self.assertIsNone(rows[2]['standard_ct'])
 
     def test_snapshot_idempotent_and_standard_frozen_across_recalculation(self):

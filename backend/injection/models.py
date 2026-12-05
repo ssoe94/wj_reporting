@@ -8,6 +8,17 @@ from django.db.models.signals import post_save
 from django.dispatch import receiver
 
 
+class InjectionProductionPartHistory(models.Model):
+    """Cron-prepared C/T history; no archive decoding on dashboard GET."""
+    business_date = models.DateField()
+    part_no = models.CharField(max_length=100)
+    points = models.JSONField(default=list)
+    calc_version = models.CharField(max_length=64)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['business_date', 'part_no'], name='inj_history_date_part_unique')]
+
+
 class InjectionProductionDay(models.Model):
     """Closed business-day marker; GET never creates or refreshes it."""
     business_date = models.DateField(unique=True)

@@ -101,7 +101,9 @@ jobs:
             injection.test_board_matrix_profile injection.test_parts_query_loading \
             injection.test_production_overview injection.test_production_overview_ct \
             injection.test_production_overview_persistence injection.test_production_overview_missing \
-            injection.test_production_overview_load_guard
+            injection.test_production_overview_load_guard \
+            injection.test_rollup_window injection.test_production_overview_utilization \
+            injection.test_production_overview_hotfix
 
       - name: Validate isolated OAuth and existing authentication contracts
         if: steps.scope.outputs.backend_required != 'false'

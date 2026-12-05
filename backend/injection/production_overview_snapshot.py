@@ -27,7 +27,10 @@ def refresh_day(day, *, now=None, force=False):
         standards = {}
         if existing:
             for row in InjectionProductionPartDay.objects.filter(machine_day__day=existing):
-                standards[row.plan_id_snapshot] = {name: getattr(row, name) for name in ('standard_ct', 'standard_setup_id', 'standard_source')}
+                # Preserve chosen values. On this contract upgrade only, an old
+                # missing standard may be initialized from the as-of registry.
+                if existing.calc_version == VERSION or row.standard_ct is not None:
+                    standards[row.plan_id_snapshot] = {name: getattr(row, name) for name in ('standard_ct', 'standard_setup_id', 'standard_source')}
         result = calculate_day(day, preserved_standards=standards)
         if not result['is_closed']:
             raise ValueError('Source reference has not closed this business day.')
@@ -39,14 +42,17 @@ def refresh_day(day, *, now=None, force=False):
             values = {name: machine[name] for name in ('machine_no', 'machine_name', 'planned_qty', 'observed_qty',
                 'observed_minutes', 'active_minutes', 'missing_minutes', 'reason_minutes', 'positive_interval_seconds',
                 'accepted_shots', 'standard_weighted_seconds', 'efficiency_observed_seconds')}
+            available = machine['observed_minutes'] is not None
+            for key in ('observed_minutes', 'active_minutes', 'missing_minutes'):
+                values[key] = values[key] if values[key] is not None else 0
             record = InjectionProductionMachineDay.objects.create(day=marker, calc_version=VERSION,
-                                                                   source={'state': machine['state']}, **values)
+                source={'state': machine['state'], 'utilization_available': available}, **values)
             InjectionProductionPartDay.objects.bulk_create([
                 InjectionProductionPartDay(machine_day=record, plan_id_snapshot=row['plan_id'], calc_version=VERSION,
                     **{name: row[name] for name in ('sequence', 'part_no', 'model_name', 'lot_no', 'cavity', 'planned_qty',
                         'observed_qty', 'status', 'standard_ct', 'standard_setup_id', 'standard_source',
                         'positive_interval_seconds', 'accepted_shots')}) for row in machine['rows']])
-        return {'date': day.isoformat(), 'status': 'refreshed', 'machines': len(result['machines'])}
+        return {'date': day.isoformat(), 'status': 'refreshed', 'machines': len(result['machines']), 'calc_version': VERSION}
 
 
 def refresh_due_days(*, now=None):
@@ -75,10 +81,16 @@ def refresh_due_days(*, now=None):
 
 def run_after_collection(*, now=None):
     """Snapshot failure is independent from the collector's success status."""
+    result = None
     try:
         result = refresh_due_days(now=now)
         logger.info('Injection production day mart: %s', result)
-        return result
     except Exception:
         logger.exception('Injection overview refresh deferred; live snapshot is saved.')
-        return None
+    try:
+        from .production_overview_history import refresh_part_histories
+        histories = refresh_part_histories(now=now)
+        logger.info('Injection production part histories: %s', histories)
+    except Exception:
+        logger.exception('Injection history refresh deferred; live snapshot is saved.')
+    return result

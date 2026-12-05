@@ -15,7 +15,6 @@ from .production_overview import (
     row_status,
     select_standard,
     totals,
-    utilization_from_buckets,
 )
 
 
@@ -34,11 +33,6 @@ def machine(planned=100, actual=80, *, number=1, observed=60, active=30,
 def day(value, machines, *, closed=True, progress=100):
     return dict(date=value.isoformat(), machines=machines,
                 is_closed=closed, time_progress_rate=progress)
-
-
-def bucket(offset, *, duration=5, samples=1, active=5):
-    return dict(bucket_start=START + timedelta(minutes=offset), bucket_minutes=duration,
-                sample_count=samples, active_minutes=active)
 
 
 def confirmation(pk, begin, end, reason, *, resolution='confirmed', approved=0):
@@ -77,57 +71,6 @@ class ProductionOverviewStatusTests(SimpleTestCase):
         self.assertEqual(pace_status(100, None), 'no_plan')
 
 
-class ProductionOverviewUtilizationTests(SimpleTestCase):
-    def test_unsampled_buckets_are_missing_not_idle_and_never_add_active_minutes(self):
-        result = utilization_from_buckets(
-            [bucket(0, active=4), bucket(5, samples=0, active=5)],
-            START, START + timedelta(minutes=15), START,
-        )
-        self.assertEqual(result, dict(observed_minutes=5, active_minutes=4,
-                                    missing_minutes=10, idle_minutes=1, utilization=80))
-
-    def test_no_observed_time_has_null_utilization_and_idle(self):
-        result = utilization_from_buckets([bucket(0, samples=0)], START,
-                                          START + timedelta(minutes=5), START)
-        self.assertIsNone(result['utilization'])
-        self.assertIsNone(result['idle_minutes'])
-        self.assertEqual(result['active_minutes'], 0)
-        self.assertEqual(result['missing_minutes'], 5)
-
-    def test_retention_boundary_uses_hourly_before_and_five_minute_after_only(self):
-        cutoff = START + timedelta(minutes=60)
-        evidence = [bucket(0, duration=60, active=30),
-                    bucket(0, active=5),  # Old 5m evidence must not supplement the hourly row.
-                    bucket(60, duration=60, active=60),  # New hourly evidence must not double count.
-                    bucket(60, active=5), bucket(65, active=0)]
-        result = utilization_from_buckets(evidence, START, START + timedelta(minutes=70), cutoff)
-        self.assertEqual(result['observed_minutes'], 70)
-        self.assertEqual(result['active_minutes'], 35)
-        self.assertEqual(result['idle_minutes'], 35)
-        self.assertEqual(result['missing_minutes'], 0)
-        self.assertEqual(result['utilization'], 50)
-
-    def test_duplicate_devices_are_unioned_and_active_is_bounded_by_observed_time(self):
-        evidence = [bucket(0, active=3), bucket(0, active=99),
-                    bucket(5, active=-4), bucket(5, active=2)]
-        result = utilization_from_buckets(evidence, START, START + timedelta(minutes=10), START)
-        self.assertEqual(result['observed_minutes'], 10)
-        self.assertEqual(result['active_minutes'], 7)
-        self.assertEqual(result['utilization'], 70)
-        self.assertLessEqual(result['active_minutes'], result['observed_minutes'])
-        capped = utilization_from_buckets([bucket(0, active=99)], START,
-                                          START + timedelta(minutes=5), START)
-        self.assertEqual(capped['utilization'], 100)
-
-    def test_partial_current_bucket_is_prorated_and_outside_intervals_are_excluded(self):
-        evidence = [bucket(-5), bucket(0, active=4), bucket(5), bucket(0, duration=2)]
-        result = utilization_from_buckets(evidence, START, START + timedelta(minutes=2.5), START)
-        self.assertEqual(result['observed_minutes'], 2.5)
-        self.assertEqual(result['active_minutes'], 2)
-        self.assertEqual(result['idle_minutes'], .5)
-        self.assertEqual(result['utilization'], 80)
-
-
 class ProductionOverviewReasonTests(SimpleTestCase):
     def test_overlapping_confirmations_use_latest_reason_without_double_counting(self):
         evidence = [confirmation(1, -10, 40, 'mould_change', approved=1),
@@ -158,28 +101,28 @@ class ProductionOverviewReasonTests(SimpleTestCase):
 class ProductionOverviewStandardTests(SimpleTestCase):
     def setUp(self):
         self.setups = [
-            SimpleNamespace(pk=1, machine_no=1, part_no='PART-A', approved_at=START, final_cycle_time=40),
-            SimpleNamespace(pk=2, machine_no=1, part_no='PART-A', approved_at=START + timedelta(hours=1), final_cycle_time=42),
-            SimpleNamespace(pk=3, machine_no=2, part_no='PART-A', approved_at=START + timedelta(hours=2), final_cycle_time=50),
-            SimpleNamespace(pk=4, machine_no=1, part_no='PART-A-SUFFIX', approved_at=START + timedelta(hours=3), final_cycle_time=10),
+            SimpleNamespace(status='APPROVED', setup_date=START, pk=1, machine_no=1, part_no='PART-A', approved_at=START, final_cycle_time=40),
+            SimpleNamespace(status='APPROVED', setup_date=START, pk=2, machine_no=1, part_no='PART-A', approved_at=START + timedelta(hours=1), final_cycle_time=42),
+            SimpleNamespace(status='APPROVED', setup_date=START, pk=3, machine_no=2, part_no='PART-A', approved_at=START + timedelta(hours=2), final_cycle_time=50),
+            SimpleNamespace(status='APPROVED', setup_date=START, pk=4, machine_no=1, part_no='PART-A-SUFFIX', approved_at=START + timedelta(hours=3), final_cycle_time=10),
         ]
 
     def test_same_machine_part_latest_beats_newer_other_machine_standard(self):
-        self.assertEqual(select_standard(self.setups, 1, 'PART-A'),
-                         dict(standard_ct=42, standard_setup_id=2, standard_source='machine_part'))
+        self.assertEqual(select_standard(self.setups, 1, 'PART-A', END),
+                         dict(standard_ct=42, standard_setup_id=2, standard_source='machine_part_approved'))
 
     def test_other_machine_fallback_requires_the_exact_part_number(self):
-        self.assertEqual(select_standard(self.setups, 9, 'PART-A'),
-                         dict(standard_ct=50, standard_setup_id=3, standard_source='part_fallback'))
-        self.assertEqual(select_standard(self.setups, 1, 'PART'),
+        self.assertEqual(select_standard(self.setups, 9, 'PART-A', END),
+                         dict(standard_ct=50, standard_setup_id=3, standard_source='part_fallback_approved'))
+        self.assertEqual(select_standard(self.setups, 1, 'PART', END),
                          dict(standard_ct=None, standard_setup_id=None, standard_source=None))
-        self.assertEqual(select_standard([], 1, 'NEW-PART'),
+        self.assertEqual(select_standard([], 1, 'NEW-PART', END),
                          dict(standard_ct=None, standard_setup_id=None, standard_source=None))
 
     def test_equal_approval_times_choose_latest_id_independently_of_input_order(self):
-        newer_id = SimpleNamespace(pk=9, machine_no=1, part_no='PART-A',
+        newer_id = SimpleNamespace(status='APPROVED', setup_date=START, pk=9, machine_no=1, part_no='PART-A',
                                    approved_at=START + timedelta(hours=1), final_cycle_time=44)
-        self.assertEqual(select_standard([newer_id, *self.setups], 1, 'PART-A')['standard_setup_id'], 9)
+        self.assertEqual(select_standard([newer_id, *self.setups], 1, 'PART-A', END)['standard_setup_id'], 9)
 
     def test_row_measured_ct_uses_seconds_over_shots_and_missing_denominators_stay_null(self):
         result = row_metrics(dict(planned_qty=100, observed_qty=80, standard_ct=40,

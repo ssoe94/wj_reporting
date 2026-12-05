@@ -144,14 +144,14 @@ class HeavyRequestLogTests(TestCase):
             HTTP_AUTHORIZATION="Bearer SYNTHETIC-SECRET",
         )
         with (
-            patch.object(heavy_request_log, "read_rss_mib", side_effect=[310, 320]),
+            patch.object(heavy_request_log, "read_rss_mib", side_effect=[150, 150]),
             patch.object(heavy_request_log, "perf_counter", side_effect=[0, 0.125]),
             self.assertLogs("gunicorn.error") as logs,
         ):
             self.assertIs(self.middleware(request), self.response)
         self.assertRegex(logs.output[0],
             r"heavy_request route=injection_production_overview method=GET status=202 "
-            r"dt_ms=125.0 rss_before_mib=310.00 rss_after_mib=320.00 inflight=1 bytes=9 pid=\d+")
+            r"dt_ms=125.0 rss_before_mib=150.00 rss_after_mib=150.00 inflight=1 bytes=9 pid=\d+")
         for sensitive in ("date=", "machine_no=", "2026-12-05", "SYNTHETIC-SECRET", "Bearer"):
             self.assertNotIn(sensitive, logs.output[0])
 

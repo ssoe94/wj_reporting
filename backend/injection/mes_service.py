@@ -1097,13 +1097,16 @@ class MESResourceService:
             logger.info(f"=== Interval snapshot update completed successfully ===")
             logger.info(f"Total records saved: {records_count} / 17 machines")
 
-            rollup_start = target_timestamp - timedelta(minutes=60)
+            snapshot_start = target_timestamp - timedelta(minutes=60)
+            # Rewriting a partial first bucket would erase its earlier output.
+            # An hour boundary covers complete 5/30/60-minute source buckets.
+            rollup_start = self._floor_bucket_start(snapshot_start, 60)
             rollup_end = target_timestamp + timedelta(minutes=1)
             self.upsert_monitoring_rollups(rollup_start, rollup_end, bucket_minutes=5)
             self.upsert_monitoring_rollups(rollup_start, rollup_end, bucket_minutes=30)
             self.upsert_monitoring_rollups(rollup_start, rollup_end, bucket_minutes=60)
             from .cycle_time_history import archive_cycle_time_window
-            archive_cycle_time_window(rollup_start, rollup_end)
+            archive_cycle_time_window(snapshot_start, rollup_end)
             self.compact_monitoring_records(retention_hours=168, hours_to_compact=2)
             return {"status": "completed", "timestamp": now.isoformat(), "records_saved": records_count}
 
@@ -1203,9 +1206,10 @@ class MESResourceService:
 
             range_start = min(target_timestamps) if target_timestamps else target_base
             range_end = target_base + timedelta(minutes=max(1, step_minutes))
-            self.upsert_monitoring_rollups(range_start, range_end, bucket_minutes=5)
-            self.upsert_monitoring_rollups(range_start, range_end, bucket_minutes=30)
-            self.upsert_monitoring_rollups(range_start, range_end, bucket_minutes=60)
+            rollup_start = self._floor_bucket_start(range_start, 60)
+            self.upsert_monitoring_rollups(rollup_start, range_end, bucket_minutes=5)
+            self.upsert_monitoring_rollups(rollup_start, range_end, bucket_minutes=30)
+            self.upsert_monitoring_rollups(rollup_start, range_end, bucket_minutes=60)
             from .cycle_time_history import archive_cycle_time_window
             archive_cycle_time_window(range_start - timedelta(minutes=5), range_end + timedelta(minutes=5))
             self.compact_monitoring_records(retention_hours=168, hours_to_compact=6)
