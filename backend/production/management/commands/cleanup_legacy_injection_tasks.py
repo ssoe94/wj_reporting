@@ -17,7 +17,7 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         mode = parser.add_mutually_exclusive_group()
         mode.add_argument('--dry-run', action='store_true',
-                          help='Default: read only; print the fixture scope, states, planned actions and digest.')
+                          help='Default: read only; print the scope, states, planned actions and digest.')
         mode.add_argument('--apply', action='store_true',
                           help='Finalize reviewed tasks, then close eligible orders; cancellation cannot be reversed.')
         parser.add_argument('--expected-digest',

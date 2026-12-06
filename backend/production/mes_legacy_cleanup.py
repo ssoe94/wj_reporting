@@ -23,6 +23,7 @@ from .mes_task_reader import read_task_pages
 
 TASK_LIST = '/mfg/open/v1/produce_task/_list'
 TASK_DETAIL = '/mfg/open/v2/produce_task/_detail'
+BASE_LIST = '/med/open/v2/work_order/base/_list'
 BASE_DETAIL = '/med/open/v2/work_order/base/_detail'
 CLOSE = '/med/open/v2/work_order/batch_close'
 FINISH = '/mfg/open/v2/produce_task/_finish'
@@ -38,7 +39,7 @@ MES_READ_TIMEOUT = (15, 30)
 MES_CLOSE_TIMEOUT = (15, 60)
 TASK_LIST_TIME_BUDGET_SECONDS = 600
 READ_RETRY_DELAYS = (1, 3)
-READ_PHASES = {TASK_LIST: 'task_list', TASK_DETAIL: 'task_detail', BASE_DETAIL: 'base_detail'}
+READ_PHASES = {TASK_LIST: 'task_list', TASK_DETAIL: 'task_detail', BASE_DETAIL: 'base_detail', BASE_LIST: 'base_list'}
 WRITE_PHASES = {CLOSE: 'close', FINISH: 'finish', CANCEL: 'cancel', RESUME: 'resume'}
 FAILURE_REASON_MAX_LENGTH = 200
 SCOPE_PATH = Path(__file__).with_name('fixtures') / 'legacy_cleanup_scope_20261206.json'
@@ -161,14 +162,17 @@ def read_tasks(send, *, order_id=None):
     return sorted((task(row) for row in rows), key=lambda row: row['task_id'])
 
 
-def read_order(send, code):
+def read_order(send, code, *, with_updated_at=False):
     data = envelope(send(BASE_DETAIL, {'workOrderCode': code, 'warehouseFlag': False}))
     require(isinstance(data, dict) and data.get('code') == code, 'order_identity_changed')
-    return {
+    order = {
         'work_order_id': identifier(data.get('id')), 'work_order_code': code,
         'status': status(data.get('status')), 'created_at': date_text(data.get('createdAt')),
         'planned_start': date_text(data.get('plannedStartTime')),
     }
+    if with_updated_at:
+        order['updated_at'] = date_text(data.get('updatedAt'))
+    return order
 
 
 def old_order(order):
@@ -486,24 +490,13 @@ def _close_groups(send, orders, emit, expected_digest, *, allowed_codes=None):
     return results
 
 
-def apply_cleanup(send, snapshot, expected_digest, emit, *, force_finish=False, max_tasks=None):
-    require(type(force_finish) is bool, 'invalid_force_finish')
-    require(max_tasks is None or type(max_tasks) is int and max_tasks > 0, 'invalid_max_tasks')
-    require(snapshot.get('force_finish') is force_finish, 'dry_run_options_changed')
-    require(snapshot['apply_allowed'], 'dry_run_gate_failed')
-    require(isinstance(expected_digest, str) and re.fullmatch(r'[a-f0-9]{64}', expected_digest)
-            and hmac.compare_digest(snapshot['digest'], expected_digest)
-            and hmac.compare_digest(plan_digest(snapshot['orders'], force_finish), expected_digest), 'dry_run_digest_changed')
-    orders = snapshot['orders']
-    scope = {group['work_order_code']: group for group in load_scope()}
-    require(len(orders) == len(scope) and {group['work_order_code'] for group in orders} == set(scope),
-            'order_outside_scope')
-    for group in orders:
-        _scope_identity(group, scope[group['work_order_code']])
-        require(all(row['reported_quantity'] is not None and row['action'] == action_for_status(row['status'])
-                    for row in group['tasks']), 'dry_run_gate_failed')
-        require(group['status'] != 5 or all(row['status'] in (4, 5) for row in group['tasks']),
-                'closed_order_has_open_tasks')
+def _fixed_task_preflight(send, expected):
+    fresh = read_group(send, expected['work_order_code'], expected_id=expected['work_order_id'])
+    _same_manifest_group(fresh, expected)
+
+
+def finalize_tasks(send, orders, emit, expected_digest, *, force_finish, max_tasks, preflight,
+                   batch_size=BATCH_SIZE):
     targets = [(group, row) for group in orders for row in group['tasks'] if row['action'] != 'none']
     selected = targets if max_tasks is None else targets[:max_tasks]
     selected_ids = {row['task_id'] for _, row in selected}
@@ -512,12 +505,12 @@ def apply_cleanup(send, snapshot, expected_digest, emit, *, force_finish=False, 
                     for group in orders for row in group['tasks'] if row['action'] == 'none']
     stop_reason = None
     signature, same_rejections, started = None, 0, monotonic()
-    for offset in range(0, len(selected), BATCH_SIZE):
-        batch = selected[offset:offset + BATCH_SIZE]
+    for offset in range(0, len(selected), batch_size):
+        batch = selected[offset:offset + batch_size]
         try:
             groups = {group['work_order_code']: group for group, _ in batch}
-            for code, expected in groups.items():
-                _same_manifest_group(read_group(send, code, expected_id=expected['work_order_id']), expected)
+            for group in groups.values():
+                preflight(send, group)
         except Exception as error:
             stop_reason = _diagnostic(error, 'preflight_changed_or_unavailable')
             for _, row in batch:
@@ -547,6 +540,31 @@ def apply_cleanup(send, snapshot, expected_digest, emit, *, force_finish=False, 
                          'outcome': 'not_sent' if row['task_id'] in selected_ids else 'not_attempted',
                          'reason': 'earlier_stage_stopped' if row['task_id'] in selected_ids else 'max_tasks'}
                         for _, row in targets if row['task_id'] not in attempted)
+    return task_results, stop_reason, selected, len(targets)
+
+
+def apply_cleanup(send, snapshot, expected_digest, emit, *, force_finish=False, max_tasks=None):
+    require(type(force_finish) is bool, 'invalid_force_finish')
+    require(max_tasks is None or type(max_tasks) is int and max_tasks > 0, 'invalid_max_tasks')
+    require(snapshot.get('force_finish') is force_finish, 'dry_run_options_changed')
+    require(snapshot['apply_allowed'], 'dry_run_gate_failed')
+    require(isinstance(expected_digest, str) and re.fullmatch(r'[a-f0-9]{64}', expected_digest)
+            and hmac.compare_digest(snapshot['digest'], expected_digest)
+            and hmac.compare_digest(plan_digest(snapshot['orders'], force_finish), expected_digest), 'dry_run_digest_changed')
+    orders = snapshot['orders']
+    scope = {group['work_order_code']: group for group in load_scope()}
+    require(len(orders) == len(scope) and {group['work_order_code'] for group in orders} == set(scope),
+            'order_outside_scope')
+    for group in orders:
+        _scope_identity(group, scope[group['work_order_code']])
+        require(all(row['reported_quantity'] is not None and row['action'] == action_for_status(row['status'])
+                    for row in group['tasks']), 'dry_run_gate_failed')
+        require(group['status'] != 5 or all(row['status'] in (4, 5) for row in group['tasks']),
+                'closed_order_has_open_tasks')
+    task_results, stop_reason, selected, total_targets = finalize_tasks(
+        send, orders, emit, expected_digest, force_finish=force_finish, max_tasks=max_tasks,
+        preflight=_fixed_task_preflight,
+    )
     # A task-stage stop does not strand work orders whose tasks are already final.
     # A bounded trial must not close another, unselected work order either.
     allowed_codes = None if max_tasks is None else {group['work_order_code'] for group, _ in selected}
@@ -558,7 +576,7 @@ def apply_cleanup(send, snapshot, expected_digest, emit, *, force_finish=False, 
                        else {'outcome': 'not_sent'})}
                    for group in orders if group['work_order_code'] not in attempted_orders)
     return {'mode': 'apply', 'digest': expected_digest, 'force_finish': force_finish,
-            'max_tasks': max_tasks, 'selected_task_count': len(selected), 'limit_reached': len(selected) < len(targets),
+            'max_tasks': max_tasks, 'selected_task_count': len(selected), 'limit_reached': len(selected) < total_targets,
             'results': results,
             'counts': dict(Counter(row['outcome'] for row in results)),
             'task_results': task_results, 'task_counts': dict(Counter(row['outcome'] for row in task_results)),
