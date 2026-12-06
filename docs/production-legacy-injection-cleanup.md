@@ -3,7 +3,7 @@
 이 명령은 운영자가 명시적으로 실행하는 일회성 정리다. Codex는 구현·검증·배포만
 담당하며 MES를 호출하지 않는다. 실제 dry-run과 apply는 Claude가 사용자 확인 후
 실행한다. 일반 웹/cron 경로, 환경변수, DB, 工单 생성·开工은 변경하지 않는다.
-A3 run 종료가 확인되기 전에는 A4를 병합·배포하지 않는다.
+C PR #198은 A 완료 통보 전까지 병합하지 않는다.
 
 ## 범위와 dry-run
 
@@ -21,8 +21,8 @@ A3 run 종료가 확인되기 전에는 A4를 병합·배포하지 않는다.
    2026-09-01 이후 날짜, 알 수 없는 날짜·상태·신고 수량이면 차단한다.
 3. 사용자 확인 후에만
    `python manage.py cleanup_legacy_injection_tasks --apply --expected-digest <새 dry-run digest>`를
-   실행한다. A3 digest를 apply 인자로 재사용하지 않는다. 현재 상태와 동작을
-   포함한 새 manifest가 검토한 digest와 같아야 쓰기를 시작할 수 있다.
+   실행한다. 이전 실행의 digest를 재사용하지 않는다. 현재 상태·동작 및
+   `force_finish` 여부를 포함한 새 manifest가 검토한 digest와 같아야 쓰기를 시작할 수 있다.
 
 ## 1단계: 현재 상태별 任务 최종화
 
@@ -32,6 +32,11 @@ A3 run 종료가 확인되기 전에는 A4를 병합·배포하지 않는다.
 | 执行中(2) | `finish` | v2 `_finish`, `forceFinish:false` 1회 → 상세 상태 4 확인 |
 | 暂停中(3) | `resume_finish` | v2 `_resume` 1회 → 상세 상태 2 확인 → `_finish` 1회 → 상태 4 확인 |
 | 已完工(4)·已取消(5) | `none` | 쓰기 없음 |
+
+`--force-finish`를 명시하면 finish 단계에만 `forceFinish:true`를 보낸다.
+옵션이 없으면 `false`이고, 待执行의 cancel과 暂停中의 resume 순서는 바뀌지 않는다.
+`skipWeakControlRule`이나 `operatorId`는 보내지 않는다. 대상은 fixture 안의
+아직 열린 工单뿐이며 기존 신원·Part·공정·날짜 검증은 그대로 적용한다.
 
 신고 수량은 로그와 검증에만 쓰며 동작을 결정하지 않는다. null은 차단한다.
 각 쓰기 직전 `_detail`로 fixture 신원·Part·공정 및 계획한 상태를 확인한다.
@@ -43,6 +48,7 @@ A3 run 종료가 확인되기 전에는 A4를 병합·배포하지 않는다.
 `no_permission`이며 재시도하지 않는다. 명시적 거절은 code·subCode·message
 앞 80자를 남기고 계속하되 같은 사유가 연속 10건이면 중단한다. uncertain 또는
 not_sent도 즉시 1단계를 중단한다. 취소된 任务는 되돌릴 수 없다.
+`needCheck=1`은 `rejected / mes_confirmation_required`로 남기고 재전송하지 않는다.
 
 ## 2단계: 최종 상태 工单 关闭
 
@@ -52,8 +58,33 @@ fixture 밖 工单과 미완료 任务가 남은 工单은 닫지 않는다. 工
 모든 任务의 최종 상태를 readback으로 확인해야 `confirmed`다. 거절의
 `failedReason`을 결과에 보존하며, 关闭의 불확실한 결과는 이후 关闭 배치를 중단한다.
 
+`--max-tasks N`은 manifest 순서상 쓰기 대상 任务 앞 N개만 처리한다(N은 양의 정수).
+한도 밖 任务는 `not_attempted`로 남기며 전송 실패인 `not_sent`와 구분한다.
+이 옵션이 있으면 关闭 쓰기도 선택한 任务의 工单으로 한정하므로 N=1은 시험한
+1건의 工单만 닫는다. 이미 닫힌 工单은 `already_closed`, 한도 밖 열린 工单은
+`not_attempted`다. 이 의도적 생략은 성공 종료를 허용하지만 실제 거절·차단·불확실
+결과 또는 `stop_reason`이 있으면 실패 종료한다. 한도는 digest를 바꾸지 않는다.
+
 결과의 동작별·상태별 집계, 주요 거절 사유, 任务 결과와 关闭 결과를 함께 확인한다.
 실패·불확실 결과를 자동 재실행하지 않는다. `reverse_candidates`는 关闭가
 confirmed인 工单만 포함하며, 이 명령은 반关闭를 실행하지 않는다. 별도 승인된
 `/med/open/v2/work_order/batch_reverse_close` 검토도 任务 취소나 QC·재고 등
 부수효과를 복원한다는 뜻은 아니다.
+
+## 강제 完工 1건 시험 후 남은 범위 실행
+
+사용자는 남은 오래된 任务의 강제 完工을 승인했지만, `forceFinish=true`가
+필수 투입 원료 검사(`1500159`, `存在必投物料未投料`)를 넘기는지는 아직 확인되지 않았다.
+Claude는 먼저 1건만 시험하고 결과를 확인한다. 아래의 각 digest는 바로 앞
+dry-run의 출력값이며, 두 번째 dry-run에도 `--force-finish`가 필요하다.
+
+```bash
+python manage.py cleanup_legacy_injection_tasks --dry-run --force-finish
+python manage.py cleanup_legacy_injection_tasks --apply --force-finish --max-tasks 1 --expected-digest <첫-dry-run-digest>
+# 시험 결과와 readback을 확인한 뒤 상태가 바뀐 범위를 새로 조회한다.
+python manage.py cleanup_legacy_injection_tasks --dry-run --force-finish
+python manage.py cleanup_legacy_injection_tasks --apply --force-finish --expected-digest <새-dry-run-digest>
+```
+
+각 출력의 `force_finish`, `max_tasks`(지정한 경우), 동작·상태 집계, 거절 사유 및
+关闭 결과를 함께 보존한다. 1건 시험이 거절·불확실하면 나머지를 자동 실행하지 않는다.
