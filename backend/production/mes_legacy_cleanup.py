@@ -29,7 +29,9 @@ CUTOFF = '2026-09-01'
 SHANGHAI = ZoneInfo('Asia/Shanghai')
 BATCH_SIZE = 30
 MES_CALL_INTERVAL_SECONDS = 0.15
-MES_REQUEST_TIMEOUT = (10, 20)
+MES_READ_TIMEOUT = (15, 30)
+MES_CLOSE_TIMEOUT = (15, 60)
+TASK_LIST_TIME_BUDGET_SECONDS = 600
 READ_RETRY_DELAYS = (1, 3)
 READ_PHASES = {TASK_LIST: 'task_list', TASK_DETAIL: 'task_detail', BASE_DETAIL: 'base_detail'}
 
@@ -127,7 +129,7 @@ def read_tasks(send, *, order_id=None):
     # Live 100-row responses exceed the exact JSON reader's 512,000-byte bound.
     # Keep the response bound intact and page in 40-row batches instead.
     rows, complete, warnings = read_task_pages(fetch, size=40,
-        max_pages=5 if order_id else 20, time_budget=120)
+        max_pages=5 if order_id else 20, time_budget=TASK_LIST_TIME_BUDGET_SECONDS)
     if read_error is not None:
         raise read_error
     require(complete, warnings[0] if warnings else 'incomplete_task_list')
@@ -342,7 +344,8 @@ def mes_sender(path, body):
             response = requests.post(
                 MES_BASE_URL + MES_ROUTE_BASE + path,
                 params={'access_token': get_app_access_token()}, json=body,
-                timeout=MES_REQUEST_TIMEOUT, allow_redirects=False,
+                timeout=MES_READ_TIMEOUT if path in READ_PHASES else MES_CLOSE_TIMEOUT,
+                allow_redirects=False,
             )
             http_status = response.status_code
             if type(http_status) is not int or not 100 <= http_status <= 599:

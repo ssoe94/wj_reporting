@@ -96,6 +96,25 @@ class SyntheticMes:
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_long_pages_fit_extended_budget_but_stop_at_600_seconds(self):
+        for seconds_per_page, completes in ((100, True), (150, False)):
+            with self.subTest(seconds_per_page=seconds_per_page):
+                mes = SyntheticMes(count=162, tasks_per_order=162)
+                elapsed = [0]
+
+                def slow_read(path, body):
+                    elapsed[0] += seconds_per_page
+                    return mes(path, body)
+
+                with patch('production.mes_task_reader.monotonic', side_effect=lambda: elapsed[0]):
+                    if completes:
+                        self.assertEqual(len(cleanup.read_tasks(slow_read)), 162)
+                    else:
+                        with self.assertRaisesRegex(cleanup.CleanupBlocked, '^mes_time_limit$'):
+                            cleanup.read_tasks(slow_read)
+                self.assertEqual(len(mes.calls), 5 if completes else 4)
+                self.assertFalse(mes.writes())
+
     def test_synthetic_manifest_keeps_original_golden_digest(self):
         with patch('sys.stderr', new=io.StringIO()):
             snapshot = cleanup.discover(SyntheticMes())
@@ -499,7 +518,7 @@ class TransportTests(unittest.TestCase):
         fake.get_app_access_token.assert_called_once()
         fake.get_access_token.assert_not_called()
         self.assertFalse(post.call_args.kwargs['allow_redirects'])
-        self.assertEqual(post.call_args.kwargs['timeout'], (10, 20))
+        self.assertEqual(post.call_args.kwargs['timeout'], (15, 60))
         self.assertNotIn('synthetic-token', post.call_args.args[0])
 
     def test_create_start_reverse_and_unrelated_routes_are_never_exposed(self):
@@ -545,7 +564,7 @@ class RetryTransportTests(unittest.TestCase):
                     self.assertEqual(post.call_count, 3)
                     self.assertEqual(sleep.call_args_list, [call(0), call(1), call(0), call(3), call(0)])
                     self.assertTrue(all(invocation.kwargs['allow_redirects'] is False for invocation in post.call_args_list))
-                    self.assertTrue(all(invocation.kwargs['timeout'] == (10, 20) for invocation in post.call_args_list))
+                    self.assertTrue(all(invocation.kwargs['timeout'] == (15, 30) for invocation in post.call_args_list))
 
     def test_retry_exhaustion_has_bounded_attempts_and_safe_phase_specific_errors(self):
         for path, phase in ((cleanup.TASK_LIST, 'task_list'), (cleanup.TASK_DETAIL, 'task_detail'),
@@ -575,6 +594,7 @@ class RetryTransportTests(unittest.TestCase):
                     cleanup.mes_sender(cleanup.CLOSE, {'workOrderCodeList': ['GD-1']})
                 self.assertEqual(str(error.exception), f'mes_result_unavailable:close:{kind}')
                 post.assert_called_once()
+                self.assertEqual(post.call_args.kwargs['timeout'], (15, 60))
                 self.assertEqual(sleep.call_args_list, [call(0)])
 
     def test_successful_calls_are_spaced_before_each_dispatch(self):
