@@ -69,6 +69,10 @@ def project_order(order, observation, actions=(), *, now=None, estimated_quantit
     if ('permission_required' in (_get(order, 'dispatch_evidence') or {}).get('blockers', [])
             or any((_get(action, 'evidence') or {}).get('code') == 'permission_required' for action in actions)):
         warnings.add('permission_required')
+    for action in actions:
+        code = (_get(action, 'evidence') or {}).get('code')
+        if code in ('waiting_tasks_block_close', 'unfinished_tasks_block_close', 'task_closure_unverified'):
+            warnings.add(code)
     if observation is not None and _get(observation, 'order_version') != order.version:
         warnings.add('tracking_version_changed')
     status = observed.get('order_status')

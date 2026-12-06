@@ -157,7 +157,8 @@ class PlanLifecycleTransportTests(PlanServiceFixture, TransactionTestCase):
             self.assertEqual(payload['workOrderIdList'], [int(WORK_ID)])
             self.assertEqual(payload.get('taskIdList', [int(TASK_ID)]), [int(TASK_ID)])
             self.assertNotIn('taskIds', payload)
-            data = {'page': payload['page'], 'total': len(self.task_rows), 'list': self.task_rows}
+            page, size = payload['page'], payload['size']
+            data = {'page': page, 'total': len(self.task_rows), 'list': self.task_rows[(page - 1) * size:page * size]}
         elif path == QC:
             self.assertEqual(payload['workOrderIds'], [int(WORK_ID)])
             kind, page, size = payload['checkType'], payload['page'], payload['size']
@@ -186,6 +187,73 @@ class PlanLifecycleTransportTests(PlanServiceFixture, TransactionTestCase):
                               ('reported_quantity', '10.125'), ('inbound_quantity', '9.125')]:
             self.assertEqual(Decimal(str(result[key])), Decimal(expected))
         self.assertFalse(result['all_outputs_zero_report'])
+
+    def task_history(self, statuses):
+        return [{**deepcopy(self.task_rows[0]), 'taskId': int(TASK_ID) + index,
+                 'taskCode': TASK_CODE if index == 0 else f'SYNTHETIC-TASK-{index}',
+                 'taskStatus': {'code': status}} for index, status in enumerate(statuses)]
+
+    def test_close_reads_every_task_without_selected_task_filter_including_second_page(self):
+        self.task_rows = self.task_history([4] * 25 + [1])
+        result = self.service().read_close_state(self.order)
+        self.assertFalse(result['all_tasks_final'])
+        self.assertEqual((result['task_count'], result['pending_task_count']), (26, 1))
+        self.assertEqual(result['warnings'], ['waiting_tasks_block_close'])
+        self.assertEqual([row['payload']['page'] for row in self.calls], [1, 2])
+        self.assertTrue(all(row['path'] == TASK_LIST and 'taskIdList' not in row['payload'] for row in self.calls))
+
+    def test_close_accepts_only_complete_final_four_or_five_states(self):
+        for statuses, final, warning in (([4, 5], True, None), ([5], True, None),
+                ([4, 2], False, 'unfinished_tasks_block_close'), ([4, 3], False, 'unfinished_tasks_block_close')):
+            with self.subTest(statuses=statuses):
+                self.task_rows = self.task_history(statuses)
+                result = self.service().read_close_state(self.order)
+                self.assertIs(result['all_tasks_final'], final)
+                self.assertEqual(result['warnings'], [warning] if warning else [])
+
+    def test_close_rejects_empty_truncated_duplicate_foreign_unknown_and_missing_main_task(self):
+        original = deepcopy(self.task_rows)
+        cases = [[], self.task_history([4] * 51), original + deepcopy(original),
+            [{**original[0], 'workOrderId': int(WORK_ID) + 1}],
+            [{**original[0], 'workOrderCode': 'FOREIGN'}],
+            [{**original[0], 'taskStatus': {'code': None}}],
+            [{**original[0], 'taskStatus': {'code': 6}}],
+            [{**original[0], 'taskStatus': {'code': True}}],
+            [{**original[0], 'taskId': int(TASK_ID) + 1}]]
+        for rows in cases:
+            with self.subTest(rows=len(rows)):
+                self.task_rows = rows
+                with self.assertRaises(PlanTransportError) as raised:
+                    self.service().read_close_state(self.order)
+                self.assertEqual(raised.exception.code, 'task_closure_unverified')
+
+    def test_close_rejects_page_total_change_or_short_page(self):
+        self.task_rows = self.task_history([4] * 26)
+        for changed in (25, 27):
+            def changed_page(url, **kwargs):
+                payload = parse_json_exact(kwargs['data'])
+                if payload['page'] == 2:
+                    return synthetic_response({'code': 200, 'data': {'page': 2, 'total': changed,
+                        'list': self.task_rows[25:]}})
+                return self.sender(url, **kwargs)
+            with self.subTest(total=changed), self.assertRaises(PlanTransportError) as raised:
+                self.service(sender=changed_page).read_close_state(self.order)
+            self.assertEqual(raised.exception.code, 'task_closure_unverified')
+
+    def test_tracking_warns_about_pending_secondary_task_even_when_selected_task_finished(self):
+        self.task_rows = self.task_history([4, 1])
+        result = self.service().read_snapshot(self.order)
+        self.assertEqual(result['task_status'], 4)
+        self.assertFalse(result['all_tasks_final'])
+        self.assertIn('waiting_tasks_block_close', result['warnings'])
+        self.assertNotIn(TASK, self.paths())
+
+    def test_close_permission_failure_is_preserved_without_retry(self):
+        self.response_overrides[TASK_LIST] = synthetic_response({'code': 3500060, 'subCode': 'URL_NO_PERMISSION'})
+        with self.assertRaises(PlanTransportError) as raised:
+            self.service().read_close_state(self.order)
+        self.assertEqual(raised.exception.code, 'permission_required')
+        self.assertEqual(self.paths(), [TASK_LIST])
 
     def test_every_output_explicit_zero_is_required_for_zero_report_proof(self):
         self.assertTrue(self.service().read_core(self.order)['all_outputs_zero_report'])

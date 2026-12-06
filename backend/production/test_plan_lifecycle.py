@@ -55,6 +55,8 @@ class DailyLifecycleTests(TransactionTestCase):
         self.write_error = False
         self.read_error = None
         self.read_error_after_write = False
+        self.extra_task_states = {}
+        self.close_read_error = None
 
     def make_order(self, *, day=8, sequence=1, quantity=1000, machine=MACHINE, part='SYNTHETIC-PART'):
         plan = new_plan(day=day, sequence=sequence, quantity=float(quantity), machine=machine, part=part, actor=self.user)
@@ -101,6 +103,20 @@ class DailyLifecycleTests(TransactionTestCase):
                 owner.assertEqual(order.mes_id, mes_id)
                 owner.calls.append(('read_base', order.pk))
                 return {'status': {'code': owner.cores[order.pk]['order_status']}}
+
+            def read_close_state(self, order):
+                owner.assertFalse(connection.in_atomic_block)
+                owner.calls.append(('read_close_state', order.pk))
+                if owner.close_read_error:
+                    raise PlanTransportError(owner.close_read_error)
+                states = [owner.cores[order.pk]['task_status'], *owner.extra_task_states.get(order.pk, [])]
+                pending = states.count(1)
+                unfinished = sum(state in (2, 3) for state in states)
+                return {'all_tasks_final': all(state in (4, 5) for state in states),
+                    'task_count': len(states), 'pending_task_count': pending,
+                    'unfinished_task_count': unfinished,
+                    'warnings': (["waiting_tasks_block_close"] if pending else [])
+                        + (["unfinished_tasks_block_close"] if unfinished else [])}
 
             def write_action(self, kind, body, machine):
                 owner.assertFalse(connection.in_atomic_block)
@@ -267,6 +283,69 @@ class DailyLifecycleTests(TransactionTestCase):
         self.assertEqual((result['state'], result['code']), ('blocked', 'earlier_sequence_running'))
         self.assertEqual(self.writes(), [])
 
+    def test_shift_close_checks_all_tasks_even_when_main_task_is_finished(self):
+        order = self.make_order(day=7)
+        self.cores[order.pk]['task_status'] = 4
+        self.make_order()
+        context = {'date': DAY.isoformat(), 'mode': 'shift'}
+        for state, code in ((1, 'waiting_tasks_block_close'),
+                            (2, 'unfinished_tasks_block_close'), (3, 'unfinished_tasks_block_close')):
+            with self.subTest(extra_task_status=state):
+                self.extra_task_states[order.pk] = [state]
+                result = self.execute(order, 'close', context=context)
+                self.assertEqual((result['state'], result['code']), ('blocked', code))
+                self.assertEqual(PlanOrderAction.objects.get(pk=result['action_uid']).attempt, 0)
+                self.assertEqual(self.cores[order.pk]['order_status'], 2)
+                self.assertEqual(self.writes(), [])
+        self.assertEqual(self.calls.count(('read_close_state', order.pk)), 3)
+
+    def test_all_finished_or_cancelled_tasks_allow_exactly_one_close(self):
+        order = self.make_order(day=7)
+        self.cores[order.pk]['task_status'] = 5
+        self.extra_task_states[order.pk] = [4, 5, 4]
+        context = {'date': DAY.isoformat(), 'mode': 'shift'}
+        result = self.execute(order, 'close', context=context)
+        self.assertEqual(result['state'], 'confirmed')
+        self.assertEqual([call[1] for call in self.writes()], ['close'])
+        self.assertLess(self.calls.index(('read_close_state', order.pk)),
+                        self.calls.index(self.writes()[0]))
+        before = list(self.calls)
+        self.assertEqual(self.execute(order, 'close', context=context)['state'], 'confirmed')
+        self.assertEqual(self.calls, before)
+
+    def test_unavailable_all_task_proof_blocks_close_without_attempt(self):
+        order = self.make_order(day=7)
+        self.cores[order.pk]['task_status'] = 4
+        self.close_read_error = 'task_closure_unverified'
+        result = self.execute(order, 'close', context={'date': DAY.isoformat(), 'mode': 'shift'})
+        self.assertEqual((result['state'], result['code']), ('blocked', 'task_closure_unverified'))
+        self.assertEqual(PlanOrderAction.objects.get(pk=result['action_uid']).attempt, 0)
+        self.assertEqual(self.writes(), [])
+
+    def test_cancelled_finish_is_already_observed_without_write(self):
+        order = self.make_order(day=7)
+        self.cores[order.pk]['task_status'] = 5
+        result = self.execute(order, 'finish', context={'date': DAY.isoformat(), 'mode': 'shift'})
+        self.assertEqual((result['state'], result['code']), ('confirmed', 'already_observed'))
+        self.assertEqual(PlanOrderAction.objects.get(pk=result['action_uid']).attempt, 0)
+        self.assertEqual(self.calls, [('read_core', order.pk)])
+        self.assertEqual(self.writes(), [])
+
+    def test_shift_does_not_close_or_start_today_when_extra_task_is_waiting(self):
+        order = self.make_order(day=7)
+        self.cores[order.pk]['task_status'] = 4
+        self.extra_task_states[order.pk] = [1]
+        today = self.make_order()
+        first = shift_step(DAY, 'injection', MACHINE, shift_key(DAY, 'injection', MACHINE),
+            self.user.pk, 'SYNTHETIC shift', transport_factory=self.factory)
+        self.assertEqual((first['state'], first['code']), ('confirmed', 'already_observed'))
+        second = shift_step(DAY, 'injection', MACHINE, shift_key(DAY, 'injection', MACHINE),
+            self.user.pk, 'SYNTHETIC shift', transport_factory=self.factory)
+        self.assertEqual((second['state'], second['code']), ('blocked', 'waiting_tasks_block_close'))
+        self.assertFalse(second['more'])
+        self.assertEqual(self.cores[today.pk]['task_status'], 1)
+        self.assertEqual(self.writes(), [])
+
     def test_shift_first_mode_does_not_allow_later_sequence(self):
         self.make_order(sequence=1)
         later = self.make_order(sequence=2)
@@ -421,6 +500,25 @@ class DailyLifecycleTests(TransactionTestCase):
         result = self.execute(order, 'close', context={'date': DAY.isoformat(), 'mode': 'removed'})
         self.assertEqual((result['state'], result['code']), ('blocked', 'reported_removed_order'))
         self.assertEqual(self.writes(), [])
+
+    def test_removed_zero_report_order_still_requires_all_tasks_final(self):
+        order = self.make_order()
+        with transaction.atomic():
+            lock_type('injection')
+            retire(self.plans[order.pk], self.user)
+            self.plans[order.pk].delete()
+        self.cores[order.pk]['task_status'] = 4
+        context = {'date': DAY.isoformat(), 'mode': 'removed'}
+        for state, code in ((1, 'waiting_tasks_block_close'), (2, 'unfinished_tasks_block_close'),
+                            (3, 'unfinished_tasks_block_close')):
+            with self.subTest(extra_task_status=state):
+                self.extra_task_states[order.pk] = [state]
+                result = self.execute(order, 'close', context=context)
+                self.assertEqual((result['state'], result['code']), ('blocked', code))
+                self.assertEqual(self.writes(), [])
+        self.extra_task_states[order.pk] = [4, 5]
+        self.assertEqual(self.execute(order, 'close', context=context)['state'], 'confirmed')
+        self.assertEqual([call[1] for call in self.writes()], ['close'])
 
     def test_unchanged_blank_lot_plan_is_not_a_removed_order(self):
         order = self.make_order()

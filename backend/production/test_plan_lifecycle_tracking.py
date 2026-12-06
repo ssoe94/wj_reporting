@@ -110,6 +110,14 @@ class LifecycleProjectionTests(SimpleTestCase):
         self.assertIn('start_failed', self.project(payload(), actions=[failed])['warnings'])
         self.assertNotIn('start_failed', self.project(payload(), actions=[succeeded, failed])['warnings'])
 
+    def test_close_denials_remain_visible_without_provider_read_or_zero_quantity_fallback(self):
+        for code in ('waiting_tasks_block_close', 'unfinished_tasks_block_close', 'task_closure_unverified'):
+            action = {'uid': 'close-blocked', 'kind': 'close', 'state': 'blocked', 'evidence': {'code': code}}
+            row = self.project(payload(task_status=4), actions=[action])
+            self.assertEqual(row['stage'], 'finished')
+            self.assertIn(code, row['warnings'])
+            self.assertIsNone(row['reported_quantity'])
+
 
 class LifecycleTrackingTests(TransactionTestCase):
     def setUp(self):

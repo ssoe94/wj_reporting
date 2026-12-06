@@ -357,6 +357,72 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(len(mes.writes()), 3)
         self.assertEqual(len(result['reverse_candidates']), 80)
 
+    def test_failed_reason_is_mapped_to_each_order_in_results_and_events_without_retries(self):
+        mes = SyntheticMes()
+        mes.fail = {'GD-0001', 'GD-0040'}
+        reasons = {'GD-0001': '工单存在未完成的生产任务，不能关闭', 'GD-0040': '工单存在未完成的检验任务'}
+        snapshot = cleanup.discover(mes)
+        def send(path, body):
+            response = mes(path, body)
+            if path == cleanup.CLOSE:
+                response['unrelated_private_payload'] = 'synthetic-secret-not-for-output'
+                for entry in response['data']['failResults']:
+                    entry['failedReason'] = reasons[entry['workOrderCode']]
+            return response
+        events = []
+        result = cleanup.apply_cleanup(send, snapshot, snapshot['digest'], events.append)
+        self.assertEqual(result['counts'], {'rejected': 2, 'confirmed': 80})
+        self.assertEqual(len(mes.writes()), 3)
+        self.assertEqual({row['work_order_code']: row['failed_reason'] for row in result['results']
+                          if row['outcome'] == 'rejected'}, reasons)
+        self.assertEqual({row['work_order_code']: row['failed_reason'] for row in events
+                          if row['event'] == 'order_result' and row['outcome'] == 'rejected'}, reasons)
+        self.assertTrue(all('failed_reason' not in row for row in result['results'] if row['outcome'] == 'confirmed'))
+        self.assertNotIn('synthetic-secret-not-for-output', json.dumps([result, events]))
+
+    def test_failed_reason_survives_uncertain_readback_without_replacing_diagnostic(self):
+        mes = SyntheticMes()
+        mes.fail = {'GD-0001'}
+        snapshot = cleanup.discover(mes)
+        def send(path, body):
+            if path == cleanup.BASE_DETAIL and mes.writes() and body['workOrderCode'] == 'GD-0001':
+                raise cleanup.CleanupBlocked('mes_result_unavailable:base_detail:timeout')
+            response = mes(path, body)
+            if path == cleanup.CLOSE:
+                response['data']['failResults'][0]['failedReason'] = '工单尚有未完成任务'
+            return response
+        result = cleanup.apply_cleanup(send, snapshot, snapshot['digest'], lambda _: None)
+        first = result['results'][0]
+        self.assertEqual((first['outcome'], first['failed_reason']), ('uncertain', '工单尚有未完成任务'))
+        self.assertEqual(first['reason'], 'mes_result_unavailable:base_detail:timeout')
+        self.assertEqual(len(mes.writes()), 1)
+        self.assertEqual(result['counts'], {'uncertain': 1, 'confirmed': 29, 'not_sent': 52})
+
+    def test_failed_reason_sanitizes_secrets_urls_controls_and_bounds_text(self):
+        source = ('工单不能关闭\n\x00 access_token=TOKEN_PRIVATE appSecret: SECRET_PRIVATE '
+                  '"api_key": "API_PRIVATE" Authorization: Bearer BEARER_PRIVATE Basic BASIC_PRIVATE '
+                  'https://private.invalid/path?token=URL_PRIVATE www.hidden.invalid '
+                  'password PASSWORD_PRIVATE ' + '未完成任务 ' * 100)
+        payload = {'code': 200, 'data': {'failAmount': 1, 'failResults': [
+            {'workOrderCode': 'GD-1', 'failedReason': source}]}}
+        reason = cleanup.failed_reasons(payload, ['GD-1'])['GD-1']
+        self.assertTrue(reason.startswith('工单不能关闭'))
+        self.assertIn('未完成任务', reason)
+        self.assertLessEqual(len(reason), 200)
+        self.assertNotIn('\n', reason)
+        self.assertNotIn('\x00', reason)
+        for secret in ('TOKEN_PRIVATE', 'SECRET_PRIVATE', 'API_PRIVATE', 'BEARER_PRIVATE', 'BASIC_PRIVATE',
+                       'URL_PRIVATE', 'PASSWORD_PRIVATE', 'private.invalid', 'hidden.invalid'):
+            self.assertNotIn(secret, reason)
+
+    def test_absent_or_nonstring_failed_reason_remains_empty_without_stringifying_payload(self):
+        for entry in ({}, {'failedReason': None}, {'failedReason': 3},
+                      {'failedReason': ['synthetic-secret']}, {'failedReason': {'secret': 'synthetic-secret'}}):
+            with self.subTest(entry=entry):
+                payload = {'code': 200, 'data': {'failAmount': 1, 'failResults': [
+                    {'workOrderCode': 'GD-1', **entry}]}}
+                self.assertEqual(cleanup.failed_reasons(payload, ['GD-1']), {'GD-1': ''})
+
     def test_timeout_is_not_retried_and_later_batches_are_not_sent(self):
         mes = SyntheticMes()
         mes.write_exception = TimeoutError('secret-synthetic-token')

@@ -208,7 +208,7 @@ def _write_reserve(action, payload, before):
 def _desired(action, core):
     if action.kind == 'update_quantity':
         return core.get('planned_quantity') is not None and Decimal(core['planned_quantity']) == Decimal(action.intent['wanted']['quantity'])
-    return {'start': core.get('task_status') == 2, 'finish': core.get('task_status') == 4,
+    return {'start': core.get('task_status') == 2, 'finish': core.get('task_status') in (4, 5),
             'close': core.get('order_status') == 5}[action.kind]
 
 
@@ -274,8 +274,15 @@ def execute_order_action(order, kind, actor_id, reason, *, context, wanted=None,
         elif kind == 'close':
             if context.get('mode') == 'removed' and not core.get('all_outputs_zero_report'):
                 raise WorkflowConflict('reported_removed_order')
-            if context.get('mode') == 'shift' and core.get('task_status') != 4:
-                raise WorkflowConflict('previous_task_unfinished')
+            # A finished primary task is insufficient: another process/sequence
+            # can still be waiting. Fresh, complete WO-scoped readback is required.
+            closure = transport.read_close_state(action.order)
+            core.update({key: value for key, value in closure.items() if key != 'warnings'})
+            core['warnings'] = sorted(set(core.get('warnings', [])) | set(closure.get('warnings', [])))
+            if closure.get('all_tasks_final') is not True:
+                code = ('waiting_tasks_block_close' if closure.get('pending_task_count', 0) else
+                    'unfinished_tasks_block_close' if closure.get('unfinished_task_count', 0) else 'task_closure_unverified')
+                return _public(_settle(action, 'blocked', code, core))
             payload = {'workOrderCodeList': [order.code], 'operateReason': reason[:200]}
         else:
             if core.get('order_status') == 5 or any(core.get(field) is None for field in ('reported_quantity', 'inbound_quantity')):

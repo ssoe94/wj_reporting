@@ -6,13 +6,13 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from django.contrib.auth import get_user_model
-from django.db import connection
+from django.db import connection, transaction
 from django.test import TransactionTestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from .models import MesTaskActionLog, PlanMesRequest, PlanOrderAction, PlanOrderObservation, PlanWorkOrder, ProductionPlan
-from .plan_workflow import digest, prepare, preview, replace_uploaded_plans, snapshot
+from .plan_workflow import digest, lock_type, prepare, preview, replace_uploaded_plans, retire, snapshot
 from .test_plan_service_transport import PlanServiceFixture, WORK_ID
 from .test_plan_workflow import new_plan
 
@@ -39,6 +39,7 @@ class PlanLifecycleViewTests(PlanServiceFixture, TransactionTestCase):
         self.provider_guards = []
         for target in (
             'production.plan_lifecycle_transport.PlanLifecycleTransport.read_core',
+            'production.plan_lifecycle_transport.PlanLifecycleTransport.read_close_state',
             'production.plan_lifecycle_transport.PlanLifecycleTransport.write_action',
             'production.plan_service_transport.PlanMesServiceTransport._post',
             'inventory.mes.get_app_access_token',
@@ -89,7 +90,8 @@ class PlanLifecycleViewTests(PlanServiceFixture, TransactionTestCase):
                 # ProductionPlan uses a FloatField, as does the upload serializer.
                 values['planned_quantity'] = float(quantity)
             rows.append(ProductionPlan(**values))
-        replace_uploaded_plans(rows, [DAY], 'injection', self.user)
+        with transaction.atomic():
+            replace_uploaded_plans(rows, [DAY], 'injection', self.user)
         return ProductionPlan.objects.get(work_uid=selected.work_uid)
 
     def change_for_plan(self, plan, response=None):
@@ -182,6 +184,39 @@ class PlanLifecycleViewTests(PlanServiceFixture, TransactionTestCase):
         self.assertEqual(row['stage'], 'complete')
         self.assertTrue(row['inbound_record_verified'])
         self.assertFalse(row['can_start'])
+
+    def test_stored_all_task_close_warning_is_visible_without_provider_reads(self):
+        for warning in ('waiting_tasks_block_close', 'unfinished_tasks_block_close'):
+            with self.subTest(warning=warning):
+                self.observation(order_status=3, task_status=4, warnings=[warning])
+                row = self.row(self.get_rows())
+                self.assertIn(warning, row['warnings'])
+                self.assertNotIn(row['stage'], ('closed', 'complete'))
+
+    def test_removed_plan_close_api_blocks_waiting_secondary_task_before_writer(self):
+        with transaction.atomic():
+            lock_type('injection')
+            retire(self.plan, self.user)
+            self.plan.delete()
+        rows = self.get_rows()
+        self.assertEqual(rows.status_code, 200, rows.data)
+        change = next(row for row in rows.data['changes'] if row['kind'] == 'removed')
+        self.assertTrue(change['can_execute'])
+        core = {'order_status': 3, 'task_status': 4, 'all_outputs_zero_report': True,
+            'reported_quantity': '0', 'inbound_quantity': '0', 'schedule_matches': True}
+        closure = {'all_tasks_final': False, 'task_count': 2, 'pending_task_count': 1,
+            'unfinished_task_count': 0, 'warnings': ['waiting_tasks_block_close']}
+        with patch('production.plan_lifecycle_transport.PlanLifecycleTransport.read_core',
+                   return_value=core) as read_core, \
+                patch('production.plan_lifecycle_transport.PlanLifecycleTransport.read_close_state',
+                      return_value=closure) as read_close:
+            response = self.post('apply_change', key=change['key'])
+        self.assertEqual(response.status_code, 200, response.data)
+        self.assertEqual((response.data['state'], response.data['code']), ('blocked', 'waiting_tasks_block_close'))
+        read_core.assert_called_once()
+        read_close.assert_called_once()
+        self.assertEqual(read_close.call_args.args[0].pk, self.order.pk)
+        self.assertEqual(PlanOrderAction.objects.get(pk=response.data['action_uid']).attempt, 0)
 
     def test_stale_start_key_rejects_after_order_version_changed(self):
         row = self.row(self.get_rows())
@@ -307,7 +342,7 @@ class PlanLifecycleViewTests(PlanServiceFixture, TransactionTestCase):
                 patch('production.plan_lifecycle_views.prepare') as prepare_call, \
                 patch('production.plan_lifecycle_views.dispatch_service_batch') as dispatch:
             response = self.post('apply_change', key=item['key'])
-        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.status_code, 409, response.data)
         prepare_call.assert_not_called()
         dispatch.assert_not_called()
 
@@ -322,7 +357,7 @@ class PlanLifecycleViewTests(PlanServiceFixture, TransactionTestCase):
         with patch('production.plan_lifecycle_views.prepare', side_effect=raced_prepare), \
                 patch('production.plan_lifecycle_views.dispatch_service_batch') as dispatch:
             response = self.post('apply_change', key=item['key'])
-        self.assertEqual(response.status_code, 409)
+        self.assertEqual(response.status_code, 409, response.data)
         dispatch.assert_not_called()
 
     def test_lost_prior_day_shift_is_visible_today_and_recheck_is_scoped_readonly(self):

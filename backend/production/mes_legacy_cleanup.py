@@ -34,6 +34,7 @@ MES_CLOSE_TIMEOUT = (15, 60)
 TASK_LIST_TIME_BUDGET_SECONDS = 600
 READ_RETRY_DELAYS = (1, 3)
 READ_PHASES = {TASK_LIST: 'task_list', TASK_DETAIL: 'task_detail', BASE_DETAIL: 'base_detail'}
+FAILURE_REASON_MAX_LENGTH = 200
 
 
 class CleanupBlocked(ValueError):
@@ -224,7 +225,21 @@ def discover(send):
             'digest': digest(orders), 'reverse_close_path': REVERSE_CLOSE}
 
 
-def failed_codes(payload, codes):
+def _safe_failure_reason(value):
+    if not isinstance(value, str):
+        return ''
+    message = re.sub(r'[\x00-\x1f\x7f]', ' ', value[:4000])
+    message = re.sub(r'(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>"\']+', '[redacted]', message)
+    message = re.sub(r'(?i)\b(?:Bearer|Basic)\s+[^\s,;，；"\']+', '[redacted]', message)
+    message = re.sub(
+        r'''(?ix)\b(?:access[_-]?token|refresh[_-]?token|app[_-]?(?:token|secret|key)|
+            api[_-]?key|client[_-]?secret|token|secret|password|authorization|cookie)\b
+            \s*["']?\s*(?:[:=]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;，；]+)''',
+        '[redacted]', message)
+    return ' '.join(message.split())[:FAILURE_REASON_MAX_LENGTH]
+
+
+def failed_reasons(payload, codes):
     data = envelope(payload)
     require(isinstance(data, dict), 'invalid_close_ack')
     entries = data.get('failResults')
@@ -233,7 +248,7 @@ def failed_codes(payload, codes):
     require(len(failed) == len(entries) and len(set(failed)) == len(failed)
             and set(failed) <= set(codes), 'invalid_close_ack')
     require(type(data.get('failAmount')) is int and data['failAmount'] == len(failed), 'invalid_close_ack')
-    return set(failed)
+    return {entry['workOrderCode']: _safe_failure_reason(entry.get('failedReason')) for entry in entries}
 
 
 def apply_cleanup(send, snapshot, expected_digest, emit):
@@ -261,10 +276,10 @@ def apply_cleanup(send, snapshot, expected_digest, emit):
         codes = [group['work_order_code'] for group in batch]
         # Emit exact targets BEFORE the one-shot write, including when the job dies.
         emit({'event': 'batch_sending', 'work_order_codes': codes, 'digest': expected_digest})
-        failed, ack_valid, ack_error = set(), True, None
+        failed, ack_valid, ack_error = {}, True, None
         try:
             payload = send(CLOSE, {'workOrderCodeList': codes, 'operateReason': REASON})
-            failed = failed_codes(payload, codes)
+            failed = failed_reasons(payload, codes)
         except CleanupConnectTimeout as error:
             # Requests' ConnectTimeout means the connection was not established.
             # Do not retry CLOSE, read back, or proceed to another batch.
@@ -303,6 +318,8 @@ def apply_cleanup(send, snapshot, expected_digest, emit):
                 uncertain = True
             result = {'work_order_code': code, 'work_order_id': before['work_order_id'],
                       'status_before': before['status'], 'outcome': outcome, 'readback': after}
+            if code in failed:
+                result['failed_reason'] = failed[code]
             if readback_error or ack_error:
                 result['reason'] = readback_error or ack_error
             results.append(result)

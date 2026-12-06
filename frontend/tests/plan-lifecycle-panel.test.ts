@@ -141,3 +141,46 @@ test("only a fresh server start key with can_start releases a blocked action for
   fresh.rows[3].can_start = false; f.setData(fresh);
   assert.equal(nodes(f.tree).some(node => node.type === "button" && text(node) === "开工"), false);
 });
+
+const closureCases = [
+  ["waiting_tasks_block_close", "대기 任务 남음 · 工单 마감 불가", "待执行任务未结束，工单不可关闭"],
+  ["unfinished_tasks_block_close", "실행·중지 任务 남음 · 工单 마감 불가", "运行或暂停任务未结束，工单不可关闭"],
+  ["task_closure_unverified", "전체 任务 상태 미확인 · 工单 마감 불가", "未核验全部任务状态，工单不可关闭"],
+] as const;
+test("each all-task closure blocker is prioritized over quantity warnings and explains later tasks in both languages", () => {
+  for (const [code, ko, zh] of closureCases) {
+    const f = fixture(), data = snapshot(); data.rows[4].warnings = ["counter_report_gap", code];
+    f.setData(data);
+    const warning = () => nodes(nodes(f.tree).filter(node => node.type === "tr")[5])
+      .find(node => node.props.className === "plan-workflow__blocked")!;
+    assert.equal(text(warning()), `${ko} +1`);
+    assert.match(warning().props.title, /다음 순번.*모든 任务.*완료\(4\).*취소\(5\)/);
+    f.setLanguage("zh"); assert.equal(text(warning()), `${zh} +1`);
+    assert.match(warning().props.title, /全部任务（含后续顺序）.*已完工\(4\).*已取消\(5\)/);
+    assert.equal(f.calls.length, 0);
+  }
+});
+test("permission and closure blockers lead the tooltip without hiding either behind ordinary warnings", () => {
+  const f = fixture(), data = snapshot();
+  data.rows[4].warnings = ["counter_report_gap", "waiting_tasks_block_close", "permission_required"];
+  f.setData(data);
+  const warning = nodes(nodes(f.tree).filter(node => node.type === "tr")[5])
+    .find(node => node.props.className === "plan-workflow__blocked")!;
+  assert.equal(text(warning), "MES 권한 필요 +2");
+  assert.ok(warning.props.title.indexOf("MES 권한 필요") < warning.props.title.indexOf("대기 任务 남음"));
+  assert.ok(warning.props.title.indexOf("대기 任务 남음") < warning.props.title.indexOf("보고·카운터 차이 큼"));
+});
+test("shift closure denials show the exact reason and do not resubmit or claim a closed order", async () => {
+  for (const [code, ko, zh] of closureCases) {
+    const f = fixture();
+    nodes(f.tree).find(node => node.type === "select" && node.props["aria-label"] === "교대 설비")!
+      .props.onChange({ target: { value: "850T-1" } }); f.render(); f.acknowledge();
+    f.button("교대 실행").props.onClick();
+    f.resolve({ result: { state: "blocked", code, action_uid: null, more: false }, snapshot: snapshot(),
+      steps: 1, stopped: true, uncertain: false, reason: "result" });
+    await new Promise(resolve => setImmediate(resolve)); f.render();
+    const notice = () => nodes(f.tree).find(node => node.props.className === "plan-lifecycle__notice")!;
+    assert.ok(text(notice()).includes(ko)); assert.equal(f.button("교대 실행").props.disabled, true);
+    f.setLanguage("zh"); assert.ok(text(notice()).includes(zh)); assert.equal(f.calls.length, 1);
+  }
+});

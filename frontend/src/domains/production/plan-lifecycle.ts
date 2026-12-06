@@ -24,6 +24,9 @@ export type LifecycleResult = { state: "confirmed" | "blocked" | "rejected" | "u
 export const lifecycleLabels: Record<string, [string, string]> = {
   permission_required: ["MES 권한 필요", "需开通 MES 权限"],
   task_state_unverified: ["작업 상태 미확인", "任务状态未核验"],
+  waiting_tasks_block_close: ["대기 任务 남음 · 工单 마감 불가", "待执行任务未结束，工单不可关闭"],
+  unfinished_tasks_block_close: ["실행·중지 任务 남음 · 工单 마감 불가", "运行或暂停任务未结束，工单不可关闭"],
+  task_closure_unverified: ["전체 任务 상태 미확인 · 工单 마감 불가", "未核验全部任务状态，工单不可关闭"],
   draft: ["계획", "草稿"], material: ["원료 확정", "原料确认"], created: ["생성", "创建"],
   dispatched: ["下发", "下发"], started: ["开工", "开工"], finished: ["작업 종료", "完工"],
   closed: ["工单 마감", "工单关闭"], complete: ["입고 확인 완료", "入库确认完成"],

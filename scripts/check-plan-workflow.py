@@ -348,7 +348,8 @@ elif preview:
                             'first_qc': None if index == 2 else {'state': 'pending' if index == 3 else 'passed',
                                 'result': None if index == 3 else 'passed', 'done': 0 if index == 3 else 1, 'total': 1},
                             'patrol': None if index == 2 else {'done': max(0, index - 3), 'total': 4},
-                            'warnings': ['qc_incomplete'] if index == 3 else ['zero_report_at_close'] if index == 6 else []})
+                            'warnings': ['qc_incomplete'] if index == 3 else ['waiting_tasks_block_close'] if index == 5
+                                else ['zero_report_at_close'] if index == 6 else []})
                     if index == 3:
                         PlanOrderAction.objects.create(order=order, business_date=plan.plan_date,
                             kind='start', dedupe_key=digest({'synthetic': str(order.uid), 'kind': 'start'}),

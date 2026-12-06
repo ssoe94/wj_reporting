@@ -174,17 +174,22 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
                 result['warnings'].append('output_quantity_unverified')
             if not schedule_matches:
                 result['warnings'].append('schedule_unverified')
-            if not expected.get('task_code'):
-                return result
             if tracking:
-                # The list is sufficient for a displayed observation, never for
-                # authorizing or confirming a write. Detail permission is separate.
                 try:
-                    self._tracking_task(order, result)
+                    rows = self._order_task_rows(order)
+                    state = self._close_state(rows)
+                    result.update({key: value for key, value in state.items() if key != 'warnings'})
+                    if status != 5:
+                        result['warnings'].extend(state['warnings'])
+                    if expected.get('task_code'):
+                        self._tracking_task(order, result, rows)
                 except (PlanTransportError, KeyError, TypeError, ValueError, IndexError) as error:
                     result['warnings'].append('task_state_unverified')
+                    result['warnings'].append('task_closure_unverified')
                     if getattr(error, 'code', '') == 'permission_required':
                         result['warnings'].append('permission_required')
+                return result
+            if not expected.get('task_code'):
                 return result
             task = self._post(TASK_PATH, {'taskCode': expected['task_code']}).get('data')
             if (not isinstance(task, dict) or task.get('taskCode') != expected['task_code']
@@ -221,24 +226,50 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
         except (KeyError, ValueError, TypeError, IndexError, InvalidOperation):
             _fail()
 
-    def _tracking_task(self, order, result):
-        expected, intent = order.dispatch_evidence, order.approved_snapshot
-        filters = {'workOrderIdList': [mes_id(order.mes_id)]}
-        if expected.get('task_id'):
-            filters['taskIdList'] = [mes_id(expected['task_id'])]
+    def _order_task_rows(self, order):
+        # Never filter by the selected task: close requires every task in this
+        # exact work order, including later sequences and other processes.
         rows, expected_total = [], None
         for page in (1, 2):
-            current, total = _page(self._post(TASK_LIST_PATH, {**filters, 'page': page, 'size': 25}), page)
-            if total > 50 or expected_total not in (None, total):
+            current, total = _page(self._post(TASK_LIST_PATH, {
+                'workOrderIdList': [mes_id(order.mes_id)], 'page': page, 'size': 25}), page)
+            if not 1 <= total <= 50 or expected_total not in (None, total):
                 _fail()
             expected_total = total
             rows.extend(current)
             if len(rows) == total:
                 break
         if (any(not isinstance(row, dict) or _id(row.get('workOrderId')) != order.mes_id
-                or row.get('workOrderCode') != order.code for row in rows)
+                or row.get('workOrderCode') != order.code
+                or type(_status(row.get('taskStatus'))) is not int
+                or _status(row.get('taskStatus')) not in (1, 2, 3, 4, 5) for row in rows)
+                or len(rows) != expected_total
                 or len({_id(row.get('taskId')) for row in rows}) != len(rows)):
             _fail()
+        expected = order.dispatch_evidence
+        if expected.get('task_id') and not any(_id(row['taskId']) == expected['task_id']
+                and row.get('taskCode') == expected.get('task_code') for row in rows):
+            _fail()
+        return rows
+
+    @staticmethod
+    def _close_state(rows):
+        pending = sum(_status(row['taskStatus']) == 1 for row in rows)
+        unfinished = sum(_status(row['taskStatus']) in (2, 3) for row in rows)
+        return {'all_tasks_final': not pending and not unfinished, 'task_count': len(rows),
+            'pending_task_count': pending, 'unfinished_task_count': unfinished,
+            'warnings': (['waiting_tasks_block_close'] if pending else [])
+                + (['unfinished_tasks_block_close'] if unfinished else [])}
+
+    def read_close_state(self, order):
+        try:
+            return self._close_state(self._order_task_rows(order))
+        except (PlanTransportError, KeyError, TypeError, ValueError, IndexError) as error:
+            code = 'permission_required' if getattr(error, 'code', '') == 'permission_required' else 'task_closure_unverified'
+            raise PlanTransportError(code) from None
+
+    def _tracking_task(self, order, result, rows):
+        expected, intent = order.dispatch_evidence, order.approved_snapshot
         selected = [row for row in rows if row.get('taskCode') == expected['task_code']]
         if len(selected) != 1:
             _fail()
