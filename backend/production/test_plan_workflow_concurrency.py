@@ -46,7 +46,7 @@ class PlanWorkflowConcurrencyTests(TransactionTestCase):
         self.assertEqual(PlanWorkOrder.objects.count(),1)
         self.assertEqual({r[0]['state'] for r in results},{'disabled','unchanged'})
 
-    def test_concurrent_reupload_and_approval_never_approve_new_quantity_with_old_version(self):
+    def test_concurrent_reupload_and_approval_only_carries_the_prior_material_confirmation(self):
         data=approval_data(self.plan)
         def upload():
             with transaction.atomic():
@@ -67,7 +67,14 @@ class PlanWorkflowConcurrencyTests(TransactionTestCase):
         self.run_pair([upload,approve])
         row=ProductionPlan.objects.get()
         self.assertEqual(row.work_version,2)
-        self.assertFalse(PlanMaterialApproval.objects.filter(revision__work_id=row.work_uid,revision__version=2).exists())
+        carried = PlanMaterialApproval.objects.get(revision__work_id=row.work_uid, revision__version=2)
+        self.assertEqual(Decimal(carried.snapshot['quantity']), Decimal('2000'))
+        self.assertEqual(carried.snapshot['version'], 2)
+        self.assertEqual(carried.snapshot['inputs'][0]['required_quantity'], '40')
+        origin = PlanMaterialApproval.objects.get(pk=carried.snapshot['confirmation_origin']['approval_id'])
+        self.assertEqual(origin.revision.version, 1)
+        self.assertEqual(Decimal(origin.snapshot['quantity']), Decimal('1000'))
+        self.assertEqual(carried.actor_id, origin.actor_id)
 
     def test_two_dispatchers_produce_one_import_and_preserve_replay_fence(self):
         import time
