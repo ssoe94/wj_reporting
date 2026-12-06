@@ -104,6 +104,9 @@ def _body(response, *, exact_code_lookup=False, create_response=False):
 
 
 class PlanMesServiceTransport:
+    READ_PATHS = frozenset({LIST_PATH, BASE_PATH, INPUT_PATH, *MASTER_READ_PATHS})
+    WRITE_PATHS = frozenset({CREATE_PATH, DISPATCH_PATH})
+
     @sensitive_variables()
     def __init__(self, *, actor_id, origin=None, token_provider=None, sender=None):
         from inventory import mes
@@ -136,7 +139,7 @@ class PlanMesServiceTransport:
 
     @sensitive_variables()
     def _post(self, path, payload, *, write=False):
-        if path not in {LIST_PATH, BASE_PATH, INPUT_PATH, CREATE_PATH, DISPATCH_PATH, *MASTER_READ_PATHS} or write != (path in (CREATE_PATH, DISPATCH_PATH)):
+        if path not in self.READ_PATHS | self.WRITE_PATHS or write != (path in self.WRITE_PATHS):
             raise PlanTransportError('route_not_supported')
         if write and (not writes_enabled() or not machine_allowed(self._write_machine)):
             raise WorkflowConflict('MES plan writer is disabled.')

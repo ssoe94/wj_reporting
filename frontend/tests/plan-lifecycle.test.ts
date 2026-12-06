@@ -1,0 +1,128 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import ts from "typescript";
+import * as contract from "../src/domains/production/plan-lifecycle.ts";
+import type * as Api from "../src/domains/production/plan-lifecycle-api.ts";
+
+const scope: contract.LifecycleScope = { date: "2026-12-06", plan_type: "injection" };
+const shift = { action: "shift", key: "stage-1", machine_name: "850T-1" } as const;
+const snapshot = (key = "stage-1"): contract.LifecycleData => ({ business_date: scope.date, current_business_date: scope.date,
+  can_operate: true, write_enabled: true, task_actions_enabled: true, automation_enabled: false,
+  rows: [], changes: [], shift: { machines: [{ key, machine_name: "850T-1", can_execute: true, blockers: [] }] } });
+const result = (patch: Partial<contract.LifecycleResult> = {}): contract.LifecycleResult => ({
+  state: "confirmed", code: "observed", action_uid: "action-1", more: false, ...patch });
+
+function fixture() {
+  const source = ts.transpileModule(readFileSync(new URL("../src/domains/production/plan-lifecycle-api.ts", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  let owner = "SYNTHETIC-OWNER", snapshotReads = 0;
+  const calls: { method: string; body: any; options: any }[] = [];
+  const gets: unknown[] = [], posts: unknown[] = [];
+  const api = {} as typeof Api;
+  const modules: Record<string, unknown> = {
+    "./plan-lifecycle": contract,
+    "@/domains/auth/auth-storage": { getAuthSessionSnapshot: () => { snapshotReads++; return { id: owner }; } },
+    "@/domains/auth/auth-transition": { assertAuthSessionCurrent: (value: string) => { if (value !== owner) throw Error("owner changed"); } },
+    "@/shared/api/http": { http: {
+      get: async (path: string, options: any) => { assert.equal(path, "/production/plan-lifecycle/"); calls.push({ method: "GET", body: null, options });
+        const value = gets.shift(); if (value instanceof Error) throw value; return { data: value }; },
+      post: async (path: string, body: any, options: any) => { assert.equal(path, "/production/plan-lifecycle/"); calls.push({ method: "POST", body, options });
+        const value = posts.shift(); if (value instanceof Error) throw value; return { data: value }; },
+    } },
+  };
+  new Function("require", "exports", source)((key: string) => { assert.ok(key in modules, key); return modules[key]; }, api);
+  return { api, calls, gets, posts, replaceOwner: () => { owner = "SYNTHETIC-REPLACED"; }, get snapshotReads() { return snapshotReads; } };
+}
+
+test("manual shift rereads each confirmed stage and advances with only the new server key under one owner", async () => {
+  const f = fixture(), attempts = new Set<string>();
+  f.gets.push(snapshot(), snapshot("stage-2"), snapshot("stage-3"));
+  f.posts.push(result({ more: true }), result({ state: "complete" }));
+  const outcome = await f.api.runPlanLifecycle(scope, shift, "교대 확인", attempts);
+  assert.equal(outcome.steps, 2); assert.equal(outcome.stopped, false);
+  assert.deepEqual(f.calls.map(row => row.method), ["GET", "POST", "GET", "POST", "GET"]);
+  assert.deepEqual(f.calls.filter(row => row.method === "POST").map(row => row.body.key), ["stage-1", "stage-2"]);
+  f.calls.forEach(row => { assert.equal(row.options.authSessionId, "SYNTHETIC-OWNER"); assert.equal(row.options.skipAuthRefresh, true); });
+  assert.equal(f.snapshotReads, 1); assert.equal(attempts.size, 2);
+});
+
+test("a timeout, malformed response or unknown state fences its key and does not replay on a second click", async () => {
+  for (const response of [Error("timeout"), {}, result({ state: "NEW_STATE" as never })]) {
+    const f = fixture(), attempts = new Set<string>(); f.gets.push(snapshot(), snapshot()); f.posts.push(response);
+    const first = await f.api.runPlanLifecycle(scope, shift, "교대", attempts);
+    assert.equal(first.uncertain, true); assert.equal(first.reason, "network");
+    const second = await f.api.runPlanLifecycle(scope, shift, "교대", attempts);
+    assert.equal(second.reason, "fenced"); assert.equal(f.calls.filter(row => row.method === "POST").length, 1);
+  }
+});
+
+test("uncertain, rejected and blocked results stop even if more is true", async () => {
+  for (const state of ["uncertain", "rejected", "blocked"] as const) {
+    const f = fixture(); f.gets.push(snapshot(), snapshot("stage-2")); f.posts.push(result({ state, more: true }));
+    const outcome = await f.api.runPlanLifecycle(scope, shift, "교대", new Set());
+    assert.equal(outcome.stopped, true); assert.equal(f.calls.filter(row => row.method === "POST").length, 1);
+  }
+});
+
+test("unchanged key and changed owner each stop before a second write", async () => {
+  const same = fixture(); same.gets.push(snapshot(), snapshot()); same.posts.push(result({ more: true }));
+  assert.equal((await same.api.runPlanLifecycle(scope, shift, "교대", new Set())).reason, "unchanged_key");
+  const changed = fixture(); changed.gets.push(snapshot()); changed.posts.push(result({ more: true }));
+  const outcome = await changed.api.runPlanLifecycle(scope, shift, "교대", new Set(), changed.replaceOwner);
+  assert.equal(outcome.reason, "network"); assert.equal(changed.calls.filter(row => row.method === "POST").length, 1);
+  assert.equal(changed.snapshotReads, 1);
+});
+
+test("shift stops at fifty steps and never runs an unbounded continuation", async () => {
+  const f = fixture(); for (let i = 1; i <= 51; i++) f.gets.push(snapshot(`stage-${i}`));
+  for (let i = 0; i < 50; i++) f.posts.push(result({ more: true }));
+  const outcome = await f.api.runPlanLifecycle(scope, shift, "교대", new Set());
+  assert.equal(outcome.reason, "limit"); assert.equal(outcome.steps, 50);
+  assert.equal(f.calls.filter(row => row.method === "POST").length, 50);
+});
+
+test("future dates, disabled pilot and stale change keys cause zero writes", async () => {
+  for (const data of [{ ...snapshot(), current_business_date: "2026-12-05" }, { ...snapshot(), write_enabled: false },
+    { ...snapshot(), task_actions_enabled: false }, { ...snapshot(), can_operate: false }, snapshot("replaced-key")]) {
+    const f = fixture(); f.gets.push(data);
+    assert.equal((await f.api.runPlanLifecycle(scope, shift, "교대", new Set())).reason, "unavailable");
+    assert.equal(f.calls.filter(row => row.method === "POST").length, 0);
+  }
+});
+
+test("a selected plan change performs one action only; read-only recheck sends no reason or shift continuation", async () => {
+  const f = fixture(), data = snapshot(); data.changes = [{ key: "change-1", kind: "quantity", machine_name: "850T-1", part_no: "P1", order_uid: "o1", plan_uid: "p1", can_execute: true, blockers: [] }];
+  f.gets.push(data, data); f.posts.push(result({ more: true }));
+  assert.equal((await f.api.runPlanLifecycle(scope, { action: "apply_change", key: "change-1" }, "수량 변경", new Set())).steps, 1);
+  const read = fixture(); read.gets.push({ ...snapshot(), write_enabled: false }, snapshot()); read.posts.push(result({ more: true }));
+  await read.api.runPlanLifecycle(scope, { action: "recheck", action_uid: "action-1" }, "", new Set());
+  const post = read.calls.find(row => row.method === "POST")!;
+  assert.deepEqual(post.body, { ...scope, action: "recheck", action_uid: "action-1" });
+  assert.equal(read.calls.filter(row => row.method === "POST").length, 1);
+});
+
+test("unknown metrics and lifecycle stages stay unknown, while actual zero remains zero", () => {
+  for (const value of [null, undefined, "", "NaN", "-1", "1e400", 0]) assert.equal(contract.lifecycleQuantity(value, false), "—");
+  assert.equal(contract.lifecycleQuantity("0", false), "0"); assert.equal(contract.lifecycleQuantity("1200.5", true), "1,200.5");
+  assert.equal(contract.lifecycleLabel("new_server_stage", false), "—");
+  const data = contract.parseLifecycleData({ ...snapshot(), rows: [{ uid: "row-1", machine_name: "850T-1", part_no: "P1", stage: "unrecognized", can_start: "true", warnings: [] }] });
+  assert.equal(data.rows[0].stage, null); assert.equal(data.rows[0].can_start, false);
+  const caps = contract.parseLifecycleData({ ...snapshot(), shift: { machines: [{ ...snapshot().shift.machines[0], can_execute: "true" }] } });
+  assert.equal(caps.shift.machines[0].can_execute, false);
+});
+
+test("start requires the latest server key and capability; an old key never sends", async () => {
+  const data = snapshot(); data.rows = [{ uid: "row-1", order_uid: "order-1", plan_uid: "plan-1", work_order_code: "SYNTHETIC-WO",
+    machine_name: "850T-1", sequence: 1, part_no: "P1", stage: "dispatched", reported_quantity: null, inbound_quantity: null,
+    estimated_quantity: null, first_qc: null, patrol: null, warnings: [], observed_at: null, can_start: true,
+    can_recheck: false, action_uid: null, start_key: "start-current" }];
+  const stale = fixture(); stale.gets.push(data);
+  await stale.api.runPlanLifecycle(scope, { action: "start", order_uid: "order-1", key: "start-old" }, "금형 교체", new Set());
+  assert.equal(stale.calls.filter(row => row.method === "POST").length, 0);
+  const f = fixture(); f.gets.push(data, data); f.posts.push(result());
+  const intent = { action: "start", order_uid: "order-1", key: "start-current" } as const;
+  await f.api.runPlanLifecycle(scope, intent, "금형 교체", new Set());
+  assert.deepEqual(f.calls.find(row => row.method === "POST")!.body, { ...scope, ...intent, reason: "금형 교체" });
+});

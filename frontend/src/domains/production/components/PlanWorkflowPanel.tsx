@@ -4,6 +4,7 @@ import { changePlanWorkflow, getPlanWorkflow, refreshPlanMaterials, refreshPlanD
 import type { AppLanguage } from "@/shared/i18n/language";
 import type { PlanType } from "../api";
 import "./plan-workflow.css";
+import { PlanLifecyclePanel } from "./PlanLifecyclePanel";
 import { PlanBomPrimaryInput, PlanBomInputs, initialPlanBomInputs, isPlanBomSelectionValid, selectedPlanBomNumerator, materialSourceLabel,
   type PlanBomSource, type PlanBomInputSelection } from "./PlanBomInputs";
 import { materialRequirement } from "../plan-workflow-form";
@@ -14,7 +15,7 @@ import { prepareAndSendPlanDay, recheckPlanRequest, sendPlanSelection } from "..
 
 type Props = { date: string; language: AppLanguage; openRequest?: number };
 type EditorProps = Props & { onDirtyChange: (dirty: boolean) => void; onPendingChange: (pending: boolean) => void;
-  sendAttempts: Set<string> };
+  sendAttempts: Set<string>; lifecycleAttempts: Set<string> };
 const fields = ["bom_version", "mold_code", "resource_code", "process_code", "process_num", "route_code", "output_unit_name", "output_unit_id", "output_version"] as const;
 const fieldLabels: Record<string, [string, string]> = { bom_version: ["BOM/배합 버전", "BOM／配方版本"],
   mold_code: ["금형·셋업 코드 (있는 경우)", "模具／设置编号（如有）"], resource_code: ["MES 설비 코드", "MES设备编号"],
@@ -39,6 +40,7 @@ export function PlanWorkflowPanel({ date, language, openRequest = 0 }: Props) {
   useEffect(() => { if (openRequest > 0) setOpen(true); }, [openRequest]);
   // Ambiguous sends remain fenced when this panel is collapsed or its scope changes.
   const sendAttempts = useRef(new Set<string>());
+  const lifecycleAttempts = useRef(new Set<string>());
   return <section className="panel plan-workflow" id="plan-mes-workflow">
     <div className="plan-workflow__heading"><div><h3 className="panel__title">{language === "ko" ? "생산계획 → 원료 확정 → MES 작업지시" : "生产计划 → 原料确认 → MES工单"}</h3>
       </div>
@@ -46,11 +48,11 @@ export function PlanWorkflowPanel({ date, language, openRequest = 0 }: Props) {
     {closing && <div className="plan-workflow__discard" role="alert"><span>{language === "ko" ? "미저장 초안이 있습니다." : "有未保存的草稿。"}</span>
       <button type="button" disabled={saving} onClick={() => { if (saving) return; setOpen(false); setDraftDirty(false); setClosing(false); }}>{language === "ko" ? "초안 버리고 접기" : "放弃草稿并收起"}</button>
       <button type="button" onClick={() => setClosing(false)}>{language === "ko" ? "계속 편집" : "继续编辑"}</button></div>}
-    {open && <WorkflowEditor date={date} language={language} onDirtyChange={setDraftDirty} onPendingChange={setSaving} sendAttempts={sendAttempts.current} />}
+    {open && <WorkflowEditor date={date} language={language} onDirtyChange={setDraftDirty} onPendingChange={setSaving} sendAttempts={sendAttempts.current} lifecycleAttempts={lifecycleAttempts.current} />}
   </section>;
 }
 
-function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAttempts }: EditorProps) {
+function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAttempts, lifecycleAttempts }: EditorProps) {
   const zh = language === "zh";
   const label = (code: string) => workflowLabels[code]?.[zh ? 1 : 0] || (zh ? "请负责人确认后继续" : "담당자 확인 후 진행하세요");
   const [dayUid, setDayUid] = useState<string | null>(null);
@@ -88,6 +90,7 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
   const [defaultConfirmed, setDefaultConfirmed] = useState(false);
   const [selectedRequests, setSelectedRequests] = useState<string[]>([]);
   const [servicePending, setServicePending] = useState(false);
+  const [lifecyclePending, setLifecyclePending] = useState(false);
   const serviceInFlight = useRef(false);
   const attemptReadVersions = useRef(new Map<string, number>());
   const [serviceResults, setServiceResults] = useState<Record<string, PlanServiceResult>>({});
@@ -132,7 +135,7 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
       setMessage(response?.status === 409 ? (zh ? "计划或原料已变更。草稿已保留，请核对最新计划后重新确认。" : "계획 또는 원료가 변경되었습니다. 초안을 보존했습니다. 최신 계획을 확인하고 다시 승인하세요.")
         : `${zh ? "保存失败，已保存值不变，草稿已保留。" : "저장 실패 · 저장값은 그대로이며 초안을 보존했습니다."}${typeof response?.data?.detail === "string" ? ` ${response.data.detail}` : ""}`);
     } });
-  const busy = mutate.isPending || reviewing || servicePending;
+  const busy = mutate.isPending || reviewing || servicePending || lifecyclePending;
   const serviceLocked = busy || dateReviewRequired || dirty || !!editing || !!defaultTarget || needsReview
     || query.isFetching || query.isError || !query.isFetchedAfterMount;
   const selectedEligible = data ? selectedRequests.filter(uid => data.preview.some(group => {
@@ -555,5 +558,7 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
     {data.can_manage_defaults && !!data.requests.length && <details className="plan-workflow__requests"><summary>{zh ? "管理员记录" : "관리자 기록"} ({data.requests.length})</summary>{data.requests.map(row => <div key={row.uid}><span>{zh ? "本地准备编号" : "로컬 준비번호"}: <strong>{row.work_order_code}</strong></span><span>{label(planRequestState(row) || row.state)}</span>{safeMesId(row.mes_id) && <span>MES #{row.mes_id}</span>}{row.blockers.map(code => <span key={code}>{label(code)}</span>)}{canRecheckPlanRequest(row) && <button type="button" disabled={serviceLocked} onClick={() => recheck(row.uid)}>{zh ? "复查MES" : "MES 재조회"}</button>}</div>)}</details>}
     </>}
     </fieldset>
+    <PlanLifecyclePanel key={`${start}:${type}`} scope={{ date: start, plan_type: type }} language={language}
+      locked={serviceLocked} attempts={lifecycleAttempts} onPendingChange={setLifecyclePending} />
   </div>;
 }

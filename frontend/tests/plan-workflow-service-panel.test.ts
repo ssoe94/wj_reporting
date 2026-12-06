@@ -71,6 +71,7 @@ function fixture(initial = serviceWorkflowFixture(), attempts = new Set<string>(
     assert.equal(name, 'react/jsx-runtime'); return { jsx, jsxs: jsx };
   }, bom);
   const dependencies: Record<string, any> = {
+    "./PlanLifecyclePanel": { PlanLifecyclePanel: () => null },
     react: { Fragment: 'Fragment',
       useState: (initialValue: any) => { const slot = index++; if (!(slot in hooks)) hooks[slot] = typeof initialValue === 'function' ? initialValue() : initialValue;
         return [hooks[slot], (value: any) => { hooks[slot] = typeof value === 'function' ? value(hooks[slot]) : value; pending = true; }]; },

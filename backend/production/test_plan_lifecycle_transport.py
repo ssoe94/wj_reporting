@@ -1,0 +1,381 @@
+"""Exact public MES shapes exercised through a wholly synthetic transport."""
+from copy import deepcopy
+from decimal import Decimal
+
+from django.test import TransactionTestCase, override_settings
+from requests.exceptions import Timeout
+
+from .mes_execution_contract import parse_json_exact
+from .plan_lifecycle_transport import PlanLifecycleTransport
+from .plan_workflow import WorkflowConflict
+from .plan_workflow_transport import PlanTransportError
+from .test_plan_service_transport import (
+    APP_TOKEN, ORIGIN, ROUTE_BASE, WORK_ID, PlanServiceFixture, synthetic_response,
+)
+
+
+BASE = '/med/open/v2/work_order/base/_detail'
+OUTPUT = '/med/open/v2/work_order/output/_detail'
+TASK = '/mfg/open/v2/produce_task/_detail'
+TASK_LIST = '/mfg/open/v1/produce_task/_list'
+QC = '/quality/open/v1/task/_list'
+RECEIPTS = '/mfg/open/v2/progress_report/_list_inbound_record'
+START = '/mfg/open/v2/produce_task/_start'
+FINISH = '/mfg/open/v2/produce_task/_finish'
+CLOSE = '/med/open/v2/work_order/batch_close'
+UPDATE = '/med/open/v2/work_order/_update_work_order_base_info'
+TASK_ID = '17000000000000008'
+TASK_CODE = 'SYNTHETIC-LIFECYCLE-TASK'
+RESOURCE_ID = '17000000000000004'
+REPORT_ID = 17000000000000031
+RECEIPT_ID = 17000000000000041
+
+
+@override_settings(MES_PLAN_WRITES_ENABLED=True, MES_DAILY_ORDER_MACHINES=['imm01'],
+                   MES_PLAN_REVIEWED_CONTRACT=None, MES_TASK_ACTIONS_ENABLED=True)
+class PlanLifecycleTransportTests(PlanServiceFixture, TransactionTestCase):
+    def setUp(self):
+        super().setUp()
+        self.approve(resource_code=self.plan.machine_name)
+        self.prepare()
+        self.order = self.req.work_order
+        self.order.mes_id = WORK_ID
+        self.order.dispatch_state = 'confirmed'
+        self.order.dispatch_attempt = 1
+        self.setup = self.req.intent['setup']
+        self.unit_id = int(self.setup['output_unit_id'])
+        self.unit_name = self.setup['output_unit_name']
+        self.material_id = 17000000000000005
+        self.part = self.req.intent['part_no']
+        self.order.dispatch_evidence = {
+            'task_id': TASK_ID, 'task_code': TASK_CODE,
+            'resource_id': RESOURCE_ID, 'resource_code': self.plan.machine_name,
+            'work_order_id': WORK_ID, 'work_order_code': self.order.code,
+            'part_no': self.part, 'process_code': self.setup['process_code'],
+            'process_num': self.setup['process_num'],
+            'planned_start': self.req.contract['payload']['planStartTime'],
+            'planned_end': self.req.contract['payload']['planFinishTime'],
+            'quantity': self.req.intent['quantity'],
+        }
+        self.order.save(update_fields=['mes_id', 'dispatch_state', 'dispatch_attempt', 'dispatch_evidence'])
+        self.base = super().detail()['data']
+        self.base['status'] = {'code': 3}
+        self.base['resource'] = {'id': int(RESOURCE_ID), 'code': self.plan.machine_name}
+        self.outputs = [self.output_row()]
+        self.task_detail = {
+            'taskId': int(TASK_ID), 'taskCode': TASK_CODE,
+            'relatedWorkOrderId': int(WORK_ID), 'relatedWorkOrderCode': self.order.code,
+            'relatedProcessCode': self.setup['process_code'],
+            'relatedProcessNum': self.setup['process_num'], 'taskStatus': {'code': 2},
+            'workOrderMainOutputMaterial': {'id': self.material_id, 'code': self.part},
+            'equipments': [{'id': int(RESOURCE_ID), 'code': self.plan.machine_name}],
+            'planStartTime': self.base['plannedStartTime'], 'planEndTime': self.base['plannedFinishTime'],
+        }
+        self.task_rows = [{
+            'taskId': int(TASK_ID), 'taskCode': TASK_CODE,
+            'workOrderId': int(WORK_ID), 'workOrderCode': self.order.code,
+            'processCode': self.setup['process_code'], 'taskStatus': {'code': 2},
+            'progressReportOpenVO': {
+                'lineId': 17000000000000009,
+                'materialInfo': {'baseInfo': {'id': self.material_id, 'code': self.part}},
+                'plannedAmount': {'amount': Decimal('1000'), 'unit': self.unit()},
+            },
+        }]
+        self.qc_rows = {3: [self.qc_row(3)], 5: [self.qc_row(5)]}
+        self.qc_total = {}
+        self.receipt_rows = []
+        self.response_overrides = {}
+        self.write_response = synthetic_response({'code': 200, 'needCheck': 0, 'data': {}})
+        self.write_exception = None
+
+    def unit(self):
+        return {'id': self.unit_id, 'name': self.unit_name, 'code': 'SYNTHETIC-EA'}
+
+    def amount(self, value):
+        return {'amount': Decimal(str(value)), 'unitId': self.unit_id, 'unitName': self.unit_name}
+
+    def output_row(self, *, main=1, material_id=None, part=None, reported='0'):
+        return {
+            'id': 17000000000000009 + (0 if main else 1), 'main': main,
+            'materialId': material_id or self.material_id,
+            'material': {'baseInfo': {'id': material_id or self.material_id, 'code': part or self.part}},
+            'unitId': self.unit_id, 'unitName': self.unit_name,
+            'plannedAmount': self.amount('1000'), 'totalHoldAmount': self.amount(reported),
+            'qualifiedHoldAmount': self.amount(reported), 'disqualifiedHoldAmount': self.amount('0'),
+            'warehousedAmount': self.amount('0'),
+        }
+
+    def qc_row(self, kind, *, status=2, result=1):
+        return {
+            'id': 17000000000000020 + kind, 'code': f'SYNTHETIC-QC-{kind}',
+            'workOrderId': int(WORK_ID), 'workOrderCode': self.order.code,
+            'produceTaskId': int(TASK_ID), 'produceTaskCode': TASK_CODE,
+            'materialId': self.material_id, 'materialCode': self.part,
+            'checkType': {'code': kind}, 'status': {'code': status},
+            'inspectionResult': {'code': result},
+        }
+
+    def receipt_row(self, *, execute_type=3):
+        return {
+            'progressReportId': REPORT_ID,
+            'inboundRecord': {
+                'inboundOrderRecordId': RECEIPT_ID, 'inventoryElementId': 17000000000000051,
+                'materialId': self.material_id, 'reportRecordIds': [REPORT_ID],
+                'amount': {'amount': {'amount': '10.125', 'unit': self.unit()}},
+                'executeType': {'code': execute_type}, 'qcStatus': {'code': 1},
+                'operator': {'id': 17000000000000061}, 'operateTime': 1796601600000,
+                'storageLocation': {'storage': {'id': 17000000000000071},
+                                    'warehouse': {'id': 17000000000000072}},
+            },
+        }
+
+    def service(self, *, actor=None, sender=None):
+        return PlanLifecycleTransport(origin=ORIGIN, actor_id=(actor or self.user).pk,
+            token_provider=self.token_provider, sender=sender or self.sender)
+
+    def sender(self, url, **kwargs):
+        path = url.removeprefix(ORIGIN + ROUTE_BASE)
+        payload = parse_json_exact(kwargs['data'])
+        self.assertFalse(kwargs['allow_redirects'])
+        self.assertEqual(kwargs['headers']['Content-Type'], 'application/json')
+        self.assertIn(kwargs['params']['access_token'], (APP_TOKEN, 'SYNTHETIC-SERVICE-APP-REFRESHED'))
+        self.calls.append({'path': path, 'payload': payload})
+        if path in self.response_overrides:
+            return self.response_overrides[path]
+        if path in (START, FINISH, CLOSE, UPDATE):
+            if self.write_exception:
+                raise self.write_exception
+            return self.write_response
+        if path in (BASE, OUTPUT):
+            self.assertEqual(payload, {'workOrderId': int(WORK_ID), 'workOrderCode': self.order.code,
+                                       'warehouseFlag': False})
+            data = self.base if path == BASE else self.outputs
+        elif path == TASK:
+            self.assertTrue(payload in ({'taskId': int(TASK_ID)}, {'taskCode': TASK_CODE}))
+            data = self.task_detail
+        elif path == TASK_LIST:
+            self.assertEqual(payload['workOrderIdList'], [int(WORK_ID)])
+            self.assertEqual(payload.get('taskIdList', [int(TASK_ID)]), [int(TASK_ID)])
+            self.assertNotIn('taskIds', payload)
+            data = {'page': payload['page'], 'total': len(self.task_rows), 'list': self.task_rows}
+        elif path == QC:
+            self.assertEqual(payload['workOrderIds'], [int(WORK_ID)])
+            kind, page, size = payload['checkType'], payload['page'], payload['size']
+            self.assertIn(kind, (3, 5))
+            self.assertLessEqual(size, 25)
+            self.assertLessEqual(page, 2)
+            rows = self.qc_rows[kind]
+            data = {'page': page, 'total': self.qc_total.get(kind, len(rows)),
+                    'list': rows[(page - 1) * size:page * size]}
+        elif path == RECEIPTS:
+            self.assertEqual(payload, {'ids': [REPORT_ID]})
+            data = self.receipt_rows
+        else:
+            self.fail(f'Unexpected synthetic lifecycle route: {path}')
+        return synthetic_response({'code': 200, 'needCheck': 0, 'data': deepcopy(data)})
+
+    def test_official_output_and_task_shapes_preserve_exact_decimal_quantities(self):
+        self.outputs[0]['plannedAmount'] = self.amount('1000.125')
+        self.outputs[0]['totalHoldAmount'] = self.amount('10.125')
+        self.outputs[0]['warehousedAmount'] = self.amount('9.125')
+        self.task_rows[0]['progressReportOpenVO']['plannedAmount']['amount'] = Decimal('1000.125')
+        result = self.service().read_core(self.order)
+        self.assertEqual((result['order_status'], result['task_status']), (3, 2))
+        self.assertEqual((result['task_id'], result['task_code']), (TASK_ID, TASK_CODE))
+        for key, expected in [('planned_quantity', '1000.125'), ('task_planned_quantity', '1000.125'),
+                              ('reported_quantity', '10.125'), ('inbound_quantity', '9.125')]:
+            self.assertEqual(Decimal(str(result[key])), Decimal(expected))
+        self.assertFalse(result['all_outputs_zero_report'])
+
+    def test_every_output_explicit_zero_is_required_for_zero_report_proof(self):
+        self.assertTrue(self.service().read_core(self.order)['all_outputs_zero_report'])
+        self.outputs.append(self.output_row(main=0, material_id=self.material_id + 1,
+                                            part='SYNTHETIC-SECONDARY', reported='0.125'))
+        result = self.service().read_core(self.order)
+        self.assertFalse(result['all_outputs_zero_report'])
+
+    def test_missing_null_and_invalid_report_amount_are_unknown_not_zero(self):
+        original = deepcopy(self.outputs[0])
+        for value in [None, {}, {'amount': None}, {'amount': 'not-a-number'}, {'amount': True}]:
+            with self.subTest(value=value):
+                self.outputs[0] = deepcopy(original)
+                self.outputs[0]['totalHoldAmount'] = value
+                result = self.service().read_core(self.order)
+                self.assertIsNone(result['reported_quantity'])
+                self.assertFalse(result['all_outputs_zero_report'])
+                self.assertIn('output_quantity_unverified', result['warnings'])
+        self.outputs[0] = deepcopy(original)
+        del self.outputs[0]['totalHoldAmount']
+        self.assertFalse(self.service().read_core(self.order)['all_outputs_zero_report'])
+
+    def test_zero_qualified_amount_does_not_hide_nonzero_total_report(self):
+        self.outputs[0]['totalHoldAmount'] = self.amount('2')
+        self.outputs[0]['qualifiedHoldAmount'] = self.amount('0')
+        self.outputs[0]['disqualifiedHoldAmount'] = self.amount('2')
+        self.assertFalse(self.service().read_core(self.order)['all_outputs_zero_report'])
+
+    def test_invalid_optional_amount_unit_is_unknown_not_a_core_identity_failure(self):
+        for unit in (None, 'not-an-id', True):
+            with self.subTest(unit=unit):
+                self.outputs[0]['totalHoldAmount'] = {**self.amount('0'), 'unitId': unit}
+                result = self.service().read_core(self.order)
+                self.assertIsNone(result['reported_quantity'])
+                self.assertFalse(result['all_outputs_zero_report'])
+                self.assertIn('output_quantity_unverified', result['warnings'])
+
+    def test_empty_outputs_and_duplicate_main_output_reject_core(self):
+        original = deepcopy(self.outputs)
+        for rows in [[], original + deepcopy(original)]:
+            with self.subTest(rows=rows):
+                self.outputs = rows
+                with self.assertRaises(PlanTransportError):
+                    self.service().read_core(self.order)
+
+    def test_core_rejects_mismatched_work_order_task_process_and_resource(self):
+        original_base, original_task = deepcopy(self.base), deepcopy(self.task_detail)
+        mutations = [
+            lambda: self.base.update(code='OTHER-WO'),
+            lambda: self.base.update(id=int(WORK_ID) + 1),
+            lambda: self.task_detail.update(taskId=int(TASK_ID) + 1),
+            lambda: self.task_detail.update(taskCode='OTHER-TASK'),
+            lambda: self.task_detail.update(relatedWorkOrderId=int(WORK_ID) + 1),
+            lambda: self.task_detail.update(relatedWorkOrderCode='OTHER-WO'),
+            lambda: self.task_detail.update(relatedProcessCode='OTHER-PROCESS'),
+            lambda: self.task_detail.update(relatedProcessNum='OTHER-NUM'),
+            lambda: self.task_detail['workOrderMainOutputMaterial'].update(code='OTHER-PART'),
+            lambda: self.task_detail.update(equipments=[{'id': int(RESOURCE_ID) + 1}]),
+            lambda: self.task_detail.update(equipments=[{'id': int(RESOURCE_ID), 'code': 'OTHER-MACHINE'}]),
+        ]
+        for index, mutate in enumerate(mutations):
+            with self.subTest(index=index):
+                self.base, self.task_detail = deepcopy(original_base), deepcopy(original_task)
+                mutate()
+                with self.assertRaises(PlanTransportError):
+                    self.service().read_core(self.order)
+
+    def test_output_material_identity_must_match_the_approved_part(self):
+        self.outputs[0]['material']['baseInfo']['code'] = 'OTHER-PART'
+        with self.assertRaises(PlanTransportError):
+            self.service().read_core(self.order)
+
+    def test_task_list_cannot_supply_another_tasks_planned_quantity(self):
+        self.task_rows[0]['taskId'] = int(TASK_ID) + 1
+        with self.assertRaises(PlanTransportError):
+            self.service().read_core(self.order)
+
+    def test_complete_qc_snapshot_counts_finished_tasks_and_reports_first_result(self):
+        self.qc_rows[5].append({**self.qc_row(5, status=1, result=3), 'id': 17000000000000099})
+        result = self.service().read_snapshot(self.order)
+        self.assertEqual(result['first_qc']['state'], 'passed')
+        self.assertEqual((result['first_qc']['done'], result['first_qc']['total']), (1, 1))
+        self.assertEqual(result['patrol'], {'done': 1, 'total': 2})
+        self.assertNotIn(RECEIPTS, self.paths())
+
+    def test_incomplete_qc_denominator_is_not_presented_as_complete(self):
+        self.qc_total[5] = 51
+        result = self.service().read_snapshot(self.order)
+        self.assertIsNone(result['patrol'])
+        self.assertIn('qc_incomplete', result['warnings'])
+        self.assertLessEqual(sum(call['path'] == QC and call['payload']['checkType'] == 5
+                                 for call in self.calls), 2)
+
+    def test_qc_wrong_work_order_is_unknown_without_destroying_core_observation(self):
+        self.qc_rows[3][0]['workOrderId'] = int(WORK_ID) + 1
+        result = self.service().read_snapshot(self.order)
+        self.assertIsNone(result['first_qc'])
+        self.assertEqual(result['order_status'], 3)
+        self.assertIn('qc_incomplete', result['warnings'])
+
+    def test_exact_report_linked_receipt_verifies_inbound(self):
+        self.receipt_rows = [self.receipt_row()]
+        result = self.service().read_snapshot(self.order, report_ids=(REPORT_ID,))
+        self.assertTrue(result['inbound_record_verified'])
+
+    def test_duplicate_receipt_rows_cannot_confirm_completion(self):
+        row = self.receipt_row()
+        self.receipt_rows = [row, deepcopy(row)]
+        result = self.service().read_snapshot(self.order, report_ids=(REPORT_ID,))
+        self.assertFalse(result['inbound_record_verified'])
+        self.assertTrue(result['warnings'])
+
+    def test_reversal_receipt_cannot_confirm_production_inbound(self):
+        row = self.receipt_row(execute_type=4)
+        row['inboundRecord']['linkedOpId'] = RECEIPT_ID - 1
+        self.receipt_rows = [row]
+        result = self.service().read_snapshot(self.order, report_ids=(REPORT_ID,))
+        self.assertFalse(result['inbound_record_verified'])
+
+    def test_receipt_wrong_report_material_or_unit_is_unverified(self):
+        for field in ('report', 'material', 'unit'):
+            with self.subTest(field=field):
+                row = self.receipt_row()
+                if field == 'report':
+                    row['inboundRecord']['reportRecordIds'] = [REPORT_ID + 1]
+                elif field == 'material':
+                    row['inboundRecord']['materialId'] = self.material_id + 1
+                else:
+                    row['inboundRecord']['amount']['amount']['unit']['id'] = self.unit_id + 1
+                self.receipt_rows = [row]
+                self.assertFalse(self.service().read_snapshot(self.order,
+                    report_ids=(REPORT_ID,))['inbound_record_verified'])
+
+    def test_empty_pilot_blocks_every_writer_before_token_or_network(self):
+        requests = [
+            ('start', {'taskId': int(TASK_ID)}),
+            ('finish', {'taskId': int(TASK_ID), 'operateTime': 1796601600000}),
+            ('close', {'workOrderCodeList': [self.order.code], 'operateReason': 'SYNTHETIC shift'}),
+            ('update_quantity', {'workOrderUpdatePlanTimeList': [
+                {'code': self.order.code, 'plannedAmount': '1200.125'}]}),
+        ]
+        with override_settings(MES_DAILY_ORDER_MACHINES=[]):
+            for kind, payload in requests:
+                with self.subTest(kind=kind), self.assertRaises((WorkflowConflict, PlanTransportError)):
+                    self.service().write_action(kind, payload, self.plan.machine_name)
+        self.assert_no_transport()
+
+    def test_finish_sends_required_time_without_force_or_weak_rule_bypass(self):
+        payload = {'taskId': int(TASK_ID), 'operateTime': 1796601600000}
+        self.service().write_action('finish', payload, self.plan.machine_name)
+        self.assertEqual(self.calls, [{'path': FINISH, 'payload': payload}])
+
+    def test_finish_rejects_missing_time_force_and_weak_rule_keys(self):
+        for payload in [
+            {'taskId': int(TASK_ID)}, {'taskId': int(TASK_ID), 'operateTime': 0},
+            {'taskId': int(TASK_ID), 'operateTime': 1796601600000, 'forceFinish': True},
+            {'taskId': int(TASK_ID), 'operateTime': 1796601600000, 'skipWeakControlRule': ['SKIP_LOT_CONTROL']},
+        ]:
+            with self.subTest(payload=payload), self.assertRaises((WorkflowConflict, PlanTransportError)):
+                self.service().write_action('finish', payload, self.plan.machine_name)
+        self.assert_no_transport()
+
+    def test_quantity_update_preserves_decimal_string_and_rejects_time_change(self):
+        row = {'code': self.order.code, 'plannedAmount': '1200.125'}
+        self.service().write_action('update_quantity', {'workOrderUpdatePlanTimeList': [row]},
+                                    self.plan.machine_name)
+        self.assertEqual(self.calls[0]['payload']['workOrderUpdatePlanTimeList'][0]['plannedAmount'], '1200.125')
+        before = len(self.calls)
+        with self.assertRaises((WorkflowConflict, PlanTransportError)):
+            self.service().write_action('update_quantity', {'workOrderUpdatePlanTimeList': [
+                {**row, 'planStartTime': 1796601600000}]}, self.plan.machine_name)
+        self.assertEqual(len(self.calls), before)
+
+    def test_write_401_is_not_refreshed_or_retried(self):
+        self.write_response = synthetic_response({'code': 401, 'message': 'synthetic expired'}, status=401)
+        transport = self.service()
+        with self.assertRaises(PlanTransportError):
+            transport.write_action('start', {'taskId': int(TASK_ID)}, self.plan.machine_name)
+        self.assertEqual(self.paths(), [START])
+        self.assertEqual(self.token_requests, [False])
+        with self.assertRaises((WorkflowConflict, PlanTransportError)):
+            transport.write_action('start', {'taskId': int(TASK_ID)}, self.plan.machine_name)
+        self.assertEqual(self.paths(), [START])
+
+    def test_write_timeout_is_not_retried_and_attempt_remains_fenced(self):
+        self.write_exception = Timeout('synthetic lost response')
+        transport = self.service()
+        with self.assertRaises(PlanTransportError):
+            transport.write_action('start', {'taskId': int(TASK_ID)}, self.plan.machine_name)
+        self.assertEqual(self.paths(), [START])
+        with self.assertRaises((WorkflowConflict, PlanTransportError)):
+            transport.write_action('start', {'taskId': int(TASK_ID)}, self.plan.machine_name)
+        self.assertEqual(self.paths(), [START])

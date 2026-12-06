@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import ts from "typescript";
+import * as contract from "../src/domains/production/plan-lifecycle.ts";
+import type { LifecycleRun } from "../src/domains/production/plan-lifecycle-api.ts";
+
+type Element = { type: unknown; props: Record<string, any> };
+const nodes = (value: any): Element[] => Array.isArray(value) ? value.flatMap(nodes)
+  : value?.props ? [value, ...nodes(value.props.children)] : [];
+const text = (value: any): string => Array.isArray(value) ? value.map(text).join("")
+  : value?.props ? text(value.props.children) : typeof value === "string" || typeof value === "number" ? String(value) : "";
+const scope: contract.LifecycleScope = { date: "2026-12-06", plan_type: "injection" };
+function snapshot(): contract.LifecycleData {
+  return { business_date: scope.date, current_business_date: scope.date, can_operate: true, write_enabled: true,
+    task_actions_enabled: true, automation_enabled: false,
+    rows: contract.LIFECYCLE_STAGES.map((stage, index) => ({ uid: `row-${index}`, plan_uid: `plan-${index}`, order_uid: `order-${index}`,
+      work_order_code: `SYNTHETIC-WO-${index}`, machine_name: "850T-1", sequence: index + 1, part_no: `P${index}`, stage,
+      reported_quantity: index === 0 ? null : "0", inbound_quantity: index === 6 ? "100" : null, estimated_quantity: null,
+      first_qc: index === 4 ? { state: "pending", result: null, done: 0, total: 1 } : null,
+      patrol: index === 4 ? { done: 1, total: 3 } : null, warnings: index === 4 ? ["first_qc_pending"] : [], observed_at: null,
+      can_start: index === 3, can_recheck: index === 2, action_uid: index === 2 ? "action-2" : null, start_key: `start-${index}` })),
+    shift: { machines: [{ key: "shift-1", machine_name: "850T-1", can_execute: true, blockers: [] }] },
+    changes: [{ key: "quantity-1", machine_name: "850T-1", part_no: "P2", kind: "quantity", plan_uid: "plan-2", order_uid: "order-2", can_execute: true, blockers: [] }] };
+}
+function fixture(attempts = new Set<string>()) {
+  const source = ts.transpileModule(readFileSync(new URL("../src/domains/production/components/PlanLifecyclePanel.tsx", import.meta.url), "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
+  }).outputText;
+  const state: any[] = [], calls: { intent: contract.LifecycleIntent; reason: string }[] = [], pending: boolean[] = [];
+  let index = 0, tree: Element, data = snapshot(), language = "ko", locked = false, fetching = false;
+  let resolve!: (value: LifecycleRun) => void;
+  const api: Record<string, any> = {};
+  const modules: Record<string, unknown> = {
+    react: { useRef: (value: unknown) => { const slot = index++; return state[slot] ??= { current: value }; },
+      useState: (value: unknown) => { const slot = index++; if (!(slot in state)) state[slot] = value;
+        return [state[slot], (next: unknown) => { state[slot] = next; }]; } },
+    "react/jsx-runtime": { jsx: (type: unknown, props: any) => ({ type, props }), jsxs: (type: unknown, props: any) => ({ type, props }) },
+    "@tanstack/react-query": { useQuery: () => ({ data, isFetching: fetching, isError: false, isFetchedAfterMount: true }),
+      useQueryClient: () => ({ invalidateQueries: async () => {} }) },
+    "../plan-lifecycle": contract,
+    "../plan-lifecycle-api": { getPlanLifecycle: () => { throw Error("Render must not call a provider"); },
+      runPlanLifecycle: (_scope: unknown, intent: contract.LifecycleIntent, reason: string) => {
+        calls.push({ intent, reason }); attempts.add(contract.lifecycleFence(scope, intent));
+        return new Promise<LifecycleRun>(yes => { resolve = yes; });
+      } },
+  };
+  new Function("require", "exports", source)((name: string) => { assert.ok(name in modules, name); return modules[name]; }, api);
+  const render = () => { index = 0; tree = api.PlanLifecyclePanel({ scope, language, locked, attempts, onPendingChange: (value: boolean) => pending.push(value) }); return tree; };
+  const button = (label: string) => nodes(tree).find(node => node.type === "button" && text(node) === label)!;
+  const field = (type: string) => nodes(tree).find(node => node.type === "input" && node.props.type === type)!;
+  render();
+  return { render, button, field, calls, pending, attempts, get tree() { return tree; },
+    setData: (next: contract.LifecycleData) => { data = next; render(); },
+    setLanguage: (value: string) => { language = value; render(); },
+    setLocked: (value: boolean) => { locked = value; render(); },
+    setFetching: (value: boolean) => { fetching = value; render(); },
+    acknowledge: () => {
+      nodes(tree).find(node => node.type === "input" && !node.props.type)!.props.onChange({ target: { value: "현장 교대 확인" } }); render();
+      field("checkbox").props.onChange({ target: { checked: true } }); render();
+    }, resolve: (value: LifecycleRun) => resolve(value),
+  };
+}
+
+test("tracking retains one row per WO, all server stages, and distinguishes unknown values from actual zero", () => {
+  const f = fixture(), rows = nodes(f.tree).filter(node => node.type === "tr");
+  assert.equal(rows.length, 9); assert.match(text(rows[1]), /—/); assert.match(text(rows[2]), /0/);
+  assert.match(text(rows[7]), /工单 마감/); assert.doesNotMatch(text(rows[7]), /입고 확인 완료/);
+  assert.match(text(rows[8]), /입고 확인 완료/); assert.match(text(rows[5]), /초품 검사 미완료/);
+  assert.equal(f.calls.length, 0);
+  f.setLanguage("zh"); assert.match(text(f.tree), /工单跟踪/); assert.match(text(f.tree), /首检未完成/);
+});
+
+test("execution requires reason, explicit acknowledgement and an unlocked fresh view", () => {
+  const f = fixture(); assert.equal(f.button("开工").props.disabled, true);
+  f.acknowledge(); assert.equal(f.button("开工").props.disabled, false);
+  f.setLocked(true); assert.equal(f.button("开工").props.disabled, true);
+  f.setLocked(false); f.setFetching(true); assert.equal(f.button("开工").props.disabled, true);
+  const readonly = snapshot(); readonly.write_enabled = false; f.setFetching(false); f.setData(readonly);
+  assert.equal(f.button("开工").props.disabled, true);
+  assert.equal(nodes(f.tree).some(node => node.type === "input"), false);
+});
+
+test("double gestures dispatch once and an uncertain action remains fenced across component remount", async () => {
+  const f = fixture(); f.acknowledge(); const start = f.button("开工");
+  const first = start.props.onClick(); start.props.onClick(); assert.equal(f.calls.length, 1);
+  f.resolve({ result: { state: "uncertain", code: "lifecycle_readback_required", action_uid: "action-3", more: false },
+    snapshot: snapshot(), steps: 1, stopped: true, uncertain: true, reason: "result" });
+  await first; await new Promise(resolve => setImmediate(resolve)); f.render();
+  assert.match(text(f.tree), /불확실/); assert.equal(f.button("开工").props.disabled, true);
+  const remount = fixture(f.attempts); remount.acknowledge(); assert.equal(remount.button("开工").props.disabled, true);
+  assert.deepEqual(f.pending, [true, false]);
+});
+
+test("shift selects one machine and a fresh key; a selection change clears acknowledgement", async () => {
+  const f = fixture(); f.acknowledge();
+  nodes(f.tree).find(node => node.type === "select" && node.props["aria-label"] === "교대 설비")!.props.onChange({ target: { value: "850T-1" } }); f.render();
+  assert.equal(f.button("교대 실행").props.disabled, true); f.acknowledge();
+  f.button("교대 실행").props.onClick();
+  assert.deepEqual(f.calls[0].intent, { action: "shift", machine_name: "850T-1", key: "shift-1" });
+  f.resolve({ result: { state: "complete", code: "shift_complete", action_uid: null, more: false }, snapshot: snapshot(), steps: 3, stopped: false, uncertain: false, reason: "result" });
+  await new Promise(resolve => setImmediate(resolve)); f.render();
+  assert.doesNotMatch(text(f.tree), /확인 필요 \(shift_complete\)/);
+});
+
+test("read-only recheck stays available with writes OFF and sends no write operation", () => {
+  const f = fixture(), data = snapshot(); data.write_enabled = false; f.setData(data);
+  const recheck = f.button("재확인"); assert.equal(recheck.props.disabled, false); recheck.props.onClick();
+  assert.deepEqual(f.calls[0].intent, { action: "recheck", action_uid: "action-2" });
+  assert.equal(f.calls[0].reason, "");
+});
+
+test("only a fresh server start key with can_start releases a blocked action for another explicit click", () => {
+  const attempts = new Set([contract.lifecycleFence(scope, { action: "start", order_uid: "order-3", key: "start-3" })]);
+  const f = fixture(attempts); f.acknowledge(); assert.equal(f.button("开工").props.disabled, true);
+  const fresh = snapshot(); fresh.rows[3].start_key = "start-after-readback"; f.setData(fresh);
+  assert.equal(f.button("开工").props.disabled, false); assert.equal(f.calls.length, 0);
+  fresh.rows[3].can_start = false; f.setData(fresh);
+  assert.equal(nodes(f.tree).some(node => node.type === "button" && text(node) === "开工"), false);
+});

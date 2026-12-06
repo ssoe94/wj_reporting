@@ -1,0 +1,108 @@
+import { useRef, useState } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { getPlanLifecycle, runPlanLifecycle, type LifecycleRun } from "../plan-lifecycle-api";
+import { canRunLifecycle, lifecycleFence, lifecycleLabel, lifecycleQuantity, LIFECYCLE_STAGES,
+  type LifecycleIntent, type LifecycleScope } from "../plan-lifecycle";
+import type { AppLanguage } from "@/shared/i18n/language";
+
+type Props = { scope: LifecycleScope; language: AppLanguage; locked: boolean; attempts: Set<string>;
+  onPendingChange: (pending: boolean) => void };
+
+export function PlanLifecyclePanel({ scope, language, locked, attempts, onPendingChange }: Props) {
+  const zh = language === "zh", client = useQueryClient();
+  const query = useQuery({ queryKey: ["production", "plan-lifecycle", scope], queryFn: () => getPlanLifecycle(scope), retry: false });
+  const [reason, setReason] = useState("");
+  const [ack, setAck] = useState(false);
+  const [selectedMachine, setSelectedMachine] = useState("");
+  const [selectedChange, setSelectedChange] = useState("");
+  const [pending, setPending] = useState(false);
+  const [steps, setSteps] = useState(0);
+  const [outcome, setOutcome] = useState<LifecycleRun | null>(null);
+  const inFlight = useRef(false);
+  const data = query.data;
+  const unavailable = locked || pending || query.isFetching || query.isError || !query.isFetchedAfterMount;
+  const writable = !!data && data.can_operate && data.write_enabled && data.current_business_date === scope.date;
+  function eligible(intent: LifecycleIntent) {
+    return !!data && !unavailable && canRunLifecycle(data, scope, intent)
+      && (intent.action === "recheck" || ack && !!reason.trim() && reason.trim().length <= 200 && !attempts.has(lifecycleFence(scope, intent)));
+  }
+  async function run(intent: LifecycleIntent) {
+    if (inFlight.current || !eligible(intent)) return;
+    inFlight.current = true; setPending(true); onPendingChange(true); setOutcome(null); setSteps(0);
+    try {
+      const result = await runPlanLifecycle(scope, intent, reason, attempts, (_result, count) => setSteps(count));
+      setOutcome(result); setAck(false);
+      await Promise.all([
+        client.invalidateQueries({ queryKey: ["production", "plan-lifecycle"] }),
+        client.invalidateQueries({ queryKey: ["production", "plan-workflow"] }),
+      ]);
+    } finally { inFlight.current = false; setPending(false); onPendingChange(false); }
+  }
+  const machine = data?.shift.machines.find(row => row.machine_name === selectedMachine);
+  const change = data?.changes.find(row => row.key === selectedChange);
+  const shiftIntent: LifecycleIntent = { action: "shift", key: machine?.key, machine_name: machine?.machine_name };
+  const changeIntent: LifecycleIntent = { action: "apply_change", key: change?.key };
+  const notices: Record<string, [string, string]> = {
+    network: ["요청을 중단했습니다. 재실행하지 말고 저장된 결과를 재확인하세요.", "请求已停止。请复查已保存结果，勿重复执行。"],
+    fenced: ["이미 요청한 작업입니다. 결과 재확인이 필요합니다.", "此操作已提交，请复查结果。"],
+    unavailable: ["실행 조건이 변경되었습니다. 최신 상태를 확인하세요.", "执行条件已变更，请核对最新状态。"],
+    limit: ["50단계에 도달해 중단했습니다. 최신 상태를 확인하세요.", "已达到50步上限，请核对最新状态。"],
+    unchanged_key: ["다음 단계가 확인되지 않아 중단했습니다.", "未核验下一步，已停止执行。"],
+  };
+  function warning(code: string) {
+    const known = lifecycleLabel(code, zh);
+    return known === "—" ? `${zh ? "需核对" : "확인 필요"} (${code})` : known;
+  }
+  return <section className="plan-lifecycle" aria-label={zh ? "工单跟踪" : "工单 추적"}>
+    <div className="plan-lifecycle__heading"><h4>{zh ? "工单跟踪" : "工单 추적"}</h4>
+      <span>{scope.date} · 08:00 → {zh ? "次日" : "익일"} 08:00</span>
+      <button type="button" disabled={pending || locked || query.isFetching} onClick={() => void query.refetch()}>{zh ? "刷新跟踪" : "추적 새로고침"}</button></div>
+    {query.isLoading && <p role="status">{zh ? "加载跟踪记录…" : "추적 기록 조회 중…"}</p>}
+    {query.isError && <p role="alert">{zh ? "跟踪记录读取失败，请重新读取。" : "추적 기록 조회 실패 · 다시 조회하세요."}</p>}
+    {data && <>
+      {writable && <div className="plan-lifecycle__controls">
+        <label className="plan-lifecycle__reason"><span>{zh ? "执行依据" : "실행 근거"}</span><input value={reason} maxLength={200} disabled={unavailable}
+          onChange={event => { setReason(event.target.value); setAck(false); }} /></label>
+        <label className="plan-lifecycle__ack"><input type="checkbox" checked={ack} disabled={unavailable}
+          onChange={event => setAck(event.target.checked)} />{zh ? "核对日期·设备·操作" : "날짜·설비·작업 확인"}</label>
+        {!!data.shift.machines.length && <div className="plan-lifecycle__action-pair"><select aria-label={zh ? "交班设备" : "교대 설비"} value={selectedMachine} disabled={unavailable}
+          onChange={event => { setSelectedMachine(event.target.value); setAck(false); }}><option value="">{zh ? "选择交班设备" : "교대 설비 선택"}</option>
+          {data.shift.machines.map(row => <option key={row.machine_name} value={row.machine_name}>{row.machine_name}{!row.can_execute ? (zh ? " · 待核对" : " · 확인 필요") : ""}</option>)}</select>
+          <button type="button" disabled={!machine || !eligible(shiftIntent)} onClick={() => void run(shiftIntent)}>{zh ? "执行交班" : "교대 실행"}</button></div>}
+        {!!data.changes.length && <div className="plan-lifecycle__action-pair"><select aria-label={zh ? "当日计划变更" : "당일 계획 변경"} value={selectedChange} disabled={unavailable}
+          onChange={event => { setSelectedChange(event.target.value); setAck(false); }}><option value="">{zh ? "选择计划变更" : "계획 변경 선택"}</option>
+          {data.changes.map(row => <option key={row.key} value={row.key}>{row.machine_name} · {row.part_no} · {lifecycleLabel(row.kind, zh)}</option>)}</select>
+          <button type="button" disabled={!change || !eligible(changeIntent)} onClick={() => void run(changeIntent)}>{zh ? "应用当天变更" : "당일 변경 반영"}</button></div>}
+        {[...(machine?.blockers || []), ...(change?.blockers || [])].map((code, index) => <span className="plan-workflow__blocked" key={`${index}:${code}`}>{warning(code)}</span>)}
+      </div>}
+      {pending && <p role="status" aria-live="polite">{zh ? `正在核验第${steps + 1}步…` : `${steps + 1}단계 확인 중…`}</p>}
+      {outcome && <div className="plan-lifecycle__notice" role="status"><span>{outcome.reason === "result"
+        ? lifecycleLabel(outcome.result?.state, zh) : notices[outcome.reason]?.[zh ? 1 : 0]}
+        {outcome.result?.code && !["confirmed", "complete"].includes(outcome.result.state) && <small>{warning(outcome.result.code)}</small>}</span>
+        {outcome.result?.action_uid && <button type="button" disabled={!eligible({ action: "recheck", action_uid: outcome.result.action_uid })}
+          onClick={() => void run({ action: "recheck", action_uid: outcome.result!.action_uid! })}>{zh ? "复查结果" : "결과 재확인"}</button>}</div>}
+      <div className="plan-workflow__table-wrap"><table className="plan-lifecycle__table"><caption className="plan-workflow__caption">{zh ? "每行一个工单，含已移除计划的工单。完成须关闭且已核验入库。" : "삭제된 계획의 工单 포함 · 工单별 한 행. 완료는 마감과 입고 확인 후 표시합니다."}</caption>
+        <thead><tr>{(zh ? ["产品／工单", "设备·序号", "进度", "报工", "入库", "计数估算", "首检", "巡检", "操作"]
+          : ["품번 / 工单", "설비·순번", "진행", "보고", "입고", "카운터 추정", "초품", "순회", "동작"]).map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
+        <tbody>{data.rows.map(row => {
+          const stageIndex = row.stage ? LIFECYCLE_STAGES.indexOf(row.stage) : -1;
+          const stageText = LIFECYCLE_STAGES.map((stage, index) => `${lifecycleLabel(stage, zh)}${index === stageIndex ? (zh ? "（当前）" : " (현재)") : ""}`).join(" → ");
+          const startIntent: LifecycleIntent = { action: "start", order_uid: row.order_uid || undefined, key: row.start_key };
+          const recheckIntent: LifecycleIntent = { action: "recheck", action_uid: row.action_uid || undefined };
+          const cells = (zh ? ["报工", "入库", "计数估算"] : ["보고", "입고", "카운터 추정"]);
+          return <tr key={row.uid}><td data-label={zh ? "工单" : "工单"}><strong>{row.part_no || "—"}</strong><small>{row.work_order_code || "—"}</small></td>
+            <td data-label={zh ? "设备·序号" : "설비·순번"}>{row.machine_name} · {row.sequence}</td>
+            <td data-label={zh ? "进度" : "진행"}><span className="plan-lifecycle__stage" title={stageText}>{lifecycleLabel(row.stage, zh)}</span>
+              <span className="plan-lifecycle__steps" role="img" aria-label={stageText} title={stageText}>{LIFECYCLE_STAGES.map((stage, index) =>
+                <i key={stage} className={index === stageIndex ? "is-current" : ""} />)}</span>
+              {!!row.warnings.length && <span className="plan-workflow__blocked" title={row.warnings.map(warning).join(" · ")}>{warning(row.warnings[0])}{row.warnings.length > 1 ? ` +${row.warnings.length - 1}` : ""}</span>}
+              {row.observed_at && <small>{zh ? "核验" : "확인"} {new Date(row.observed_at).toLocaleTimeString(zh ? "zh-CN" : "ko-KR", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hour12: false })}</small>}</td>
+            {[row.reported_quantity, row.inbound_quantity, row.estimated_quantity].map((value, index) => <td className="plan-lifecycle__quantity" data-label={cells[index]} key={cells[index]}>{lifecycleQuantity(value, zh)}</td>)}
+            <td data-label={zh ? "首检" : "초품"}>{row.first_qc ? <>{lifecycleLabel(row.first_qc.state, zh)}<small>{row.first_qc.done}/{row.first_qc.total}{row.first_qc.result ? ` · ${lifecycleLabel(row.first_qc.result, zh)}` : ""}</small></> : "—"}</td>
+            <td data-label={zh ? "巡检" : "순회"}>{row.patrol ? `${row.patrol.done}/${row.patrol.total}` : "—"}</td>
+            <td data-label={zh ? "操作" : "동작"}>{row.can_start && <button type="button" disabled={!eligible(startIntent)} onClick={() => void run(startIntent)}>{zh ? "开工" : "开工"}</button>}
+              {row.can_recheck && row.action_uid && <button type="button" disabled={!eligible(recheckIntent)} onClick={() => void run(recheckIntent)}>{zh ? "复查" : "재확인"}</button>}</td></tr>;
+        })}{!data.rows.length && <tr><td colSpan={9}>{zh ? "当天没有跟踪记录。" : "선택일 추적 기록이 없습니다."}</td></tr>}</tbody></table></div>
+    </>}
+  </section>;
+}

@@ -1,7 +1,7 @@
 import type { InjectionDowntimeConfirmation } from "@/domains/production/api";
 import type { InjectionTransitionAnalysis, InjectionTransitionEvent } from "@/domains/production/injection-transition-analysis";
 import type { RealtimeProgressRow } from "@/domains/production/realtime-progress";
-import type { Assessment, MesTaskReconciliation, ReconciliationMachine } from "@/domains/production/mes-task-reconciliation";
+import type { Assessment, MesTaskReconciliation, ReconciliationMachine, ReconciliationTask } from "@/domains/production/mes-task-reconciliation";
 
 export const INJECTION_MACHINE_COUNT = 17;
 /** A business day with fewer shots than this is setup or test shots, not production. */
@@ -148,6 +148,17 @@ export function buildMachineBoardRows(input: {
 }
 
 export type TaskActionKind = "start" | "resume" | "pause" | "close_work_order";
+
+/** A mold-change start is explicit, limited to a waiting task matched to today's pilot plan. */
+export function canSelectDailyTaskStart(row: MachineBoardRow, task: ReconciliationTask, businessDate: string,
+  pilotMachines: readonly string[]): boolean {
+  return row.machineNumber !== null && row.mes.state === "ready" && row.mesMachine?.plan_scope === "present"
+    && !row.mes.held && task.status === 1 && !!task.work_order_code && !!task.task_code
+    && pilotMachines.some(name => Number(name.match(/-(\d+)$/)?.[1]) === row.machineNumber)
+    && row.mesMachine.plans.some(plan => plan.plan_date === businessDate && !plan.group_incomplete
+      && plan.part_no.trim().toUpperCase() === task.part_no.trim().toUpperCase()
+      && plan.matching_task_ids.includes(task.task_id));
+}
 
 export type TaskRecommendation = {
   taskId: string;

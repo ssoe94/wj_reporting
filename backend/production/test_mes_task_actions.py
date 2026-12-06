@@ -84,7 +84,8 @@ class ParseTests(SimpleTestCase):
         bad = [
             None, {'items': [item()]}, {'reason': ' ', 'items': [item()]}, {'reason': 'x' * 201, 'items': [item()]},
             {'reason': 'r', 'items': []}, {'reason': 'r', 'items': [item()] * 31},
-            {'reason': 'r', 'items': [item(action='finish')]},
+            {'reason': 'r', 'items': [item(action='scrap')]},
+            {'reason': 'r', 'items': [item(action='finish', status=4)]},
             {'reason': 'r', 'items': [item(task_id='12a')]},
             {'reason': 'r', 'items': [item(machine=18)]},
             {'reason': 'r', 'items': [item(status=4)]},
@@ -96,6 +97,12 @@ class ParseTests(SimpleTestCase):
         for payload in bad:
             with self.subTest(payload=payload), self.assertRaises(ActionRequestError):
                 parse_items(payload)
+
+    def test_finish_requires_an_open_task_state(self):
+        for status in (1, 2, 3):
+            with self.subTest(status=status):
+                items, _ = parse_items({'reason': 'SYNTHETIC shift', 'items': [item('finish', status=status)]})
+                self.assertEqual((items[0].action, items[0].expected_status), ('finish', status))
 
 
 class ExecuteTests(SimpleTestCase):
@@ -218,20 +225,21 @@ class ActionViewTests(TestCase):
         self.assertEqual(response.status_code, 409)
         request = self.factory.get('/api/production/mes-task-actions/')
         force_authenticate(request, user=self.staff)
-        self.assertEqual(MesTaskActionView.as_view()(request).data, {'enabled': False, 'permitted': True})
+        self.assertEqual(MesTaskActionView.as_view()(request).data,
+                         {'enabled': False, 'permitted': True, 'daily_order_machines': []})
         self.assertFalse(MesTaskActionLog.objects.exists())
 
-    @override_settings(MES_TASK_ACTIONS_ENABLED=True)
+    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_DAILY_ORDER_MACHINES=['850T-17'])
     def test_requires_plan_edit_permission(self):
         self.assertEqual(self.post(self.viewer, {'reason': 'r', 'items': [item()]}).status_code, 403)
 
-    @override_settings(MES_TASK_ACTIONS_ENABLED=True)
+    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_DAILY_ORDER_MACHINES=['850T-17'])
     def test_invalid_request_writes_nothing(self):
         response = self.post(self.staff, {'reason': '', 'items': [item()]})
         self.assertEqual(response.status_code, 400)
         self.assertFalse(MesTaskActionLog.objects.exists())
 
-    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_TASK_ACTION_OPERATOR_ID=None)
+    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_DAILY_ORDER_MACHINES=['850T-17'], MES_TASK_ACTION_OPERATOR_ID=None)
     def test_logs_every_result_with_the_server_actor_and_clears_task_cache(self):
         mes = FakeMes([detail(status=2), detail(status=3), detail('5', 3)], [{'code': 200}])
         original = MesTaskActionView.sender
@@ -256,3 +264,34 @@ class ActionViewTests(TestCase):
         self.assertEqual((log.actor, log.action, log.outcome, log.status_after), (self.staff, 'pause', 'confirmed', 3))
         self.assertEqual(log.request_id, response.data['request_id'])
         self.assertIsNone(cache.get(TASK_LIST_CACHE_KEY))
+
+    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_DAILY_ORDER_MACHINES=[])
+    def test_default_empty_pilot_blocks_before_provider_or_log_and_get_exposes_empty_scope(self):
+        with patch.object(MesTaskActionView, 'sender') as send, \
+                patch('production.plan_lifecycle.execute_order_action') as lifecycle:
+            response = self.post(self.staff, {'reason': 'SYNTHETIC pause', 'items': [item()]})
+            self.assertEqual((response.status_code, response.data['code']), (409, 'pilot_disabled'))
+            request = self.factory.get('/api/production/mes-task-actions/')
+            force_authenticate(request, user=self.staff)
+            availability = MesTaskActionView.as_view()(request)
+        self.assertEqual(availability.data, {'enabled': True, 'permitted': True, 'daily_order_machines': []})
+        self.assertEqual(availability['Cache-Control'], 'no-store')
+        send.assert_not_called()
+        lifecycle.assert_not_called()
+        self.assertFalse(MesTaskActionLog.objects.exists())
+        self.assertIsNotNone(cache.get(TASK_LIST_CACHE_KEY))
+
+    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_DAILY_ORDER_MACHINES=['850T-17'])
+    def test_one_outside_pilot_item_blocks_entire_batch_before_provider(self):
+        with patch.object(MesTaskActionView, 'sender') as send, \
+                patch('production.plan_lifecycle.execute_order_action') as lifecycle:
+            response = self.post(self.staff, {'reason': 'SYNTHETIC batch',
+                'items': [item(), item(task_id='102', machine=16)]})
+            request = self.factory.get('/api/production/mes-task-actions/')
+            force_authenticate(request, user=self.staff)
+            availability = MesTaskActionView.as_view()(request)
+        self.assertEqual((response.status_code, response.data['code']), (409, 'pilot_disabled'))
+        self.assertEqual(availability.data['daily_order_machines'], ['850T-17'])
+        send.assert_not_called()
+        lifecycle.assert_not_called()
+        self.assertFalse(MesTaskActionLog.objects.exists())

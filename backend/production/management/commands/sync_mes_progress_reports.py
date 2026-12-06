@@ -115,6 +115,18 @@ class Command(BaseCommand):
         # a full fleet scan. Dry runs never run the side task.
         if not dry_run:
             try:
+                from production.plan_lifecycle_tracking import sync_daily_tracking
+                tracking = sync_daily_tracking()
+                self.stdout.write(f'[Daily order tracking] {tracking}')
+            except Exception:
+                self.stderr.write('[Daily order tracking] Deferred; MES report sync completed successfully.')
+            try:
+                from production.plan_lifecycle import run_automatic_shift
+                shift = run_automatic_shift()
+                self.stdout.write(f'[Daily order shift] {shift}')
+            except Exception:
+                self.stderr.write('[Daily order shift] Deferred; MES report sync completed successfully.')
+            try:
                 from lgent.continuous import run
                 result=run(60,min_interval_seconds=1800)
                 self.stdout.write(f'[LGENT shared cron] {result}')

@@ -458,15 +458,43 @@ class PlanWorkflowTests(TestCase):
         plan.refresh_from_db();self.approve(plan)
         self.assertIn('below_existing_execution_review',self.groups()[0]['blockers'])
 
-    def test_product_machine_or_lot_change_cannot_update_an_existing_order(self):
-        plan=new_plan(actor=self.user);self.approve(plan)
-        group=self.groups()[0]
-        prepare(date(2026,10,8),date(2026,10,8),'injection',[group['key']],self.user)
-        plan.part_no='OTHER-PART';plan.save()
-        with transaction.atomic():
-            lock_type('injection');_record(plan,self.user,'changed')
-        self.approve(plan)
-        self.assertIn('work_target_changed_review',self.groups()[0]['blockers'])
+    def test_product_machine_or_lot_change_creates_new_order_without_rewriting_old_intent(self):
+        for sequence, (field, value) in enumerate((('part_no', 'OTHER-PART'),
+                ('machine_name', '850T-16'), ('lot_no', 'SYNTHETIC-LOT')), start=1):
+            with self.subTest(field=field):
+                plan = new_plan(machine='850T-17', sequence=sequence, actor=self.user)
+                self.approve(plan)
+                group = next(row for row in self.groups() if str(plan.work_uid) in row['members'])
+                first = prepare(date(2026, 10, 8), date(2026, 10, 8), 'injection', [group['key']], self.user)[0]
+                request = PlanMesRequest.objects.get(uid=first['uid'])
+                order = request.work_order
+                order.mes_id, order.observed_at, order.observation_complete = str(17000000000000000 + sequence), request.created_at, True
+                order.save(update_fields=['mes_id', 'observed_at', 'observation_complete'])
+                request.state, request.attempt = 'confirmed', 1
+                request.save(update_fields=['state', 'attempt'])
+                PlanMesRequestEvent.objects.create(request=request, state='confirmed',
+                    evidence={'complete': True, 'work_order_code': order.code, 'status': 2})
+                original_order = PlanWorkOrder.objects.filter(pk=order.pk).values().get()
+                original_request = PlanMesRequest.objects.filter(pk=request.pk).values().get()
+                original_history = list(request.events.order_by('id').values())
+                setattr(plan, field, value)
+                plan.save()
+                with transaction.atomic():
+                    lock_type('injection')
+                    _record(plan, self.user, 'changed')
+                self.approve(plan)
+                group = next(row for row in self.groups() if str(plan.work_uid) in row['members'])
+                expected = f'WJ-ZS-20261008-16-{sequence}' if field == 'machine_name' else order.code + '-R2'
+                self.assertEqual((group['operation'], group['daily_code'], group['blockers']), ('create', expected, []))
+                generated = prepare(date(2026, 10, 8), date(2026, 10, 8), 'injection', [group['key']], self.user)[0]
+                self.assertEqual(generated['work_order_code'], expected)
+                group = next(row for row in self.groups() if str(plan.work_uid) in row['members'])
+                repeated = prepare(date(2026, 10, 8), date(2026, 10, 8), 'injection', [group['key']], self.user)[0]
+                self.assertEqual((repeated['state'], repeated['work_order_code']), ('unchanged', expected))
+                self.assertEqual(PlanWorkOrder.objects.filter(pk=order.pk).values().get(), original_order)
+                self.assertEqual(PlanMesRequest.objects.filter(pk=request.pk).values().get(), original_request)
+                self.assertEqual(list(request.events.order_by('id').values()), original_history)
+                self.assertEqual(PlanWorkOrder.objects.filter(code=expected).count(), 1)
 
     def test_stale_preview_and_stale_claim_blocked_after_plan_change(self):
         plan = new_plan(actor=self.user); self.approve(plan)

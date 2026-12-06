@@ -25,6 +25,7 @@ TASK_ACTIONS = {
     'start': ('/mfg/open/v2/produce_task/_start', {1}, 2),
     'resume': ('/mfg/open/v2/produce_task/_resume', {3}, 2),
     'pause': ('/mfg/open/v2/produce_task/_pause', {2}, 3),
+    'finish': ('/mfg/open/v2/produce_task/_finish', {1, 2, 3}, 4),
 }
 CLOSE_ACTION = 'close_work_order'
 ALLOWED_ACTIONS = {*TASK_ACTIONS, CLOSE_ACTION}
@@ -153,9 +154,9 @@ def _result(item: ActionItem, outcome: str, **extra: Any) -> dict[str, Any]:
 
 def _task_body(item: ActionItem, reason: str, actor_label: str, operator_id: int | None, now_ms: int) -> dict[str, Any]:
     body: dict[str, Any] = {'taskId': int(item.task_id)}
-    if item.action in {'pause', 'resume'}:
+    if item.action in {'pause', 'resume', 'finish'}:
         body['operateTime'] = now_ms
-        if operator_id is not None:
+        if operator_id is not None and item.action != 'finish':
             body['operatorId'] = operator_id
     if item.action == 'pause':
         body['operateReason'] = reason
