@@ -4,9 +4,12 @@ import io
 import json
 import sys
 import unittest
+from contextlib import contextmanager
 from datetime import datetime
-from types import ModuleType
-from unittest.mock import Mock, patch
+from types import ModuleType, SimpleNamespace
+from unittest.mock import Mock, call, patch
+
+import requests
 
 from django.core.management.base import CommandError
 
@@ -93,6 +96,68 @@ class SyntheticMes:
 
 
 class DiscoveryTests(unittest.TestCase):
+    def test_long_pages_fit_extended_budget_but_stop_at_600_seconds(self):
+        for seconds_per_page, completes in ((100, True), (150, False)):
+            with self.subTest(seconds_per_page=seconds_per_page):
+                mes = SyntheticMes(count=162, tasks_per_order=162)
+                elapsed = [0]
+
+                def slow_read(path, body):
+                    elapsed[0] += seconds_per_page
+                    return mes(path, body)
+
+                with patch('production.mes_task_reader.monotonic', side_effect=lambda: elapsed[0]):
+                    if completes:
+                        self.assertEqual(len(cleanup.read_tasks(slow_read)), 162)
+                    else:
+                        with self.assertRaisesRegex(cleanup.CleanupBlocked, '^mes_time_limit$'):
+                            cleanup.read_tasks(slow_read)
+                self.assertEqual(len(mes.calls), 5 if completes else 4)
+                self.assertFalse(mes.writes())
+
+    def test_synthetic_manifest_keeps_original_golden_digest(self):
+        with patch('sys.stderr', new=io.StringIO()):
+            snapshot = cleanup.discover(SyntheticMes())
+        self.assertEqual(snapshot['digest'], '23393253cb2087647d2bb24f633685512432d6ebf720e2846e7c1c3c059d8799')
+
+    def test_discovery_progress_goes_to_stderr_every_20_orders_including_excluded(self):
+        mes = SyntheticMes(82, 1)
+        mes.orders['GD-0001']['createdAt'] = epoch('2026-09-01')
+        stderr, stdout = io.StringIO(), io.StringIO()
+        with patch('sys.stderr', new=stderr), patch('sys.stdout', new=stdout), \
+                patch.object(cleanup, 'monotonic', side_effect=[10, 11.25, 12.5, 13.75, 15]):
+            result = cleanup.discover(mes)
+        progress = [json.loads(line) for line in stderr.getvalue().splitlines()]
+        self.assertEqual([row['processed'] for row in progress], [20, 40, 60, 80])
+        self.assertEqual([row['total'] for row in progress], [82] * 4)
+        self.assertEqual([row['elapsed_seconds'] for row in progress], [1.2, 2.5, 3.8, 5])
+        self.assertTrue(all(row['event'] == 'discovery_progress' for row in progress))
+        self.assertEqual(len(result['excluded']), 1)
+        self.assertEqual(stdout.getvalue(), '')
+        self.assertFalse(mes.writes())
+
+    def test_large_task_rows_use_40_row_pages_within_exact_json_limit(self):
+        from .mes_execution_contract import parse_json_exact, MesExecutionContractError
+        mes = SyntheticMes(count=162, tasks_per_order=162)
+        for row in mes.tasks:
+            row['synthetic_large_metadata'] = 'x' * 5300
+
+        def bounded_send(path, body):
+            return parse_json_exact(json.dumps(mes(path, body)).encode())
+
+        oversized = json.dumps(mes(cleanup.TASK_LIST, {'page': 1, 'size': 100})).encode()
+        self.assertGreater(len(oversized), 512 * 1024)
+        with self.assertRaises(MesExecutionContractError):
+            parse_json_exact(oversized)
+        mes.calls.clear()
+        for order_id in (None, '1'):
+            rows = cleanup.read_tasks(bounded_send, order_id=order_id)
+            self.assertEqual(len(rows), 162)
+            self.assertEqual(len({row['task_id'] for row in rows}), 162)
+        self.assertEqual(len(mes.calls), 10)
+        self.assertTrue(all(body['size'] == 40 for _, body in mes.calls))
+        self.assertFalse(mes.writes())
+
     def test_read_only_manifest_groups_tasks_and_preserves_exact_quantities(self):
         mes = SyntheticMes()
         snapshot = cleanup.discover(mes)
@@ -352,9 +417,9 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(mes.tasks[0]['taskStatus']['code'], 5)
         self.assertTrue(all(state['status'] == 5 for row in result['results']
                             for state in row['readback']['task_states']))
-        # 2 global pages + 82 discovery order lists + 82 preflight order lists.
+        # 5 global 40-row pages + 82 discovery lists + 82 preflight lists.
         # Post-write confirmation never adds a search-backed task-list request.
-        self.assertEqual(sum(path == cleanup.TASK_LIST for path, _ in mes.calls), 166)
+        self.assertEqual(sum(path == cleanup.TASK_LIST for path, _ in mes.calls), 169)
 
     def test_direct_task_status_preflight_blocks_when_search_list_is_stale(self):
         mes = SyntheticMes()
@@ -445,17 +510,224 @@ class TransportTests(unittest.TestCase):
         fake.MES_ROUTE_BASE = '/route'
         fake.get_app_access_token = Mock(return_value='synthetic-token')
         fake.get_access_token = Mock(side_effect=AssertionError('USER token path is forbidden'))
-        with patch.dict(sys.modules, {'inventory.mes': fake}), patch('requests.post', side_effect=TimeoutError('synthetic-token')) as post:
-            with self.assertRaisesRegex(cleanup.CleanupBlocked, '^mes_result_unavailable$'):
+        with patch.dict(sys.modules, {'inventory.mes': fake}), patch('requests.post', side_effect=TimeoutError('synthetic-token')) as post, \
+                patch.object(cleanup, 'MES_CALL_INTERVAL_SECONDS', 0), patch.object(cleanup, 'sleep'):
+            with self.assertRaisesRegex(cleanup.CleanupBlocked, '^mes_result_unavailable:close:timeout$'):
                 cleanup.mes_sender(cleanup.CLOSE, {'workOrderCodeList': ['GD-1'], 'operateReason': cleanup.REASON})
         post.assert_called_once()
         fake.get_app_access_token.assert_called_once()
         fake.get_access_token.assert_not_called()
         self.assertFalse(post.call_args.kwargs['allow_redirects'])
-        self.assertEqual(post.call_args.kwargs['timeout'], (3, 15))
+        self.assertEqual(post.call_args.kwargs['timeout'], (15, 60))
         self.assertNotIn('synthetic-token', post.call_args.args[0])
 
     def test_create_start_reverse_and_unrelated_routes_are_never_exposed(self):
         for path in ('/med/open/v2/work_order/_doimport', '/mfg/open/v2/produce_task/_start', cleanup.REVERSE_CLOSE):
             with self.subTest(path=path), self.assertRaisesRegex(cleanup.CleanupBlocked, 'route_not_allowed'):
                 cleanup.mes_sender(path, {})
+
+
+def transport_response(payload=None, *, status=200, content=None):
+    if content is None:
+        content = json.dumps(payload if payload is not None else {'code': 200, 'data': {}}).encode()
+    return SimpleNamespace(status_code=status, content=content, history=[])
+
+
+@contextmanager
+def synthetic_transport(side_effect):
+    fake = ModuleType('inventory.mes')
+    fake.MES_BASE_URL, fake.MES_ROUTE_BASE = 'https://synthetic.invalid', '/route'
+    fake.get_app_access_token = Mock(return_value='synthetic-token')
+    with patch.dict(sys.modules, {'inventory.mes': fake}), patch('requests.post', side_effect=side_effect) as post, \
+            patch.object(cleanup, 'MES_CALL_INTERVAL_SECONDS', 0), patch.object(cleanup, 'sleep') as sleep:
+        yield post, sleep
+
+
+class RetryTransportTests(unittest.TestCase):
+    def failures(self):
+        return [
+            ('connect_timeout', requests.ConnectTimeout('synthetic-token https://private.invalid')),
+            ('timeout', requests.Timeout('synthetic-token https://private.invalid')),
+            ('connection', requests.ConnectionError('synthetic-token https://private.invalid')),
+            ('http_429', transport_response(status=429)),
+            ('http_502', transport_response(status=502)),
+            ('code_500', transport_response({'code': 500, 'message': 'synthetic-token https://private.invalid'})),
+            ('json_parse', transport_response(content=b'{synthetic-token https://private.invalid')),
+        ]
+
+    def test_each_read_route_recovers_from_retryable_failures_with_one_then_three_second_backoff(self):
+        success = {'code': 200, 'data': {'synthetic': True}}
+        for path in (cleanup.TASK_LIST, cleanup.TASK_DETAIL, cleanup.BASE_DETAIL):
+            for kind, failure in self.failures():
+                with self.subTest(path=path, kind=kind), synthetic_transport([failure, failure, transport_response(success)]) as (post, sleep):
+                    self.assertEqual(cleanup.mes_sender(path, {'synthetic': 'read-only'}), success)
+                    self.assertEqual(post.call_count, 3)
+                    self.assertEqual(sleep.call_args_list, [call(0), call(1), call(0), call(3), call(0)])
+                    self.assertTrue(all(invocation.kwargs['allow_redirects'] is False for invocation in post.call_args_list))
+                    self.assertTrue(all(invocation.kwargs['timeout'] == (15, 30) for invocation in post.call_args_list))
+
+    def test_retry_exhaustion_has_bounded_attempts_and_safe_phase_specific_errors(self):
+        for path, phase in ((cleanup.TASK_LIST, 'task_list'), (cleanup.TASK_DETAIL, 'task_detail'),
+                            (cleanup.BASE_DETAIL, 'base_detail')):
+            for kind, failure in self.failures():
+                with self.subTest(path=path, kind=kind), synthetic_transport([failure] * 3) as (post, sleep):
+                    with self.assertRaises(cleanup.CleanupBlocked) as error:
+                        cleanup.mes_sender(path, {})
+                    self.assertEqual(str(error.exception), f'mes_result_unavailable:{phase}:{kind}')
+                    self.assertEqual(post.call_count, 3)
+                    self.assertEqual(sleep.call_args_list, [call(0), call(1), call(0), call(3), call(0)])
+
+    def test_nonretryable_http_and_unexpected_errors_stop_after_one_read_attempt(self):
+        for failure, kind in ((transport_response(status=403), 'http_403'),
+                              (RuntimeError('synthetic-token https://private.invalid'), 'unexpected')):
+            with self.subTest(kind=kind), synthetic_transport([failure]) as (post, sleep):
+                with self.assertRaises(cleanup.CleanupBlocked) as error:
+                    cleanup.mes_sender(cleanup.BASE_DETAIL, {})
+                self.assertEqual(str(error.exception), f'mes_result_unavailable:base_detail:{kind}')
+                post.assert_called_once()
+                self.assertEqual(sleep.call_args_list, [call(0)])
+
+    def test_close_never_retries_timeout_connection_http_json_or_rejection(self):
+        for kind, failure in self.failures() + [('unexpected', RuntimeError('synthetic-token'))]:
+            with self.subTest(kind=kind), synthetic_transport([failure]) as (post, sleep):
+                with self.assertRaises(cleanup.CleanupBlocked) as error:
+                    cleanup.mes_sender(cleanup.CLOSE, {'workOrderCodeList': ['GD-1']})
+                self.assertEqual(str(error.exception), f'mes_result_unavailable:close:{kind}')
+                post.assert_called_once()
+                self.assertEqual(post.call_args.kwargs['timeout'], (15, 60))
+                self.assertEqual(sleep.call_args_list, [call(0)])
+
+    def test_successful_calls_are_spaced_before_each_dispatch(self):
+        self.assertEqual(cleanup.MES_CALL_INTERVAL_SECONDS, 0.15)
+        events = []
+        def post(*args, **kwargs):
+            events.append('post')
+            return transport_response()
+        with synthetic_transport(post) as (_, sleep):
+            sleep.side_effect = lambda seconds: events.append(('sleep', seconds))
+            cleanup.mes_sender(cleanup.TASK_DETAIL, {})
+            cleanup.mes_sender(cleanup.CLOSE, {})
+        self.assertEqual(events, [('sleep', 0), 'post', ('sleep', 0), 'post'])
+
+    def test_task_list_does_not_erase_exhausted_transport_reason(self):
+        with synthetic_transport([requests.Timeout('synthetic-token')] * 3) as (post, _):
+            with self.assertRaisesRegex(cleanup.CleanupBlocked, '^mes_result_unavailable:task_list:timeout$'):
+                cleanup.read_tasks(cleanup.mes_sender)
+        self.assertEqual(post.call_count, 3)
+
+
+class ApplyRetryIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.mes = SyntheticMes()
+        with patch('sys.stderr', new=io.StringIO()):
+            self.snapshot = cleanup.discover(self.mes)
+        self.attempts = []
+
+    def response(self, url, **kwargs):
+        path = url.removeprefix('https://synthetic.invalid/route')
+        body = kwargs['json']
+        self.attempts.append((path, copy.deepcopy(body)))
+        return transport_response(self.mes(path, body))
+
+    def apply(self):
+        events = []
+        result = cleanup.apply_cleanup(cleanup.mes_sender, self.snapshot, self.snapshot['digest'], events.append)
+        return result, events
+
+    def test_preflight_and_postwrite_readback_retry_without_repeating_close(self):
+        counts = {'preflight': 0, 'readback': 0}
+        def post(url, **kwargs):
+            path = url.removeprefix('https://synthetic.invalid/route')
+            phase = ('preflight' if path == cleanup.BASE_DETAIL and not self.mes.writes()
+                     else 'readback' if path == cleanup.TASK_DETAIL and self.mes.writes() else None)
+            if phase and counts[phase] < 2:
+                counts[phase] += 1
+                raise requests.Timeout('synthetic-token')
+            return self.response(url, **kwargs)
+        with synthetic_transport(post) as (_, sleep):
+            result, _ = self.apply()
+        self.assertEqual(counts, {'preflight': 2, 'readback': 2})
+        self.assertEqual(result['counts'], {'confirmed': 82})
+        self.assertEqual(len(self.mes.writes()), 3)
+        self.assertEqual([entry.args[0] for entry in sleep.call_args_list if entry.args[0]], [1, 3, 1, 3])
+        self.assertEqual(result['digest'], self.snapshot['digest'])
+
+    def test_exhausted_preflight_stops_before_close_and_preserves_reason(self):
+        count = 0
+        def post(url, **kwargs):
+            nonlocal count
+            if url.endswith(cleanup.TASK_LIST):
+                count += 1
+                raise requests.Timeout('synthetic-token')
+            return self.response(url, **kwargs)
+        with synthetic_transport(post):
+            result, events = self.apply()
+        self.assertEqual(count, 3)
+        self.assertFalse(self.mes.writes())
+        self.assertEqual(result['counts'], {'blocked': 30, 'not_sent': 52})
+        self.assertEqual(result['results'][0]['reason'], 'mes_result_unavailable:task_list:timeout')
+        self.assertFalse(any(event['event'] == 'batch_sending' for event in events))
+        self.assertNotIn('synthetic-token', json.dumps([result, events]))
+
+    def test_exhausted_readback_stays_uncertain_and_prevents_later_batches(self):
+        count = 0
+        def post(url, **kwargs):
+            nonlocal count
+            if url.endswith(cleanup.TASK_DETAIL) and self.mes.writes() and kwargs['json']['taskId'] == 1:
+                count += 1
+                raise requests.ConnectionError('synthetic-token')
+            return self.response(url, **kwargs)
+        with synthetic_transport(post):
+            result, events = self.apply()
+        self.assertEqual(count, 3)
+        self.assertEqual(len(self.mes.writes()), 1)
+        self.assertEqual(result['counts'], {'uncertain': 1, 'confirmed': 29, 'not_sent': 52})
+        self.assertEqual(result['results'][0]['reason'], 'mes_result_unavailable:task_detail:connection')
+        self.assertNotIn('synthetic-token', json.dumps([result, events]))
+
+    def test_close_connect_timeout_marks_batch_not_sent_without_retry_or_readback(self):
+        routes = []
+        def post(url, **kwargs):
+            path = url.removeprefix('https://synthetic.invalid/route')
+            routes.append(path)
+            if path == cleanup.CLOSE:
+                raise requests.ConnectTimeout('synthetic-token https://private.invalid')
+            return self.response(url, **kwargs)
+        with synthetic_transport(post) as (_, sleep):
+            result, events = self.apply()
+        self.assertEqual(routes.count(cleanup.CLOSE), 1)
+        self.assertEqual(routes[-1], cleanup.CLOSE)
+        self.assertFalse(self.mes.writes())
+        self.assertEqual(result['counts'], {'not_sent': 82})
+        self.assertEqual(result['reverse_candidates'], [])
+        recorded = [event for event in events if event['event'] == 'order_result']
+        self.assertEqual(len(recorded), 30)
+        self.assertTrue(all(row['outcome'] == 'not_sent' and
+                            row['reason'] == 'mes_result_unavailable:close:connect_timeout' for row in recorded))
+        self.assertTrue(all(entry.args == (0,) for entry in sleep.call_args_list))
+        self.assertNotIn('synthetic-token', json.dumps([result, events]))
+
+    def test_close_read_timeout_or_generic_connection_error_remains_uncertain_after_readback(self):
+        for exception, kind in ((requests.ReadTimeout, 'timeout'), (requests.ConnectionError, 'connection')):
+            with self.subTest(exception=exception.__name__):
+                self.mes = SyntheticMes()
+                routes = []
+                def post(url, **kwargs):
+                    path = url.removeprefix('https://synthetic.invalid/route')
+                    routes.append(path)
+                    if path == cleanup.CLOSE:
+                        # The server accepted the write, but its response was lost.
+                        self.mes(path, kwargs['json'])
+                        raise exception('synthetic-token https://private.invalid')
+                    return self.response(url, **kwargs)
+                with synthetic_transport(post):
+                    result, events = self.apply()
+                self.assertEqual(routes.count(cleanup.CLOSE), 1)
+                after_close = routes[routes.index(cleanup.CLOSE) + 1:]
+                self.assertIn(cleanup.BASE_DETAIL, after_close)
+                self.assertIn(cleanup.TASK_DETAIL, after_close)
+                self.assertEqual(result['counts'], {'uncertain': 30, 'not_sent': 52})
+                self.assertEqual(result['results'][0]['reason'], f'mes_result_unavailable:close:{kind}')
+                self.assertEqual(result['results'][0]['readback']['status'], 5)
+                self.assertEqual(len(self.mes.writes()), 1)
+                self.assertNotIn('synthetic-token', json.dumps([result, events]))
