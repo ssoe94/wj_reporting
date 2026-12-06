@@ -28,7 +28,13 @@ class SyntheticMes:
         self.write_exception = None
         self.ack_override = None
         self.after_write = None
-        self.closed_task_status = 5
+        self.closed_task_status = None
+        self.task_write_exception = None
+        self.task_ack_override = None
+        self.task_rejections = {}
+        self.task_after_write = None
+        self.task_final_states = {}
+        self.close_states = []
         self.lag_task_list = False
         self.list_snapshot = None
         self.task_detail_status = {}
@@ -66,21 +72,37 @@ class SyntheticMes:
             return {'code': 200, 'data': {
                 'taskId': row['taskId'], 'taskCode': row['taskCode'],
                 'relatedWorkOrderId': self.orders[row['workOrderCode']]['id'],
-                'relatedWorkOrderCode': row['workOrderCode'], 'processCode': row['processCode'],
+                'relatedWorkOrderCode': row['workOrderCode'], 'relatedProcessCode': row['processCode'],
                 'taskStatus': {'code': self.task_detail_status.get(row['taskId'], row['taskStatus']['code'])},
                 'workOrderMainOutputMaterial': {'code': row['progressReportOpenVO']['materialInfo']['baseInfo']['code']},
             }}
+        if path in (cleanup.FINISH, cleanup.CANCEL):
+            if self.task_write_exception:
+                raise self.task_write_exception
+            row = next(row for row in self.tasks if row['taskId'] == body['taskId'])
+            response = self.task_rejections.get(row['taskId'], self.task_ack_override)
+            if response is None:
+                response = {'code': 200, 'data': {}}
+            if response.get('code') == 200 and response.get('needCheck') in (None, 0):
+                if self.lag_task_list and self.list_snapshot is None:
+                    self.list_snapshot = copy.deepcopy(self.tasks)
+                row['taskStatus']['code'] = self.task_final_states.get(row['taskId'], 4 if path.endswith('_finish') else 5)
+            if self.task_after_write:
+                self.task_after_write(self, row)
+            return copy.deepcopy(response)
         if path == cleanup.CLOSE:
             if self.write_exception:
                 raise self.write_exception
             codes = body['workOrderCodeList']
+            self.close_states.append({code: [row['taskStatus']['code'] for row in self.tasks
+                                            if row['workOrderCode'] == code] for code in codes})
             if self.lag_task_list and self.list_snapshot is None:
                 self.list_snapshot = copy.deepcopy(self.tasks)
             for code in codes:
                 if code not in self.fail:
                     self.orders[code]['status']['code'] = 5
                     for row in self.tasks:
-                        if row['workOrderCode'] == code and row['taskStatus']['code'] in (1, 2, 3):
+                        if row['workOrderCode'] == code and self.closed_task_status is not None:
                             row['taskStatus']['code'] = self.closed_task_status
             if self.after_write:
                 self.after_write(self, codes)
@@ -93,6 +115,9 @@ class SyntheticMes:
 
     def writes(self):
         return [body for path, body in self.calls if path == cleanup.CLOSE]
+
+    def task_writes(self):
+        return [(path, body) for path, body in self.calls if path in (cleanup.FINISH, cleanup.CANCEL)]
 
 
 class DiscoveryTests(unittest.TestCase):
@@ -115,10 +140,19 @@ class DiscoveryTests(unittest.TestCase):
                 self.assertEqual(len(mes.calls), 5 if completes else 4)
                 self.assertFalse(mes.writes())
 
-    def test_synthetic_manifest_keeps_original_golden_digest(self):
+    def test_synthetic_manifest_adds_actions_to_digest_without_changing_original_fields(self):
         with patch('sys.stderr', new=io.StringIO()):
             snapshot = cleanup.discover(SyntheticMes())
-        self.assertEqual(snapshot['digest'], '23393253cb2087647d2bb24f633685512432d6ebf720e2846e7c1c3c059d8799')
+        legacy_orders = copy.deepcopy(snapshot['orders'])
+        for order in legacy_orders:
+            for task in order['tasks']:
+                task.pop('action', None)
+        self.assertEqual(cleanup.digest(legacy_orders), '23393253cb2087647d2bb24f633685512432d6ebf720e2846e7c1c3c059d8799')
+        self.assertNotEqual(snapshot['digest'], cleanup.digest(legacy_orders))
+        self.assertEqual(snapshot['digest'], cleanup.digest(snapshot['orders']))
+        changed = copy.deepcopy(snapshot['orders'])
+        changed[0]['tasks'][0]['action'] = 'cancel'
+        self.assertNotEqual(snapshot['digest'], cleanup.digest(changed))
 
     def test_discovery_progress_goes_to_stderr_every_20_orders_including_excluded(self):
         mes = SyntheticMes(82, 1)
@@ -319,7 +353,8 @@ class ApplyTests(unittest.TestCase):
         self.assertTrue(all(body['operateReason'] == cleanup.REASON for body in mes.writes()))
         self.assertEqual(len(result['reverse_candidates']), 82)
         self.assertTrue(all(row['status_before'] == 3 for row in result['reverse_candidates']))
-        self.assertEqual(events[0]['event'], 'batch_sending')
+        self.assertEqual(events[0]['event'], 'task_sending')
+        self.assertEqual(len([row for row in events if row['event'] == 'batch_sending']), 3)
         self.assertTrue(all(row['readback']['status'] == 5 for row in result['results']))
 
     def test_reviewed_digest_or_gate_mismatch_prevents_any_write(self):
@@ -329,6 +364,7 @@ class ApplyTests(unittest.TestCase):
             with self.subTest(count=count, expected=expected), self.assertRaises(cleanup.CleanupBlocked):
                 cleanup.apply_cleanup(mes, snapshot, snapshot['digest'] if expected == 'correct' else expected, lambda _: None)
             self.assertEqual(mes.writes(), [])
+            self.assertEqual(mes.task_writes(), [])
 
     def test_preflight_status_report_quantity_or_new_sibling_change_stops_before_write(self):
         for change in ('status', 'quantity', 'new_sibling', 'date'):
@@ -347,7 +383,9 @@ class ApplyTests(unittest.TestCase):
             result, _ = self.run_apply(mes, snapshot)
             with self.subTest(change=change):
                 self.assertEqual(mes.writes(), [])
-                self.assertEqual(result['counts'], {'blocked': 30, 'not_sent': 52})
+                self.assertEqual(mes.task_writes(), [])
+                self.assertEqual(result['counts'], {'not_sent': 82})
+                self.assertEqual(result['task_counts'], {'blocked': 30, 'not_sent': 134})
 
     def test_partial_rejection_is_distinct_and_only_confirmed_orders_are_reverse_candidates(self):
         mes = SyntheticMes()
@@ -357,6 +395,72 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(len(mes.writes()), 3)
         self.assertEqual(len(result['reverse_candidates']), 80)
 
+    def test_failed_reason_is_mapped_to_each_order_in_results_and_events_without_retries(self):
+        mes = SyntheticMes()
+        mes.fail = {'GD-0001', 'GD-0040'}
+        reasons = {'GD-0001': '工单存在未完成的生产任务，不能关闭', 'GD-0040': '工单存在未完成的检验任务'}
+        snapshot = cleanup.discover(mes)
+        def send(path, body):
+            response = mes(path, body)
+            if path == cleanup.CLOSE:
+                response['unrelated_private_payload'] = 'synthetic-secret-not-for-output'
+                for entry in response['data']['failResults']:
+                    entry['failedReason'] = reasons[entry['workOrderCode']]
+            return response
+        events = []
+        result = cleanup.apply_cleanup(send, snapshot, snapshot['digest'], events.append)
+        self.assertEqual(result['counts'], {'rejected': 2, 'confirmed': 80})
+        self.assertEqual(len(mes.writes()), 3)
+        self.assertEqual({row['work_order_code']: row['failed_reason'] for row in result['results']
+                          if row['outcome'] == 'rejected'}, reasons)
+        self.assertEqual({row['work_order_code']: row['failed_reason'] for row in events
+                          if row['event'] == 'order_result' and row['outcome'] == 'rejected'}, reasons)
+        self.assertTrue(all('failed_reason' not in row for row in result['results'] if row['outcome'] == 'confirmed'))
+        self.assertNotIn('synthetic-secret-not-for-output', json.dumps([result, events]))
+
+    def test_failed_reason_survives_uncertain_readback_without_replacing_diagnostic(self):
+        mes = SyntheticMes()
+        mes.fail = {'GD-0001'}
+        snapshot = cleanup.discover(mes)
+        def send(path, body):
+            if path == cleanup.BASE_DETAIL and mes.writes() and body['workOrderCode'] == 'GD-0001':
+                raise cleanup.CleanupBlocked('mes_result_unavailable:base_detail:timeout')
+            response = mes(path, body)
+            if path == cleanup.CLOSE:
+                response['data']['failResults'][0]['failedReason'] = '工单尚有未完成任务'
+            return response
+        result = cleanup.apply_cleanup(send, snapshot, snapshot['digest'], lambda _: None)
+        first = result['results'][0]
+        self.assertEqual((first['outcome'], first['failed_reason']), ('uncertain', '工单尚有未完成任务'))
+        self.assertEqual(first['reason'], 'mes_result_unavailable:base_detail:timeout')
+        self.assertEqual(len(mes.writes()), 1)
+        self.assertEqual(result['counts'], {'uncertain': 1, 'confirmed': 29, 'not_sent': 52})
+
+    def test_failed_reason_sanitizes_secrets_urls_controls_and_bounds_text(self):
+        source = ('工单不能关闭\n\x00 access_token=TOKEN_PRIVATE appSecret: SECRET_PRIVATE '
+                  '"api_key": "API_PRIVATE" Authorization: Bearer BEARER_PRIVATE Basic BASIC_PRIVATE '
+                  'https://private.invalid/path?token=URL_PRIVATE www.hidden.invalid '
+                  'password PASSWORD_PRIVATE ' + '未完成任务 ' * 100)
+        payload = {'code': 200, 'data': {'failAmount': 1, 'failResults': [
+            {'workOrderCode': 'GD-1', 'failedReason': source}]}}
+        reason = cleanup.failed_reasons(payload, ['GD-1'])['GD-1']
+        self.assertTrue(reason.startswith('工单不能关闭'))
+        self.assertIn('未完成任务', reason)
+        self.assertLessEqual(len(reason), 200)
+        self.assertNotIn('\n', reason)
+        self.assertNotIn('\x00', reason)
+        for secret in ('TOKEN_PRIVATE', 'SECRET_PRIVATE', 'API_PRIVATE', 'BEARER_PRIVATE', 'BASIC_PRIVATE',
+                       'URL_PRIVATE', 'PASSWORD_PRIVATE', 'private.invalid', 'hidden.invalid'):
+            self.assertNotIn(secret, reason)
+
+    def test_absent_or_nonstring_failed_reason_remains_empty_without_stringifying_payload(self):
+        for entry in ({}, {'failedReason': None}, {'failedReason': 3},
+                      {'failedReason': ['synthetic-secret']}, {'failedReason': {'secret': 'synthetic-secret'}}):
+            with self.subTest(entry=entry):
+                payload = {'code': 200, 'data': {'failAmount': 1, 'failResults': [
+                    {'workOrderCode': 'GD-1', **entry}]}}
+                self.assertEqual(cleanup.failed_reasons(payload, ['GD-1']), {'GD-1': ''})
+
     def test_timeout_is_not_retried_and_later_batches_are_not_sent(self):
         mes = SyntheticMes()
         mes.write_exception = TimeoutError('secret-synthetic-token')
@@ -365,7 +469,7 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(result['counts'], {'uncertain': 30, 'not_sent': 52})
         self.assertNotIn('secret-synthetic-token', json.dumps([result, events]))
 
-    def test_success_http_or_incomplete_ack_is_not_proof_and_halts_later_batches(self):
+    def test_success_http_or_incomplete_ack_without_final_readback_is_not_proof(self):
         cases = [
             {'code': 200}, {'code': 200, 'data': {}},
             {'code': 200, 'data': {'failAmount': 1, 'failResults': []}},
@@ -374,6 +478,7 @@ class ApplyTests(unittest.TestCase):
         ]
         for payload in cases:
             mes = SyntheticMes()
+            mes.fail = set(mes.orders)
             mes.ack_override = payload
             result, _ = self.run_apply(mes)
             with self.subTest(payload=payload):
@@ -414,12 +519,12 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(result['counts'], {'confirmed': 82})
         self.assertEqual(len(mes.writes()), 3)
         self.assertEqual(mes.list_snapshot[0]['taskStatus']['code'], 2)
-        self.assertEqual(mes.tasks[0]['taskStatus']['code'], 5)
-        self.assertTrue(all(state['status'] == 5 for row in result['results']
+        self.assertEqual(mes.tasks[0]['taskStatus']['code'], 4)
+        self.assertTrue(all(state['status'] in (4, 5) for row in result['results']
                             for state in row['readback']['task_states']))
-        # 5 global 40-row pages + 82 discovery lists + 82 preflight lists.
-        # Post-write confirmation never adds a search-backed task-list request.
-        self.assertEqual(sum(path == cleanup.TASK_LIST for path, _ in mes.calls), 169)
+        # Discovery plus bounded per-order preflights; stale list state never
+        # replaces the direct detail evidence that tasks finished successfully.
+        self.assertLessEqual(sum(path == cleanup.TASK_LIST for path, _ in mes.calls), 333)
 
     def test_direct_task_status_preflight_blocks_when_search_list_is_stale(self):
         mes = SyntheticMes()
@@ -427,7 +532,9 @@ class ApplyTests(unittest.TestCase):
         mes.task_detail_status[1] = 4
         result, _ = self.run_apply(mes, snapshot)
         self.assertEqual(mes.writes(), [])
-        self.assertEqual(result['counts'], {'blocked': 30, 'not_sent': 52})
+        self.assertEqual(mes.task_writes(), [])
+        self.assertEqual(result['counts'], {'not_sent': 82})
+        self.assertEqual(result['task_counts'], {'blocked': 1, 'not_sent': 163})
 
     def test_direct_task_identity_must_match_even_when_list_matches(self):
         for field, value in (('taskId', 999), ('taskCode', 'OTHER'),
@@ -444,7 +551,9 @@ class ApplyTests(unittest.TestCase):
             result = cleanup.apply_cleanup(send, snapshot, snapshot['digest'], lambda _: None)
             with self.subTest(field=field):
                 self.assertEqual(mes.writes(), [])
-                self.assertEqual(result['counts'], {'blocked': 30, 'not_sent': 52})
+                self.assertEqual(mes.task_writes(), [])
+                self.assertEqual(result['counts'], {'not_sent': 82})
+                self.assertEqual(result['task_counts'], {'blocked': 1, 'not_sent': 163})
 
     def test_direct_readback_permission_failure_stops_without_retry_or_secret_output(self):
         mes = SyntheticMes()
@@ -460,6 +569,210 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(len(mes.writes()), 1)
         self.assertEqual(result['counts'], {'uncertain': 30, 'not_sent': 52})
         self.assertNotIn('secret-synthetic-token', json.dumps(result))
+
+
+class TaskFinalizationTests(unittest.TestCase):
+    def snapshot(self, mes):
+        with patch('sys.stderr', new=io.StringIO()):
+            return cleanup.discover(mes)
+
+    def run_apply(self, mes, snapshot=None):
+        snapshot = snapshot or self.snapshot(mes)
+        events, progress = [], io.StringIO()
+        with patch('sys.stderr', new=progress):
+            result = cleanup.apply_cleanup(mes, snapshot, snapshot['digest'], events.append)
+        return result, events, progress.getvalue()
+
+    def test_manifest_assigns_reported_work_to_finish_and_zero_to_cancel_and_blocks_unknown(self):
+        mes = SyntheticMes(162, 1)
+        for row in mes.tasks[75:]:
+            row['progressReportOpenVO']['alreadyReportedAmount']['amount'] = '0'
+        snapshot = self.snapshot(mes)
+        self.assertTrue(snapshot['apply_allowed'])
+        self.assertEqual(snapshot['action_counts'], {'finish': 75, 'cancel': 87})
+        for order in snapshot['orders']:
+            task = order['tasks'][0]
+            self.assertEqual(task['action'], 'finish' if int(task['task_id']) <= 75 else 'cancel')
+        del mes.tasks[0]['progressReportOpenVO']['alreadyReportedAmount']
+        unknown = self.snapshot(mes)
+        self.assertFalse(unknown['apply_allowed'])
+        self.assertIsNone(unknown['orders'][0]['tasks'][0]['action'])
+        self.assertTrue(any(row['reason'] == 'reported_quantity_unknown' for row in unknown['blockers']))
+        with self.assertRaises(cleanup.CleanupBlocked):
+            cleanup.apply_cleanup(mes, unknown, unknown['digest'], lambda _: None)
+        self.assertFalse(mes.task_writes())
+        self.assertFalse(mes.writes())
+
+    def test_finish_cancel_payloads_are_one_shot_before_closing_only_final_tasks(self):
+        mes = SyntheticMes(162, 1)
+        for row in mes.tasks[75:]:
+            row['progressReportOpenVO']['alreadyReportedAmount']['amount'] = '0'
+        snapshot = self.snapshot(mes)
+        self.assertEqual(snapshot['action_counts'], {'finish': 75, 'cancel': 87})
+        result, events, progress = self.run_apply(mes, snapshot)
+        self.assertEqual(result['task_counts'], {'confirmed': 162})
+        self.assertEqual(result['counts'], {'confirmed': 162})
+        self.assertTrue(result['cancellation_irreversible'])
+        writes = mes.task_writes()
+        self.assertEqual(len(writes), 162)
+        self.assertEqual(len({body['taskId'] for _, body in writes}), 162)
+        self.assertEqual(sum(path == cleanup.FINISH for path, _ in writes), 75)
+        self.assertEqual(sum(path == cleanup.CANCEL for path, _ in writes), 87)
+        for path, body in writes:
+            if path == cleanup.FINISH:
+                self.assertEqual(set(body), {'taskId', 'operateTime', 'forceFinish'})
+                self.assertIs(body['forceFinish'], False)
+                self.assertIs(type(body['operateTime']), int)
+                self.assertGreater(body['operateTime'], 0)
+            else:
+                self.assertEqual(set(body), {'taskId'})
+        paths = [path for path, _ in mes.calls]
+        self.assertGreater(paths.index(cleanup.CLOSE), max(index for index, path in enumerate(paths)
+                                                         if path in (cleanup.FINISH, cleanup.CANCEL)))
+        self.assertTrue(all(state in (4, 5) for batch in mes.close_states for states in batch.values() for state in states))
+        self.assertEqual(len([row for row in events if row['event'] == 'task_result']), 162)
+        updates = [json.loads(line) for line in progress.splitlines() if json.loads(line)['event'] == 'task_progress']
+        self.assertEqual([row['processed'] for row in updates], [30, 60, 90, 120, 150, 162])
+
+    def test_action_requires_its_own_final_readback_state_and_uncertainty_stops_immediately(self):
+        for action, reported, wrong_state in (('finish', '1', 5), ('cancel', '0', 4)):
+            with self.subTest(action=action):
+                mes = SyntheticMes()
+                mes.tasks[0]['progressReportOpenVO']['alreadyReportedAmount']['amount'] = reported
+                mes.task_final_states[1] = wrong_state
+                result, _, _ = self.run_apply(mes)
+                first = result['task_results'][0]
+                self.assertEqual((first['action'], first['outcome']), (action, 'uncertain'))
+                self.assertEqual(result['task_counts'], {'uncertain': 1, 'not_sent': 163})
+                self.assertEqual(len(mes.task_writes()), 1)
+                self.assertFalse(mes.writes())
+                self.assertEqual(result['reverse_candidates'], [])
+
+    def test_explicit_rejection_and_needcheck_preserve_safe_evidence_and_skip_nonfinal_order(self):
+        for code, need_check, expected_reason in ((400, None, 'mes_rejected'),
+                                                 (200, 1, 'mes_confirmation_required'),
+                                                 (3500060, None, 'no_permission')):
+            with self.subTest(code=code, need_check=need_check):
+                mes = SyntheticMes()
+                mes.task_rejections[1] = {'code': code, 'needCheck': need_check, 'subCode': 'SYNTHETIC_REJECT',
+                    'message': '暂停中的任务不能完工 ' + '需要人工处理 ' * 30 + ' access_token=PRIVATE https://private.invalid'}
+                result, _, _ = self.run_apply(mes)
+                first = result['task_results'][0]
+                self.assertEqual((first['outcome'], first['reason'], first['mes_code']), ('rejected', expected_reason, code))
+                self.assertEqual(first['mes_sub_code'], 'SYNTHETIC_REJECT')
+                self.assertTrue(first['mes_message'].startswith('暂停中的任务不能完工'))
+                self.assertLessEqual(len(first['mes_message']), 80)
+                self.assertNotIn('PRIVATE', str(first))
+                self.assertEqual(result['task_counts'], {'rejected': 1, 'confirmed': 163})
+                self.assertEqual(result['counts'], {'skipped_tasks_not_final': 1, 'confirmed': 81})
+                self.assertEqual(len(mes.task_writes()), 164)
+                self.assertNotIn('GD-0001', [code for batch in mes.writes() for code in batch['workOrderCodeList']])
+
+    def test_ten_identical_consecutive_rejections_stop_before_next_task_and_all_closes(self):
+        mes = SyntheticMes()
+        mes.task_ack_override = {'code': 400, 'subCode': 'SAME', 'message': '任务状态不允许完工'}
+        result, _, _ = self.run_apply(mes)
+        self.assertEqual(result['task_counts'], {'rejected': 10, 'not_sent': 154})
+        self.assertEqual(len(mes.task_writes()), 10)
+        self.assertFalse(mes.writes())
+        self.assertEqual(result['reverse_candidates'], [])
+
+    def test_different_rejection_resets_consecutive_stop_counter(self):
+        mes = SyntheticMes()
+        for task_id in range(1, 12):
+            mes.task_rejections[task_id] = {'code': 400, 'subCode': 'SYNTHETIC',
+                                          'message': '不同的拒绝原因' if task_id == 10 else '相同拒绝原因'}
+        result, _, _ = self.run_apply(mes)
+        self.assertEqual(result['task_counts'], {'rejected': 11, 'confirmed': 153})
+        self.assertEqual(len(mes.task_writes()), 164)
+        self.assertTrue(mes.writes())
+
+    def test_connect_timeout_is_not_sent_but_other_lost_response_is_uncertain_without_retry(self):
+        for error, outcome in ((cleanup.CleanupConnectTimeout('mes_result_unavailable:finish:connect_timeout'), 'not_sent'),
+                               (requests.ReadTimeout('synthetic-token'), 'uncertain')):
+            with self.subTest(outcome=outcome):
+                mes = SyntheticMes()
+                mes.task_write_exception = error
+                result, events, _ = self.run_apply(mes)
+                self.assertEqual(result['task_results'][0]['outcome'], outcome)
+                self.assertEqual(len(mes.task_writes()), 1)
+                self.assertFalse(mes.writes())
+                self.assertNotIn('synthetic-token', json.dumps([result, events]))
+                self.assertEqual(result['reverse_candidates'], [])
+
+    def test_task_preflight_status_change_is_blocked_before_task_write(self):
+        mes = SyntheticMes()
+        snapshot = self.snapshot(mes)
+        mes.task_detail_status[1] = 4
+        result, _, _ = self.run_apply(mes, snapshot)
+        self.assertEqual(result['task_results'][0]['outcome'], 'blocked')
+        self.assertFalse(mes.task_writes())
+        self.assertFalse(mes.writes())
+
+    def test_missing_or_wrong_detail_process_and_part_blocks_before_any_task_write(self):
+        mutations = [
+            lambda row: row.pop('relatedProcessCode'),
+            lambda row: row.update(relatedProcessCode='JG'),
+            lambda row: row.update(processCode='JG'),
+            lambda row: row.pop('workOrderMainOutputMaterial'),
+            lambda row: row.update(workOrderMainOutputMaterial={}),
+            lambda row: row.update(workOrderMainOutputMaterial={'code': 'OTHER-PART'}),
+        ]
+        for index, mutate in enumerate(mutations):
+            with self.subTest(index=index):
+                mes = SyntheticMes()
+                snapshot = self.snapshot(mes)
+                def send(path, body):
+                    response = mes(path, body)
+                    if path == cleanup.TASK_DETAIL and body['taskId'] == 1:
+                        mutate(response['data'])
+                    return response
+                result = cleanup.apply_cleanup(send, snapshot, snapshot['digest'], lambda _: None)
+                self.assertEqual(result['task_results'][0]['outcome'], 'blocked')
+                self.assertFalse(mes.task_writes())
+                self.assertFalse(mes.writes())
+
+    def test_new_report_before_irreversible_cancel_blocks_without_cancelling(self):
+        mes = SyntheticMes()
+        mes.tasks[0]['progressReportOpenVO']['alreadyReportedAmount']['amount'] = '0'
+        snapshot = self.snapshot(mes)
+        group_reads = 0
+        def send(path, body):
+            nonlocal group_reads
+            if path == cleanup.TASK_LIST and body.get('workOrderIdList') == [1]:
+                group_reads += 1
+                if group_reads == 2:
+                    mes.tasks[0]['progressReportOpenVO']['alreadyReportedAmount']['amount'] = '1'
+            return mes(path, body)
+        result = cleanup.apply_cleanup(send, snapshot, snapshot['digest'], lambda _: None)
+        self.assertEqual(group_reads, 2)
+        self.assertEqual((result['task_results'][0]['action'], result['task_results'][0]['outcome']), ('cancel', 'blocked'))
+        self.assertFalse(mes.task_writes())
+        self.assertFalse(mes.writes())
+
+    def test_needcheck_with_changed_state_is_uncertain_not_confirmed_or_rejected(self):
+        mes = SyntheticMes()
+        mes.task_ack_override = {'code': 200, 'needCheck': 1, 'message': '弱管控需要确认'}
+        mes.task_after_write = lambda fake, row: row['taskStatus'].update(code=4)
+        result, _, _ = self.run_apply(mes)
+        self.assertEqual(result['task_counts'], {'uncertain': 1, 'not_sent': 163})
+        self.assertEqual(len(mes.task_writes()), 1)
+        self.assertFalse(mes.writes())
+
+    def test_new_sibling_after_finalization_blocks_phase_two_before_any_close(self):
+        mes = SyntheticMes()
+        def after(fake, row):
+            if row['taskId'] == 164:
+                sibling = copy.deepcopy(fake.tasks[0])
+                sibling.update(taskId=999, taskCode='UNREVIEWED-SIBLING')
+                sibling['taskStatus']['code'] = 2
+                fake.tasks.append(sibling)
+        mes.task_after_write = after
+        result, _, _ = self.run_apply(mes)
+        self.assertEqual(result['task_counts'], {'confirmed': 164})
+        self.assertEqual(result['counts'], {'blocked': 30, 'not_sent': 52})
+        self.assertFalse(mes.writes())
+        self.assertEqual(result['reverse_candidates'], [])
 
 
 class CommandTests(unittest.TestCase):
@@ -487,6 +800,26 @@ class CommandTests(unittest.TestCase):
         with self.assertRaisesRegex(CommandError, 'expected-digest'):
             self.run_command(mes, '--apply')
         self.assertEqual(mes.calls, [])
+
+    def test_apply_command_keeps_task_results_and_fails_when_only_task_stage_failed(self):
+        snapshot = {'orders': [], 'excluded': [], 'digest': 'a' * 64,
+                    'action_counts': {'finish': 1, 'cancel': 0}}
+        for task_state in ('rejected', 'confirmed'):
+            with self.subTest(task_state=task_state):
+                result = {'counts': {'confirmed': 1}, 'task_counts': {task_state: 1},
+                    'results': [{'work_order_code': 'GD-1', 'outcome': 'confirmed'}],
+                    'task_results': [{'task_id': '1', 'action': 'finish', 'outcome': task_state}],
+                    'cancellation_irreversible': True, 'reverse_candidates': []}
+                stream = io.StringIO()
+                command = Command(stdout=stream, stderr=io.StringIO(), no_color=True)
+                with patch('production.management.commands.cleanup_legacy_injection_tasks.discover', return_value=snapshot), \
+                        patch('production.management.commands.cleanup_legacy_injection_tasks.apply_cleanup', return_value=result):
+                    if task_state == 'rejected':
+                        with self.assertRaises(CommandError):
+                            command.handle(apply=True, dry_run=False, expected_digest='a' * 64)
+                    else:
+                        command.handle(apply=True, dry_run=False, expected_digest='a' * 64)
+                self.assertEqual(json.loads(stream.getvalue().splitlines()[-1]), result)
 
     def test_read_exception_message_is_not_exposed(self):
         secret = 'secret-synthetic-token'
@@ -587,6 +920,19 @@ class RetryTransportTests(unittest.TestCase):
                 post.assert_called_once()
                 self.assertEqual(sleep.call_args_list, [call(0)])
 
+    def test_permission_denial_is_fixed_and_never_retried_for_any_read_or_close(self):
+        denied = transport_response({'code': 3500060, 'subCode': 'OPENAPI-DOMAIN/URL_NO_PERMISSION',
+                                     'message': 'synthetic-token https://private.invalid 无权限调用该api'})
+        for path, phase in ((cleanup.TASK_LIST, 'task_list'), (cleanup.TASK_DETAIL, 'task_detail'),
+                            (cleanup.BASE_DETAIL, 'base_detail'), (cleanup.CLOSE, 'close')):
+            with self.subTest(phase=phase), synthetic_transport([denied]) as (post, sleep):
+                with self.assertRaises(cleanup.CleanupBlocked) as error:
+                    cleanup.mes_sender(path, {})
+                self.assertEqual(str(error.exception), f'mes_result_unavailable:{phase}:no_permission')
+                post.assert_called_once()
+                self.assertEqual(sleep.call_args_list, [call(0)])
+                self.assertEqual(post.call_args.kwargs['timeout'], (15, 60) if phase == 'close' else (15, 30))
+
     def test_close_never_retries_timeout_connection_http_json_or_rejection(self):
         for kind, failure in self.failures() + [('unexpected', RuntimeError('synthetic-token'))]:
             with self.subTest(kind=kind), synthetic_transport([failure]) as (post, sleep):
@@ -596,6 +942,16 @@ class RetryTransportTests(unittest.TestCase):
                 post.assert_called_once()
                 self.assertEqual(post.call_args.kwargs['timeout'], (15, 60))
                 self.assertEqual(sleep.call_args_list, [call(0)])
+
+    def test_finish_and_cancel_never_retry_any_transport_or_permission_failure(self):
+        for path, phase in ((cleanup.FINISH, 'finish'), (cleanup.CANCEL, 'cancel')):
+            for kind, failure in self.failures() + [('no_permission', transport_response({'code': 3500060}))]:
+                with self.subTest(phase=phase, kind=kind), synthetic_transport([failure]) as (post, sleep):
+                    with self.assertRaises(cleanup.CleanupBlocked) as error:
+                        cleanup.mes_sender(path, {'taskId': 1})
+                    self.assertEqual(str(error.exception), f'mes_result_unavailable:{phase}:{kind}')
+                    post.assert_called_once()
+                    self.assertEqual(sleep.call_args_list, [call(0)])
 
     def test_successful_calls_are_spaced_before_each_dispatch(self):
         self.assertEqual(cleanup.MES_CALL_INTERVAL_SECONDS, 0.15)
@@ -652,6 +1008,26 @@ class ApplyRetryIntegrationTests(unittest.TestCase):
         self.assertEqual([entry.args[0] for entry in sleep.call_args_list if entry.args[0]], [1, 3, 1, 3])
         self.assertEqual(result['digest'], self.snapshot['digest'])
 
+    def test_task_write_rejection_from_transport_preserves_safe_provider_fields(self):
+        denied = {'code': 400, 'subCode': 'SYNTHETIC_STATE_BLOCK',
+                  'message': '暂停任务无法完工 access_token=PRIVATE https://private.invalid'}
+        def post(url, **kwargs):
+            if url.endswith(cleanup.FINISH) and kwargs['json']['taskId'] == 1:
+                return transport_response(denied)
+            return self.response(url, **kwargs)
+        with synthetic_transport(post) as (sender, _):
+            result, events = self.apply()
+        first = result['task_results'][0]
+        self.assertEqual((first['outcome'], first['reason'], first['mes_code']), ('rejected', 'mes_rejected', 400))
+        self.assertEqual(first['mes_sub_code'], 'SYNTHETIC_STATE_BLOCK')
+        self.assertIn('暂停任务无法完工', first['mes_message'])
+        attempts = [row for row in sender.call_args_list if row.args[0].endswith(cleanup.FINISH)
+                    and row.kwargs['json']['taskId'] == 1]
+        self.assertEqual(len(attempts), 1)
+        self.assertEqual(result['task_counts'], {'rejected': 1, 'confirmed': 163})
+        self.assertNotIn('PRIVATE', json.dumps([result, events]))
+        self.assertNotIn('private.invalid', json.dumps([result, events]))
+
     def test_exhausted_preflight_stops_before_close_and_preserves_reason(self):
         count = 0
         def post(url, **kwargs):
@@ -664,8 +1040,10 @@ class ApplyRetryIntegrationTests(unittest.TestCase):
             result, events = self.apply()
         self.assertEqual(count, 3)
         self.assertFalse(self.mes.writes())
-        self.assertEqual(result['counts'], {'blocked': 30, 'not_sent': 52})
-        self.assertEqual(result['results'][0]['reason'], 'mes_result_unavailable:task_list:timeout')
+        self.assertFalse(self.mes.task_writes())
+        self.assertEqual(result['counts'], {'not_sent': 82})
+        self.assertEqual(result['task_counts'], {'blocked': 30, 'not_sent': 134})
+        self.assertEqual(result['task_results'][0]['reason'], 'mes_result_unavailable:task_list:timeout')
         self.assertFalse(any(event['event'] == 'batch_sending' for event in events))
         self.assertNotIn('synthetic-token', json.dumps([result, events]))
 
@@ -707,7 +1085,7 @@ class ApplyRetryIntegrationTests(unittest.TestCase):
         self.assertTrue(all(entry.args == (0,) for entry in sleep.call_args_list))
         self.assertNotIn('synthetic-token', json.dumps([result, events]))
 
-    def test_close_read_timeout_or_generic_connection_error_remains_uncertain_after_readback(self):
+    def test_close_lost_response_can_confirm_only_by_final_readback_without_repeating_targets(self):
         for exception, kind in ((requests.ReadTimeout, 'timeout'), (requests.ConnectionError, 'connection')):
             with self.subTest(exception=exception.__name__):
                 self.mes = SyntheticMes()
@@ -722,12 +1100,14 @@ class ApplyRetryIntegrationTests(unittest.TestCase):
                     return self.response(url, **kwargs)
                 with synthetic_transport(post):
                     result, events = self.apply()
-                self.assertEqual(routes.count(cleanup.CLOSE), 1)
+                self.assertEqual(routes.count(cleanup.CLOSE), 3)
                 after_close = routes[routes.index(cleanup.CLOSE) + 1:]
                 self.assertIn(cleanup.BASE_DETAIL, after_close)
                 self.assertIn(cleanup.TASK_DETAIL, after_close)
-                self.assertEqual(result['counts'], {'uncertain': 30, 'not_sent': 52})
+                self.assertEqual(result['counts'], {'confirmed': 82})
                 self.assertEqual(result['results'][0]['reason'], f'mes_result_unavailable:close:{kind}')
                 self.assertEqual(result['results'][0]['readback']['status'], 5)
-                self.assertEqual(len(self.mes.writes()), 1)
+                self.assertEqual(len(self.mes.writes()), 3)
+                codes = [code for body in self.mes.writes() for code in body['workOrderCodeList']]
+                self.assertEqual(len(codes), len(set(codes)))
                 self.assertNotIn('synthetic-token', json.dumps([result, events]))
