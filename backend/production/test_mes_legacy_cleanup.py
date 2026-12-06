@@ -364,6 +364,38 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual(mes.writes(), [])
         self.assertEqual(result['counts'], {'blocked': 30, 'not_sent': 52})
 
+    def test_direct_task_identity_must_match_even_when_list_matches(self):
+        for field, value in (('taskId', 999), ('taskCode', 'OTHER'),
+                             ('relatedWorkOrderId', 999), ('relatedWorkOrderCode', 'OTHER')):
+            mes = SyntheticMes()
+            snapshot = cleanup.discover(mes)
+
+            def send(path, body):
+                result = mes(path, body)
+                if path == cleanup.TASK_DETAIL and body['taskId'] == 1:
+                    result['data'][field] = value
+                return result
+
+            result = cleanup.apply_cleanup(send, snapshot, snapshot['digest'], lambda _: None)
+            with self.subTest(field=field):
+                self.assertEqual(mes.writes(), [])
+                self.assertEqual(result['counts'], {'blocked': 30, 'not_sent': 52})
+
+    def test_direct_readback_permission_failure_stops_without_retry_or_secret_output(self):
+        mes = SyntheticMes()
+        snapshot = cleanup.discover(mes)
+
+        def send(path, body):
+            result = mes(path, body)
+            if path == cleanup.TASK_DETAIL and mes.writes():
+                return {'code': 403, 'message': 'secret-synthetic-token'}
+            return result
+
+        result = cleanup.apply_cleanup(send, snapshot, snapshot['digest'], lambda _: None)
+        self.assertEqual(len(mes.writes()), 1)
+        self.assertEqual(result['counts'], {'uncertain': 30, 'not_sent': 52})
+        self.assertNotIn('secret-synthetic-token', json.dumps(result))
+
 
 class CommandTests(unittest.TestCase):
     def run_command(self, mes, *arguments):
