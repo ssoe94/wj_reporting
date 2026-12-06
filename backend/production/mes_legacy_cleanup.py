@@ -1,8 +1,8 @@
 """One-time, operator-invoked legacy ZS cleanup. No cron, web route or DB writes.
 
-The 2026-12-06 authorization is deliberately fixed: 150–180 open ZS tasks,
-non-WJ work orders dated before September. A reviewed dry-run digest fences
-apply. Tasks are finished/cancelled first, then fully final work orders close.
+The 2026-12-06 authorization is fixed to the reviewed A3 manifest's 162 orders.
+A reviewed current-state dry-run digest fences apply. Tasks are finalized by
+state first, then fully final work orders close, even if task processing stopped.
 Each write is sent once and verified through direct detail afterwards.
 """
 from __future__ import annotations
@@ -15,6 +15,7 @@ import sys
 from collections import Counter
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from time import monotonic, sleep
 from zoneinfo import ZoneInfo
 
@@ -26,6 +27,7 @@ BASE_DETAIL = '/med/open/v2/work_order/base/_detail'
 CLOSE = '/med/open/v2/work_order/batch_close'
 FINISH = '/mfg/open/v2/produce_task/_finish'
 CANCEL = '/mfg/open/v1/produce_task/_cancel'
+RESUME = '/mfg/open/v2/produce_task/_resume'
 REVERSE_CLOSE = '/med/open/v2/work_order/batch_reverse_close'
 REASON = 'WJ 일일 工单 전환 전 정리'
 CUTOFF = '2026-09-01'
@@ -37,8 +39,16 @@ MES_CLOSE_TIMEOUT = (15, 60)
 TASK_LIST_TIME_BUDGET_SECONDS = 600
 READ_RETRY_DELAYS = (1, 3)
 READ_PHASES = {TASK_LIST: 'task_list', TASK_DETAIL: 'task_detail', BASE_DETAIL: 'base_detail'}
-WRITE_PHASES = {CLOSE: 'close', FINISH: 'finish', CANCEL: 'cancel'}
+WRITE_PHASES = {CLOSE: 'close', FINISH: 'finish', CANCEL: 'cancel', RESUME: 'resume'}
 FAILURE_REASON_MAX_LENGTH = 200
+SCOPE_PATH = Path(__file__).with_name('fixtures') / 'legacy_cleanup_scope_20261206.json'
+SCOPE_DIGEST = '026b185eb4532bb6c72048af9b8dbe8746277d1e6653952f7e2023c81284e75b'
+TASK_IDENTITY_FIELDS = ('task_id', 'task_code', 'work_order_code', 'part_no', 'process_code')
+
+
+def action_for_status(value):
+    require(type(value) is int and value in (1, 2, 3, 4, 5), 'unknown_task_status')
+    return {1: 'cancel', 2: 'finish', 3: 'resume_finish', 4: 'none', 5: 'none'}[value]
 
 
 class CleanupBlocked(ValueError):
@@ -121,8 +131,7 @@ def task(row):
         'work_order_code': text(row.get('workOrderCode') or row.get('relatedWorkOrderCode')),
         'process_code': text(row.get('processCode')), 'status': task_status,
         'part_no': text(part) if part else None, 'reported_quantity': amount,
-        'action': ('finish' if Decimal(amount) > 0 else 'cancel')
-            if task_status in (1, 2, 3) and amount is not None else None,
+        'action': action_for_status(task_status),
     }
 
 
@@ -169,8 +178,10 @@ def old_order(order):
     return all(value[:10] < CUTOFF for value in dates)
 
 
-def read_group(send, code):
+def read_group(send, code, *, expected_id=None):
     order = read_order(send, code)
+    if expected_id is not None:
+        require(order['work_order_id'] == expected_id, 'order_outside_scope')
     tasks = read_tasks(send, order_id=order['work_order_id'])
     require(tasks and all(row['work_order_code'] == code for row in tasks), 'order_tasks_mismatch')
     return {**order, 'tasks': tasks}
@@ -202,43 +213,74 @@ def digest(orders):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def load_scope():
+    """Only this checked-in, digest-verified A3 manifest authorizes an order."""
+    try:
+        source = json.loads(SCOPE_PATH.read_text())
+        orders = source['orders']
+        require(source['source_digest'] == SCOPE_DIGEST
+                and hmac.compare_digest(digest(orders), SCOPE_DIGEST), 'scope_digest_mismatch')
+        require(len(orders) == 162 and len({o['work_order_code'] for o in orders}) == 162
+                and len({o['work_order_id'] for o in orders}) == 162, 'invalid_scope')
+        require(sum(len(o['tasks']) for o in orders) == 162
+                and len({t['task_id'] for o in orders for t in o['tasks']}) == 162, 'invalid_scope')
+        return orders
+    except CleanupBlocked:
+        raise
+    except (OSError, ValueError, KeyError, TypeError):
+        raise CleanupBlocked('scope_unavailable') from None
+
+
+def _scope_identity(group, approved):
+    require(group['work_order_code'] == approved['work_order_code']
+            and group['work_order_id'] == approved['work_order_id'], 'order_outside_scope')
+    require(not group['work_order_code'].startswith('WJ-') and old_order(group), 'order_outside_scope')
+    require(group['status'] in (1, 2, 3, 4, 5), 'unknown_order_status')
+    expected = {row['task_id']: row for row in approved['tasks']}
+    require(len(group['tasks']) == len(expected)
+            and {row['task_id'] for row in group['tasks']} == set(expected), 'task_outside_scope')
+    require(all(all(row[key] == expected[row['task_id']][key] for key in TASK_IDENTITY_FIELDS)
+                and row['process_code'] == 'ZS' and row['part_no'] is not None
+                for row in group['tasks']), 'task_scope_identity_changed')
+
+
+def _plan_counts(orders):
+    tasks = [row for group in orders for row in group['tasks']]
+    return {'action_counts': {action: sum(row['action'] == action for row in tasks)
+                              for action in ('cancel', 'finish', 'resume_finish', 'none')},
+            'state_counts': {str(state): sum(row['status'] == state for row in tasks) for state in range(1, 6)}}
+
+
 def discover(send):
     started = monotonic()
-    opened = read_tasks(send)
-    require(all(row['status'] in (1, 2, 3) for row in opened), 'open_list_status_mismatch')
-    candidates = [row for row in opened if row['process_code'] == 'ZS'
-                  and not row['work_order_code'].startswith('WJ-')]
-    require(len({row['work_order_code'] for row in candidates}) <= 500, 'order_read_limit')
-    orders, excluded, blockers = [], [], []
-    codes = sorted({row['work_order_code'] for row in candidates})
-    for processed, code in enumerate(codes, 1):
-        group = read_group(send, code)
-        active = [row for row in group['tasks'] if row['status'] in (1, 2, 3)]
-        expected = [row for row in opened if row['work_order_code'] == code]
-        require(active == expected, 'task_snapshot_changed')
-        if not old_order(group):
-            excluded.append({**group, 'reason': 'not_before_cutoff'})
-        elif any(row['process_code'] != 'ZS' for row in active):
-            blockers.append({'work_order_code': code, 'reason': 'other_open_process'})
-        elif group['status'] not in (1, 2, 3, 4):
-            blockers.append({'work_order_code': code, 'reason': 'order_not_open'})
-        else:
+    scope = load_scope()
+    orders, blockers = [], []
+    for processed, approved in enumerate(scope, 1):
+        code = approved['work_order_code']
+        try:
+            group = read_group(send, code, expected_id=approved['work_order_id'])
+            _scope_identity(group, approved)
+            # Lists can lag A3 writes. Read direct states for a current A4 plan.
+            for row in group['tasks']:
+                row['status'] = read_task_state(send, row, group['work_order_id'])['status']
+                row['action'] = action_for_status(row['status'])
+                if row['reported_quantity'] is None:
+                    blockers.append({'work_order_code': code, 'task_id': row['task_id'],
+                                     'reason': 'reported_quantity_unknown'})
+            group['close_eligible'] = group['status'] != 5 and all(t['status'] in (4, 5) for t in group['tasks'])
+            if group['status'] == 5 and any(t['status'] not in (4, 5) for t in group['tasks']):
+                blockers.append({'work_order_code': code, 'reason': 'closed_order_has_open_tasks'})
             orders.append(group)
-            blockers.extend({'work_order_code': code, 'task_id': row['task_id'],
-                             'reason': 'reported_quantity_unknown'} for row in active if row['action'] is None)
+        except CleanupBlocked as error:
+            blockers.append({'work_order_code': code, 'reason': str(error)})
         if processed % 20 == 0:
             print(json.dumps({'event': 'discovery_progress', 'processed': processed,
-                              'total': len(codes), 'elapsed_seconds': round(monotonic() - started, 1)}),
+                              'total': len(scope), 'elapsed_seconds': round(monotonic() - started, 1)}),
                   file=sys.stderr, flush=True)
-    count = sum(row['status'] in (1, 2, 3) for group in orders for row in group['tasks'])
-    if not 150 <= count <= 180:
-        blockers.append({'reason': 'task_count_outside_150_180'})
-    return {'mode': 'dry_run', 'cutoff': CUTOFF, 'reason': REASON,
-            'task_count': count, 'order_count': len(orders), 'orders': orders,
-            'action_counts': {action: sum(row['action'] == action for group in orders for row in group['tasks'])
-                              for action in ('finish', 'cancel')},
-            'excluded': excluded, 'blockers': blockers, 'apply_allowed': not blockers,
-            'digest': digest(orders), 'reverse_close_path': REVERSE_CLOSE}
+    return {'mode': 'dry_run', 'cutoff': CUTOFF, 'reason': REASON, 'scope_digest': SCOPE_DIGEST,
+            'task_count': sum(len(group['tasks']) for group in orders), 'order_count': len(orders),
+            'orders': orders, **_plan_counts(orders), 'excluded': [], 'blockers': blockers,
+            'apply_allowed': not blockers, 'digest': digest(orders), 'reverse_close_path': REVERSE_CLOSE}
 
 
 def _safe_failure_reason(value):
@@ -279,44 +321,35 @@ def _rejection_fields(payload):
             'mes_message': _safe_failure_reason(payload.get('message'))[:80]}
 
 
-def _same_manifest_group(fresh, expected, completed):
+def _same_manifest_group(fresh, expected):
     # Search lists may lag our own successful finalizations. Identity, quantities,
     # dates and the set of sibling tasks must still match the reviewed manifest.
-    require({key: value for key, value in fresh.items() if key != 'tasks'} ==
-            {key: value for key, value in expected.items() if key != 'tasks'}, 'preflight_changed')
+    require({key: value for key, value in fresh.items() if key not in ('tasks', 'close_eligible')} ==
+            {key: value for key, value in expected.items() if key not in ('tasks', 'close_eligible')}, 'preflight_changed')
     wanted = {row['task_id']: row for row in expected['tasks']}
     require(len(fresh['tasks']) == len(wanted) and {row['task_id'] for row in fresh['tasks']} == set(wanted),
             'preflight_changed')
     for row in fresh['tasks']:
         old = wanted[row['task_id']]
         require(all(row[key] == old[key] for key in old if key not in ('status', 'action')), 'preflight_changed')
-        allowed = {old['status'], completed.get(row['task_id'], old['status'])}
-        require(row['status'] in allowed, 'preflight_changed')
+        # The immediate direct detail below, not the lagging search list,
+        # fences each write's current state.
 
 
-def _finalize_task(send, group, row, emit, expected_digest):
-    result = {key: row[key] for key in ('task_id', 'task_code', 'work_order_code', 'action')}
-    result['status_before'] = row['status']
-    try:
-        # Cancel is irreversible: recheck its reported amount immediately before
-        # direct state verification, never turn missing data into a zero report.
-        if row['action'] == 'cancel':
-            current = read_tasks(send, order_id=group['work_order_id'])
-            matching = [item for item in current if item['task_id'] == row['task_id']]
-            require(len(matching) == 1 and matching[0] == row, 'preflight_changed')
-        before = read_task_state(send, row, group['work_order_id'])
-        require(before['status'] in (1, 2, 3) and before['status'] == row['status'], 'preflight_changed')
-    except Exception as error:
-        return {**result, 'outcome': 'blocked', 'reason': _diagnostic(error, 'preflight_changed_or_unavailable')}
+def _task_step(send, group, row, step, before, emit, expected_digest):
     body = {'taskId': int(row['task_id'])}
-    if row['action'] == 'finish':
-        body.update(operateTime=int(datetime.now(SHANGHAI).timestamp() * 1000), forceFinish=False)
-    emit({'event': 'task_sending', **result, 'digest': expected_digest})
+    if step in ('resume', 'finish'):
+        body['operateTime'] = int(datetime.now(SHANGHAI).timestamp() * 1000)
+    if step == 'finish':
+        body['forceFinish'] = False
+    emit({'event': 'task_sending', 'task_id': row['task_id'], 'task_code': row['task_code'],
+          'work_order_code': row['work_order_code'], 'action': row['action'], 'step': step,
+          'digest': expected_digest})
     ack, error_fields, ack_error = None, {}, None
     try:
-        ack = send(FINISH if row['action'] == 'finish' else CANCEL, body)
+        ack = send({'resume': RESUME, 'finish': FINISH, 'cancel': CANCEL}[step], body)
     except CleanupConnectTimeout as error:
-        return {**result, 'outcome': 'not_sent', 'reason': str(error)}
+        return {'step': step, 'outcome': 'not_sent', 'reason': str(error)}
     except CleanupRejected as error:
         error_fields, ack_error = error.fields, str(error)
     except Exception as error:
@@ -328,49 +361,73 @@ def _finalize_task(send, group, row, emit, expected_digest):
     try:
         after = read_task_state(send, row, group['work_order_id'])
     except Exception as error:
-        return {**result, **fields, 'outcome': 'uncertain',
+        return {'step': step, **fields, 'outcome': 'uncertain',
                 'reason': _diagnostic(error, 'readback_unavailable')}
-    desired = 4 if row['action'] == 'finish' else 5
-    if after['status'] == desired and not need_check:
-        outcome, reason = 'confirmed', 'final_state_observed'
+    desired = {'resume': 2, 'finish': 4, 'cancel': 5}[step]
+    if after['status'] == desired and not need_check and not (step == 'resume' and rejected):
+        outcome, reason = 'confirmed', 'running_state_observed' if step == 'resume' else 'final_state_observed'
     elif rejected and after == before:
         outcome = 'rejected'
         reason = 'no_permission' if denied else 'mes_confirmation_required' if need_check else 'mes_rejected'
     else:
         outcome, reason = 'uncertain', ack_error or 'task_state_unverified'
-    return {**result, **fields, 'outcome': outcome, 'reason': reason, 'readback': after}
+    return {'step': step, **fields, 'outcome': outcome, 'reason': reason, 'readback': after}
+
+
+def _finalize_task(send, group, row, emit, expected_digest):
+    result = {key: row[key] for key in ('task_id', 'task_code', 'work_order_code', 'action')}
+    result['status_before'] = row['status']
+    try:
+        # Quantity is recorded, not used to choose cancel/finish. Still recheck
+        # an irreversible cancel against the reviewed non-null report evidence.
+        if row['action'] == 'cancel':
+            current = read_tasks(send, order_id=group['work_order_id'])
+            matching = [item for item in current if item['task_id'] == row['task_id']]
+            require(len(matching) == 1 and all(matching[0][key] == row[key]
+                    for key in (*TASK_IDENTITY_FIELDS, 'reported_quantity')), 'preflight_changed')
+        before = read_task_state(send, row, group['work_order_id'])
+        require(before['status'] == row['status'] and row['status'] in (1, 2, 3)
+                and action_for_status(before['status']) == row['action'], 'preflight_changed')
+    except Exception as error:
+        return {**result, 'outcome': 'blocked', 'reason': _diagnostic(error, 'preflight_changed_or_unavailable')}
+    steps = ('resume', 'finish') if row['action'] == 'resume_finish' else (row['action'],)
+    step_results = []
+    for step in steps:
+        observed = _task_step(send, group, row, step, before, emit, expected_digest)
+        step_results.append(observed)
+        if observed['outcome'] != 'confirmed':
+            break
+        before = observed['readback']
+    return {**result, **{key: value for key, value in observed.items() if key != 'step'},
+            'step_results': step_results}
 
 
 def _close_groups(send, orders, emit, expected_digest):
     results = []
     for offset in range(0, len(orders), BATCH_SIZE):
         batch, eligible = orders[offset:offset + BATCH_SIZE], []
-        try:
-            for before in batch:
-                fresh = read_group(send, before['work_order_code'])
-                require(fresh['work_order_id'] == before['work_order_id'] and old_order(fresh), 'preflight_changed')
-                # The manifest must not silently acquire another process or task.
+        for before in batch:
+            try:
+                fresh = read_group(send, before['work_order_code'], expected_id=before['work_order_id'])
+                _scope_identity(fresh, before)
                 expected = {row['task_id']: row for row in before['tasks']}
-                require({row['task_id'] for row in fresh['tasks']} == set(expected), 'preflight_changed')
-                require(all(all(row[key] == expected[row['task_id']][key]
-                    for key in ('task_code', 'work_order_code', 'process_code', 'part_no', 'reported_quantity'))
-                    for row in fresh['tasks']), 'preflight_changed')
+                require(all(row['reported_quantity'] is not None
+                            and row['reported_quantity'] == expected[row['task_id']]['reported_quantity']
+                            for row in fresh['tasks']), 'preflight_changed')
                 states = [read_task_state(send, row, fresh['work_order_id']) for row in fresh['tasks']]
                 if not all(row['status'] in (4, 5) for row in states):
                     result = {'work_order_code': fresh['work_order_code'], 'outcome': 'skipped_tasks_not_final',
                               'reason': 'skipped_tasks_not_final', 'task_states': states}
-                    results.append(result); emit({'event': 'order_result', **result})
+                elif fresh['status'] == 5:
+                    result = {'work_order_code': fresh['work_order_code'], 'outcome': 'already_closed',
+                              'reason': 'already_closed', 'task_states': states}
+                else:
+                    eligible.append((fresh, states))
                     continue
-                require(fresh['status'] in (1, 2, 3, 4), 'order_not_open')
-                eligible.append((fresh, states))
-        except Exception as error:
-            done = {row['work_order_code'] for row in results}
-            for group in batch:
-                if group['work_order_code'] not in done:
-                    result = {'work_order_code': group['work_order_code'], 'outcome': 'blocked',
-                              'reason': _diagnostic(error, 'preflight_changed_or_unavailable')}
-                    results.append(result); emit({'event': 'order_result', **result})
-            break
+            except Exception as error:
+                result = {'work_order_code': before['work_order_code'], 'outcome': 'blocked',
+                          'reason': _diagnostic(error, 'preflight_changed_or_unavailable')}
+            results.append(result); emit({'event': 'order_result', **result})
         if not eligible:
             continue
         codes = [group['work_order_code'] for group, _ in eligible]
@@ -418,28 +475,37 @@ def apply_cleanup(send, snapshot, expected_digest, emit):
             and hmac.compare_digest(snapshot['digest'], expected_digest)
             and hmac.compare_digest(digest(snapshot['orders']), expected_digest), 'dry_run_digest_changed')
     orders = snapshot['orders']
-    targets = [(group, row) for group in orders for row in group['tasks'] if row['status'] in (1, 2, 3)]
-    require(150 <= len(targets) <= 180 and all(row.get('action') in ('finish', 'cancel') for _, row in targets), 'dry_run_gate_failed')
-    task_results, completed, stop_reason = [], {}, None
+    scope = {group['work_order_code']: group for group in load_scope()}
+    require(len(orders) == len(scope) and {group['work_order_code'] for group in orders} == set(scope),
+            'order_outside_scope')
+    for group in orders:
+        _scope_identity(group, scope[group['work_order_code']])
+        require(all(row['reported_quantity'] is not None and row['action'] == action_for_status(row['status'])
+                    for row in group['tasks']), 'dry_run_gate_failed')
+        require(group['status'] != 5 or all(row['status'] in (4, 5) for row in group['tasks']),
+                'closed_order_has_open_tasks')
+    targets = [(group, row) for group in orders for row in group['tasks'] if row['action'] != 'none']
+    task_results = [{**{key: row[key] for key in ('task_id', 'task_code', 'work_order_code', 'action')},
+                     'status_before': row['status'], 'outcome': 'already_final', 'reason': 'already_final'}
+                    for group in orders for row in group['tasks'] if row['action'] == 'none']
+    stop_reason = None
     signature, same_rejections, started = None, 0, monotonic()
     for offset in range(0, len(targets), BATCH_SIZE):
         batch = targets[offset:offset + BATCH_SIZE]
         try:
             groups = {group['work_order_code']: group for group, _ in batch}
             for code, expected in groups.items():
-                _same_manifest_group(read_group(send, code), expected, completed)
+                _same_manifest_group(read_group(send, code, expected_id=expected['work_order_id']), expected)
         except Exception as error:
             stop_reason = _diagnostic(error, 'preflight_changed_or_unavailable')
             for _, row in batch:
                 result = {key: row[key] for key in ('task_id', 'task_code', 'work_order_code', 'action')}
-                result.update(outcome='blocked', reason=stop_reason)
+                result.update(status_before=row['status'], outcome='blocked', reason=stop_reason)
                 task_results.append(result); emit({'event': 'task_result', **result})
             break
         for group, row in batch:
             result = _finalize_task(send, group, row, emit, expected_digest)
             task_results.append(result); emit({'event': 'task_result', **result})
-            if result['outcome'] == 'confirmed':
-                completed[row['task_id']] = result['readback']['status']
             if result['outcome'] == 'rejected':
                 current = tuple(result.get(key) for key in ('reason', 'mes_code', 'mes_sub_code', 'mes_message'))
                 same_rejections = same_rejections + 1 if current == signature else 1
@@ -449,21 +515,32 @@ def apply_cleanup(send, snapshot, expected_digest, emit):
             if result['outcome'] in ('uncertain', 'not_sent', 'blocked') or same_rejections >= 10:
                 stop_reason = 'consecutive_rejections' if same_rejections >= 10 else result['reason']
                 break
-        print(json.dumps({'event': 'task_progress', 'processed': len(task_results), 'total': len(targets),
+        print(json.dumps({'event': 'task_progress', 'processed': sum(row['action'] != 'none' for row in task_results), 'total': len(targets),
                           'elapsed_seconds': round(monotonic() - started, 1)}), file=sys.stderr, flush=True)
         if stop_reason:
             break
     attempted = {row['task_id'] for row in task_results}
     task_results.extend({**{key: row[key] for key in ('task_id', 'task_code', 'work_order_code', 'action')},
-                         'outcome': 'not_sent', 'reason': 'earlier_stage_stopped'}
+                         'status_before': row['status'], 'outcome': 'not_sent', 'reason': 'earlier_stage_stopped'}
                         for _, row in targets if row['task_id'] not in attempted)
-    results = [] if stop_reason else _close_groups(send, orders, emit, expected_digest)
+    # A task-stage stop does not strand work orders whose tasks are already final.
+    results = _close_groups(send, orders, emit, expected_digest)
     attempted_orders = {row['work_order_code'] for row in results}
     results.extend({'work_order_code': group['work_order_code'], 'outcome': 'not_sent'}
                    for group in orders if group['work_order_code'] not in attempted_orders)
     return {'mode': 'apply', 'digest': expected_digest, 'results': results,
             'counts': dict(Counter(row['outcome'] for row in results)),
             'task_results': task_results, 'task_counts': dict(Counter(row['outcome'] for row in task_results)),
+            **_plan_counts(orders),
+            'action_outcomes': {action: dict(Counter(row['outcome'] for row in task_results if row['action'] == action))
+                                for action in ('cancel', 'finish', 'resume_finish', 'none')},
+            'state_outcomes': {str(state): dict(Counter(row['outcome'] for row in task_results
+                                                       if row['status_before'] == state))
+                               for state in range(1, 6)},
+            'rejection_reasons': [dict(zip(('reason', 'mes_code', 'mes_sub_code', 'mes_message'), key), count=count)
+                                  for key, count in Counter(tuple(row.get(key) for key in
+                                      ('reason', 'mes_code', 'mes_sub_code', 'mes_message'))
+                                      for row in task_results if row['outcome'] == 'rejected').most_common()],
             'stop_reason': stop_reason, 'cancellation_irreversible': True,
             'cancellation_notice': '已取消的生产任务不可恢复 / 취소한 任务는 되돌릴 수 없습니다.',
             'reverse_close_path': REVERSE_CLOSE,

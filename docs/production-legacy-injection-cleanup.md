@@ -1,33 +1,59 @@
-# 오래된 사출 任务 정리 — 2026-12-06 승인 범위
+# 오래된 사출 任务 정리 — 2026-12-06 고정 승인 범위
 
-배포된 백엔드의 Render one-off job에서만 실행한다. Render shell, 로컬 운영
-자격증명 호출, 직접 DB 변경, 工单 생성·开工은 이 작업에 포함하지 않는다.
-일반 웹/cron 경로 및 `MES_TASK_ACTIONS_ENABLED` 설정은 변경하지 않는다.
+이 명령은 운영자가 명시적으로 실행하는 일회성 정리다. Codex는 구현·검증·배포만
+담당하며 MES를 호출하지 않는다. 실제 dry-run과 apply는 Claude가 사용자 확인 후
+실행한다. 일반 웹/cron 경로, 환경변수, DB, 工单 생성·开工은 변경하지 않는다.
+A3 run 종료가 확인되기 전에는 A4를 병합·배포하지 않는다.
+
+## 범위와 dry-run
+
+승인 범위는 `backend/production/fixtures/legacy_cleanup_scope_20261206.json`에
+고정한 A3 dry-run의 **工单 162건**이다. 원본 digest는
+`026b185eb4532bb6c72048af9b8dbe8746277d1e6653952f7e2023c81284e75b`이다.
+일부 任务가 이미 최종 상태여도 범위는 줄이거나 늘리지 않는다. 열린 任务
+150–180건 게이트는 더 이상 사용하지 않는다.
 
 1. `python manage.py cleanup_legacy_injection_tasks --dry-run`을 실행한다.
-   옵션이 없어도 dry-run이다. JSONL 로그를 `output/plan-mes-daily-20261206/`에
-   보존한다. `orders`는 工单 ID·코드·이전 상태·날짜와 任务 코드·Part·신고 수량을 포함한다.
-2. `task_count`가 150–180, `apply_allowed=true`, 대상 날짜가 모두
-   `2026-09-01` 이전인지 확인한다. 수량은 열린 **任务 수**이며 工单 수는
-   `order_count`로 별도 표시한다. 최근 工单, `WJ-` 工单은 대상에서 제외한다.
-   날짜 둘 다 없거나, 알려진 날짜 중 하나라도 최근이면 대상이 되지 않는다.
-   다른 공정의 열린 任务가 같은 工单에 있으면 apply 전체를 차단한다.
-3. 조건을 만족할 때만 같은 서비스에서
-   `python manage.py cleanup_legacy_injection_tasks --apply --expected-digest <dry-run의 digest>`를
-   one-off job으로 실행한다. 새 조회의 전체 대상·상태·수량·날짜가 달라지면 쓰기 전에 중단한다.
-4. 30工单 이하씩 직전 재조회 후 한 번만 전송한다. 사유는
-   `WJ 일일 工单 전환 전 정리`로 고정한다. 工单 상세의 상태 5(关闭)와 대상
-   任务 상세의 상태 5(已取消)를 재조회해야 `confirmed`이며, 명시적 거절과
-   동일 상태는 `rejected`이다. 검색엔진 기반 목록의 지연을 피하려고 실행
-   직전·직후 상태 확인은 `/mfg/open/v2/produce_task/_detail`을 사용한다.
-   timeout·모호한 응답·readback 불일치는 `uncertain`으로 기록하고 이후 배치도 중단한다.
-   실패/불확실 작업을 재실행하지 말고 남긴 로그를 보고한다.
+   옵션이 없어도 dry-run이며 쓰기는 없다. fixture 안의 工单만 조회한다.
+2. JSONL 출력의 工单·任务 신원, 현재 상태, 계획 동작, 关闭 대상 여부와
+   `apply_allowed`, blockers, 새 `digest`를 확인하고 로그를 보존한다.
+   fixture의 工单 ID·코드, 任务 ID·코드·Part·공정이 달라지거나 `WJ-` 코드,
+   2026-09-01 이후 날짜, 알 수 없는 날짜·상태·신고 수량이면 차단한다.
+3. 사용자 확인 후에만
+   `python manage.py cleanup_legacy_injection_tasks --apply --expected-digest <새 dry-run digest>`를
+   실행한다. A3 digest를 apply 인자로 재사용하지 않는다. 현재 상태와 동작을
+   포함한 새 manifest가 검토한 digest와 같아야 쓰기를 시작할 수 있다.
 
-되돌림 검토 경로는 `/med/open/v2/work_order/batch_reverse_close`이다.
-apply 결과의 `reverse_candidates`에 ID·코드·이전 상태를 남긴다. 이 명령은
-반关闭를 실행하지 않으며, 반关闭가 수량·QC·재고의 부수효과까지 복원한다는 뜻은 아니다.
-별도 승인된 되돌림 절차에서 현재 상태와 공식 요청 계약을 확인한다.
+## 1단계: 현재 상태별 任务 최종화
 
-조회는 전체 열린 任务 최대 2,000개, 후보 工单 최대 500개, 工单별 任务 최대
-500개로 제한한다. 페이지 누락·중복·합계 변화·권한 오류·알 수 없는 날짜/상태는
-차단한다. 공급자 원문 오류와 자격증명은 로그에 기록하지 않는다.
+| 현재 상태 | 계획 동작 | MES 호출과 확인 |
+| --- | --- | --- |
+| 待执行(1) | `cancel` | v1 `_cancel` 1회 → 상세 상태 5 확인 |
+| 执行中(2) | `finish` | v2 `_finish`, `forceFinish:false` 1회 → 상세 상태 4 확인 |
+| 暂停中(3) | `resume_finish` | v2 `_resume` 1회 → 상세 상태 2 확인 → `_finish` 1회 → 상태 4 확인 |
+| 已完工(4)·已取消(5) | `none` | 쓰기 없음 |
+
+신고 수량은 로그와 검증에만 쓰며 동작을 결정하지 않는다. null은 차단한다.
+각 쓰기 직전 `_detail`로 fixture 신원·Part·공정 및 계획한 상태를 확인한다.
+继续가 거절되면 完工을 보내지 않는다. 继续 뒤 상태가 2가 아니면 uncertain으로
+중단하고 원상복구용 暂停를 보내지 않는다.
+
+모든 쓰기는 한 번만 보내며 재시도하지 않는다. 읽기는 기존 3회 시도와 간격,
+읽기 timeout (15, 30), 쓰기 timeout (15, 60)을 유지한다. code 3500060은
+`no_permission`이며 재시도하지 않는다. 명시적 거절은 code·subCode·message
+앞 80자를 남기고 계속하되 같은 사유가 연속 10건이면 중단한다. uncertain 또는
+not_sent도 즉시 1단계를 중단한다. 취소된 任务는 되돌릴 수 없다.
+
+## 2단계: 최종 상태 工单 关闭
+
+1단계가 중단돼도 fixture 안의 工单을 다시 확인한다. 모든 任务가 상세 조회에서
+4 또는 5이고 아직 열린 工单만 최대 30건씩 `batch_close`를 한 번 보낸다.
+fixture 밖 工单과 미완료 任务가 남은 工单은 닫지 않는다. 工单 상태 5 및
+모든 任务의 최종 상태를 readback으로 확인해야 `confirmed`다. 거절의
+`failedReason`을 결과에 보존하며, 关闭의 불확실한 결과는 이후 关闭 배치를 중단한다.
+
+결과의 동작별·상태별 집계, 주요 거절 사유, 任务 결과와 关闭 결과를 함께 확인한다.
+실패·불확실 결과를 자동 재실행하지 않는다. `reverse_candidates`는 关闭가
+confirmed인 工单만 포함하며, 이 명령은 반关闭를 실행하지 않는다. 별도 승인된
+`/med/open/v2/work_order/batch_reverse_close` 검토도 任务 취소나 QC·재고 등
+부수효과를 복원한다는 뜻은 아니다.
