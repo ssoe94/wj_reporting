@@ -584,6 +584,17 @@ class PlanMaterialDefault(models.Model):
         constraints = [models.UniqueConstraint(fields=['plan_type', 'part_no', 'version'], name='plan_material_default_uniq')]
 
 
+class PlanMaterialSourceSnapshot(models.Model):
+    """Bounded read-only MES proposal refreshed explicitly; never approval authority."""
+    plan_type = models.CharField(max_length=20)
+    part_no = models.CharField(max_length=100)
+    payload = models.JSONField(default=dict)
+    refreshed_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=['plan_type', 'part_no'], name='plan_material_source_uniq')]
+
+
 class PlanWorkOrder(models.Model):
     uid = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     code = models.CharField(max_length=100, unique=True)
@@ -598,6 +609,10 @@ class PlanWorkOrder(models.Model):
     inbound_quantity = models.DecimalField(max_digits=25, decimal_places=10, default=0)
     observed_at = models.DateTimeField(null=True)
     observation_complete = models.BooleanField(default=False)
+    # Separate from creation state. Reservation commits before the one-shot dispatch.
+    dispatch_state = models.CharField(max_length=24, default='not_sent')
+    dispatch_attempt = models.PositiveIntegerField(default=0)
+    dispatch_evidence = models.JSONField(default=dict)
     created_at = models.DateTimeField(auto_now_add=True)
 
 

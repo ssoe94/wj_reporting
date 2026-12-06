@@ -10,6 +10,7 @@
 .plan-workflow__material-heading select { width: auto; }
 .plan-workflow__mobile-status, .plan-workflow__compact-status { display: none; }
 .plan-workflow__source { color: var(--wj-muted); }
+.plan-workflow__provenance { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .plan-workflow__body { margin-top: 6px; border-top: 1px solid var(--wj-border); padding-top: 6px; }
 .plan-workflow label { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .plan-workflow input:not([type=checkbox]), .plan-workflow select { min-height: 38px; width: 100%; border: 1px solid var(--wj-control-border); border-radius: 5px; padding: 5px 7px; font: inherit; background: var(--wj-surface-solid); color: var(--wj-text); }
@@ -83,8 +84,6 @@
 .plan-workflow__read-line > select { width: 220px; flex-shrink: 0; }
 .plan-workflow__material-summary { display: grid; gap: 2px; flex: 1; }
 .plan-workflow__actor { min-width: 130px; overflow-wrap: anywhere; }
-.plan-workflow__identity-line { display: grid; grid-template-columns: 1fr 2fr; align-items: center; gap: 6px; }
-.plan-workflow__identity-line label { flex-direction: row; align-items: center; }
 .plan-workflow__diagnostics { color: var(--wj-muted); margin-top: 4px; }
 .plan-workflow button.plan-workflow__material-cell { max-width: 100%; width: 100%; text-align: left; white-space: normal; overflow-wrap: anywhere; border-color: transparent; background: transparent; padding: 2px 0; }
 .plan-workflow button.plan-workflow__material-cell:hover { border-color: var(--wj-border); }
@@ -153,8 +152,12 @@
   .plan-workflow__confirmation > label:first-child { grid-column: 1 / -1; }
   .plan-workflow__read-line { flex-wrap: wrap; }
   .plan-workflow__material-summary { flex-basis: 100%; }
-  .plan-workflow__identity-line { grid-template-columns: minmax(0, 1fr); }
   .plan-workflow__send-actions > span:last-child { flex-basis: 100%; }
 }
 
 @media(min-width:761px){.plan-workflow__order{height:48px}}.plan-workflow__orders thead th:nth-child(1),.plan-workflow__orders thead th:nth-child(3),.plan-workflow__orders thead th:nth-child(8),.plan-workflow__order>td:first-child,.plan-workflow .plan-workflow__machine,.plan-workflow .plan-workflow__action{text-align:center}.plan-workflow__orders thead th:first-child{white-space:nowrap;padding-inline:6px}.plan-workflow__orders thead th:nth-child(5),.plan-workflow__orders .plan-workflow__quantity{text-align:right}.plan-workflow__row-actions{justify-content:center}
+
+.plan-workflow__daily-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.plan-workflow__order-code { display: block; overflow-wrap: anywhere; }
+.plan-workflow__task > span, .plan-workflow__machine > span, .plan-workflow__compact-status > span { display: block; }
+.plan-workflow__input-row > .plan-workflow__source { grid-column: 1 / -1; }

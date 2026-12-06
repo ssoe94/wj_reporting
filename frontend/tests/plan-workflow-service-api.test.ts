@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import ts from 'typescript';
 import * as service from '../src/domains/production/plan-workflow-service.ts';
+import { serviceWorkflowFixture, SERVICE_SCOPE } from './fixtures/plan-workflow-service.ts';
 
 const UID = '00000000-0000-4000-8000-000000000001';
 const OTHER_UID = '00000000-0000-4000-8000-000000000002';
@@ -34,14 +35,18 @@ function fixture() {
   let currentSession: string | null = INITIAL_SESSION;
   let snapshotSession: string | null | undefined;
   let snapshotReads = 0;
+  const gets: { path: string; options: unknown; reply: ReturnType<typeof deferred> }[] = [];
   const calls: PostCall[] = [], replies: ReturnType<typeof deferred>[] = [], fences: (string | null)[] = [];
   const exports: {
     sendPlanRequests: (scope: typeof SCOPE, uids: readonly string[]) => Promise<service.PlanServiceResult[]>;
     sendPlanSelection: (scope: typeof SCOPE, uids: readonly string[], callbacks?: SelectionCallbacks) => Promise<SelectionOutcome>;
+    prepareAndSendPlanDay: (scope: typeof SCOPE, keys: string[], attempted: ReadonlySet<string>, callbacks?: SelectionCallbacks) => Promise<SelectionOutcome & { skippedKeys: string[] }>;
     recheckPlanRequest: (scope: typeof SCOPE, uid: string) => Promise<service.PlanServiceResult>;
   } = {} as typeof exports;
   const modules: Record<string, unknown> = {
-    '@/shared/api/http': { http: { post(path: string, body: unknown, options: PostOptions) {
+    '@/shared/api/http': { http: { get(path: string, options: unknown) {
+      const reply = deferred(); gets.push({ path, options, reply }); return reply.promise;
+    }, post(path: string, body: unknown, options: PostOptions) {
       calls.push({ path, body, options });
       const reply = deferred(); replies.push(reply); return reply.promise;
     } } },
@@ -59,7 +64,7 @@ function fixture() {
     assert.ok(Object.hasOwn(modules, name), `Only synthetic dependencies allowed: ${name}`);
     return modules[name];
   }, exports);
-  return { api: exports, calls, replies, fences,
+  return { api: exports, calls, replies, fences, gets,
     get snapshotReads() { return snapshotReads; },
     replaceSession: () => { currentSession = 'SYNTHETIC-REPLACEMENT-SESSION'; },
     staleSnapshot: () => { snapshotSession = 'SYNTHETIC-STALE-SESSION'; },
@@ -327,5 +332,46 @@ test('rounded identifiers, incomplete batches and unrelated partial outcomes rej
     f.replies[0].resolve({ data });
     await assert.rejects(pending);
     assert.equal(f.calls.length, 1);
+  }
+});
+
+
+test('daily create prepares the selected date, re-reads eligibility, then sends only fresh pilot rows under one owner', async () => {
+  const f = fixture(), data = serviceWorkflowFixture(['disabled', 'disabled', 'disabled']);
+  data.daily_order_machines = [data.rows[0].machine_name, data.rows[1].machine_name];
+  data.requests[1].can_send = false;
+  const keys = data.preview.map(row => row.key), pending = f.api.prepareAndSendPlanDay(SERVICE_SCOPE, keys, new Set());
+  assert.equal(f.gets.length, 0); assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.calls[0].body, { ...SERVICE_SCOPE, action: 'prepare', keys });
+  f.replies[0].resolve({ data: { results: [] } }); await tick();
+  assert.equal(f.gets.length, 1); assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.gets[0].options, { params: SERVICE_SCOPE, authSessionId: INITIAL_SESSION, skipAuthRefresh: true });
+  f.gets[0].reply.resolve({ data }); await tick();
+  assert.deepEqual(f.calls[1].body, { ...SERVICE_SCOPE, action: 'send', request_uids: [data.requests[0].uid] });
+  f.replies[1].resolve({ data: chunkResponse([data.requests[0].uid]) });
+  const result = await pending; assert.equal(result.completed, 1); assert.deepEqual(result.skippedKeys, keys.slice(1));
+  assert.equal(f.snapshotReads, 1); f.calls.forEach(call => assert.equal(call.options.authSessionId, INITIAL_SESSION));
+});
+
+test('daily create never sends a missing-Part, cross-date or historical grouped row after preparation', async () => {
+  const f = fixture(), data = serviceWorkflowFixture(['disabled', 'disabled', 'disabled']);
+  data.preview[0].part_no = ''; data.rows[1].plan_date = '2026-10-11'; data.preview[2].members.push(uid(99));
+  const keys = data.preview.map(row => row.key), pending = f.api.prepareAndSendPlanDay(SERVICE_SCOPE, keys, new Set());
+  f.replies[0].resolve({ data: {} }); await tick(); f.gets[0].reply.resolve({ data });
+  const result = await pending; assert.equal(result.attempted, 0); assert.equal(result.stopped, true);
+  assert.deepEqual(result.skippedKeys, keys); assert.equal(f.calls.length, 1);
+  await assert.rejects(f.api.prepareAndSendPlanDay(SCOPE, keys, new Set()), /Invalid daily/);
+  assert.equal(f.calls.length, 1);
+});
+
+test('daily prepare and subsequent readback cannot adopt a replacement login', async () => {
+  for (const changeAt of ['prepare', 'read']) {
+    const f = fixture(), data = serviceWorkflowFixture(['disabled']);
+    const pending = f.api.prepareAndSendPlanDay(SERVICE_SCOPE, [data.preview[0].key], new Set());
+    const rejected = assert.rejects(pending, /session changed/);
+    if (changeAt === 'prepare') f.replaceSession();
+    f.replies[0].resolve({ data: {} }); await tick();
+    if (changeAt === 'read') { f.replaceSession(); f.gets[0].reply.resolve({ data }); }
+    await rejected; assert.equal(f.calls.length, 1); assert.equal(f.snapshotReads, 1);
   }
 });

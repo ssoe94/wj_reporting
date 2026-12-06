@@ -7,6 +7,8 @@ const root = resolve('output/plan-workflow-dist');
 const origin = 'http://127.0.0.1:5198';
 const pair = fixtures.authPair();
 const fieldUser = process.argv.includes('--field-user');
+const dailyFixture = process.argv.includes('--daily-fixture');
+const apiPort = dailyFixture ? 8033 : 8029;
 let conflictNext = false, workflowUnavailable = false;
 const send = (res, status, value) => { res.writeHead(status, {'content-type':'application/json', 'cache-control':'no-store'});res.end(JSON.stringify(value)); };
 const headers = {'Cache-Control':'no-store', 'Content-Security-Policy':"default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; frame-src 'none'"};
@@ -27,10 +29,10 @@ createServer(async (req,res) => {
      if(workflowUnavailable) return send(res,503,{detail:'SYNTHETIC unavailable'});
      if(req.method==='POST' && conflictNext) { conflictNext=false; return send(res,409,{detail:'SYNTHETIC stale version'}); }
     }
-    const response=await fetch('http://127.0.0.1:8029'+url.pathname+url.search,{method:req.method,headers:{'content-type':'application/json'},body:req.method==='GET'?undefined:body});
+    const response=await fetch(`http://127.0.0.1:${apiPort}`+url.pathname+url.search,{method:req.method,headers:{'content-type':'application/json'},body:req.method==='GET'?undefined:body});
     res.writeHead(response.status,{'content-type':'application/json','cache-control':'no-store'});return res.end(await response.text());
    }
-   if(url.pathname==='/api/production/plan-dates/') return send(res,200,{injection:['2026-10-08','2026-10-09','2026-10-10'],machining:[]});
+   if(url.pathname==='/api/production/plan-dates/') return send(res,200,{injection:dailyFixture?['2026-12-07']:['2026-10-08','2026-10-09','2026-10-10'],machining:[]});
    if(url.pathname==='/api/production/plan-summary/') return send(res,200,{injection:{records:[]},machining:{records:[]}});
    if(url.pathname==='/api/production/plan-change-logs/') return send(res,200,[]);
    return send(res,404,{detail:'SYNTHETIC unsupported API; no forwarding'});

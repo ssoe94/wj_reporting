@@ -63,9 +63,9 @@ export function PlanMasterGapsModal({ date, language, onClose }: {
   const query = useQuery({
     queryKey: ["production", "plan-master-gaps", date, "injection"],
     queryFn: async () => {
-      const { data } = await http.get<MasterGaps>("/production/plan-workflow/", {
-        params: { action: "master_gaps", start: date, end: date, plan_type: "injection" },
-      });
+      const { data } = await http.post<MasterGaps>("/production/plan-workflow/", {
+        action: "master_gaps", start: date, end: date, plan_type: "injection",
+      }, { skipAuthRefresh: true });
       if (!validResponse(data)) throw Error("Invalid master comparison response");
       return data;
     },

@@ -131,6 +131,7 @@ class PlanServiceFixture:
 
     def sender(self, url, **kwargs):
         from .plan_service_transport import LIST_PATH, BASE_PATH, INPUT_PATH
+        from .plan_daily_dispatch import INFO_PATH
         from .plan_workflow_contract import CREATE_PATH
         self.assertFalse(kwargs['allow_redirects'])
         self.assertEqual(kwargs['headers']['Content-Type'], 'application/json')
@@ -160,6 +161,10 @@ class PlanServiceFixture:
                 if code in self.created_codes else [])
             return synthetic_response({'code': 200, 'needCheck': 0,
                 'data': {'list': rows, 'total': len(rows), 'page': 1}})
+        if path == INFO_PATH:
+            # Creation fixtures intentionally provide no dispatch targets.
+            # The new post-create read must block dispatch without another write.
+            return synthetic_response({'code': 200, 'data': None})
         if path == INPUT_PATH:
             code = payload['workOrderCode']
             self.assertEqual(payload, {'workOrderCode': code, 'workOrderId': int(WORK_ID), 'warehouseFlag': False})
@@ -286,7 +291,8 @@ class PlanServicePersistenceTests(PlanServiceFixture, TransactionTestCase):
         self.assert_no_transport()
 
 
-@override_settings(MES_PLAN_REVIEWED_CONTRACT=None, MES_PLAN_WRITES_ENABLED=True)
+@override_settings(MES_PLAN_REVIEWED_CONTRACT=None, MES_PLAN_WRITES_ENABLED=True,
+                   MES_DAILY_ORDER_MACHINES=('imm01', 'imm02', 'imm03', 'imm04', 'SYNTHETIC-IMM02'))
 class PlanServiceDispatchTests(PlanServiceFixture, TransactionTestCase):
     def setUp(self):
         super().setUp()
@@ -498,6 +504,7 @@ class PlanServiceDispatchTests(PlanServiceFixture, TransactionTestCase):
                 (LIST_PATH, {'exactWorkOrderCode': ' '})):
             with self.subTest(path=path, payload=payload):
                 transport = self.service(sender=Mock(return_value=synthetic_response(MISSING_ORDER)))
+                transport._write_machine = self.plan.machine_name
                 with self.assertRaises(PlanTransportError):
                     transport._post(path, payload, write=path == CREATE_PATH)
 
@@ -691,7 +698,7 @@ class PlanServiceDispatchTests(PlanServiceFixture, TransactionTestCase):
         from .plan_workflow_contract import CREATE_PATH
         first = self.req
         second_plan = new_plan(quantity=1000.0, machine='imm02', actor=self.user)
-        self.approve(second_plan, resource_code='SYNTHETIC-IMM02')
+        self.approve(second_plan, resource_code=second_plan.machine_name)
         second = self.prepare(second_plan)
         self.scripts[CREATE_PATH] = [TimeoutError('SYNTHETIC response lost')]
         results = dispatch_service_batch([str(first.pk), str(second.pk)], lambda uid: self.service())
@@ -750,7 +757,7 @@ class PlanServiceDispatchTests(PlanServiceFixture, TransactionTestCase):
         selected = [self.req]
         for index in (2, 3):
             plan = new_plan(quantity=1000.0, machine=f'imm0{index}', actor=self.user)
-            self.approve(plan, resource_code=f'SYNTHETIC-IMM0{index}')
+            self.approve(plan, resource_code=plan.machine_name)
             selected.append(self.prepare(plan))
         with patch('production.plan_workflow_views.PlanMesServiceTransport',
                 side_effect=lambda *, actor_id: self.service()) as factory:
@@ -802,37 +809,38 @@ class PlanServiceDispatchTests(PlanServiceFixture, TransactionTestCase):
         self.req.refresh_from_db()
         self.assertEqual(self.req.attempt, 1)
 
-    def test_explicit_import_401_refreshes_once_and_success_keeps_one_durable_create_attempt(self):
-        from .plan_workflow_contract import CREATE_PATH
-        self.scripts[CREATE_PATH] = [synthetic_response({'code': 401}, status=401)]
-        result = self.dispatch()
-        self.assertEqual(result['state'], 'created')
-        imports = [call for call in self.calls if call['path'] == CREATE_PATH]
-        self.assertEqual(len(imports), 2)
-        self.assertEqual(imports[0]['payload'], imports[1]['payload'])
-        self.assertEqual([call['token'] for call in imports], [APP_TOKEN, APP_REFRESHED])
-        self.assertEqual(self.token_requests.count(True), 1)
-        self.req.refresh_from_db()
-        self.assertEqual(self.req.attempt, 1)
-        self.assertEqual(self.req.events.filter(state='sending').count(), 1)
-
-    def test_second_import_401_stops_after_one_app_refresh_without_code_recovery_or_resend(self):
+    def test_import_401_never_refreshes_or_replays_the_write_and_keeps_one_durable_attempt(self):
         from .plan_service_transport import LIST_PATH
         from .plan_workflow_contract import CREATE_PATH
         from .plan_workflow import WorkflowConflict
-        self.scripts[CREATE_PATH] = [synthetic_response({'code': 401}, status=401),
-            synthetic_response({'code': 401})]
+        self.scripts[CREATE_PATH] = [synthetic_response({'code': 401}, status=401)]
         result = self.dispatch()
         self.assertEqual(result['state'], 'failed')
         self.assertIn('app_authentication_rejected', result['blockers'])
-        self.assertEqual(self.paths(), [LIST_PATH, CREATE_PATH, CREATE_PATH])
-        self.assertEqual(self.token_requests.count(True), 1)
+        self.assertEqual(self.paths(), [LIST_PATH, CREATE_PATH])
+        self.assertEqual(self.token_requests.count(True), 0)
         self.req.refresh_from_db()
         self.assertEqual(self.req.attempt, 1)
         self.assertEqual(self.req.events.filter(state='sending').count(), 1)
         before = len(self.calls)
         with self.assertRaises(WorkflowConflict):
             self.dispatch()
+        self.assertEqual(len(self.calls), before)
+
+    def test_body_import_401_stops_without_refresh_code_recovery_or_resend(self):
+        from .plan_service_transport import LIST_PATH
+        from .plan_workflow_contract import CREATE_PATH
+        from .plan_workflow import WorkflowConflict
+        self.scripts[CREATE_PATH] = [synthetic_response({'code': 401})]
+        result = self.dispatch()
+        self.assertEqual(result['state'], 'failed')
+        self.assertIn('app_authentication_rejected', result['blockers'])
+        self.assertEqual(self.paths(), [LIST_PATH, CREATE_PATH])
+        self.assertEqual(self.token_requests.count(True), 0)
+        self.req.refresh_from_db()
+        self.assertEqual(self.req.attempt, 1)
+        before = len(self.calls)
+        with self.assertRaises(WorkflowConflict): self.dispatch()
         self.assertEqual(len(self.calls), before)
 
     def test_http_send_off_blocks_before_the_service_transport_is_instantiated(self):
@@ -975,7 +983,8 @@ class PlanServiceDispatchTests(PlanServiceFixture, TransactionTestCase):
         self.assert_no_transport()
 
 
-@override_settings(MES_PLAN_REVIEWED_CONTRACT=None, MES_PLAN_WRITES_ENABLED=True)
+@override_settings(MES_PLAN_REVIEWED_CONTRACT=None, MES_PLAN_WRITES_ENABLED=True,
+                   MES_DAILY_ORDER_MACHINES=('imm01', 'imm02', 'imm03', 'imm04', 'SYNTHETIC-IMM02'))
 class PlanServiceReprepareFenceTests(PlanServiceFixture, TransactionTestCase):
     def setUp(self):
         super().setUp()
@@ -1051,7 +1060,8 @@ class PlanServiceReprepareFenceTests(PlanServiceFixture, TransactionTestCase):
 
 
 @skipUnless(connection.vendor == 'postgresql', 'Requires disposable PostgreSQL row locks')
-@override_settings(MES_PLAN_REVIEWED_CONTRACT=None, MES_PLAN_WRITES_ENABLED=True)
+@override_settings(MES_PLAN_REVIEWED_CONTRACT=None, MES_PLAN_WRITES_ENABLED=True,
+                   MES_DAILY_ORDER_MACHINES=('imm01', 'imm02', 'imm03', 'imm04', 'SYNTHETIC-IMM02'))
 class PlanServiceConcurrencyTests(PlanServiceFixture, TransactionTestCase):
     def test_two_dispatchers_commit_one_import_attempt(self):
         from .plan_workflow import WorkflowConflict
@@ -1126,7 +1136,8 @@ class PlanServiceHistoryTests(PlanServiceFixture, TransactionTestCase):
         self.assert_no_transport()
 
 
-@override_settings(MES_PLAN_REVIEWED_CONTRACT=None, MES_PLAN_WRITES_ENABLED=True)
+@override_settings(MES_PLAN_REVIEWED_CONTRACT=None, MES_PLAN_WRITES_ENABLED=True,
+                   MES_DAILY_ORDER_MACHINES=('imm01', 'imm02', 'imm03', 'imm04', 'SYNTHETIC-IMM02'))
 class PlanServiceBomRevalidationTests(PlanServiceFixture, TransactionTestCase):
     """New HTTP approvals must revalidate the recipe before reserving a write."""
 
@@ -1174,7 +1185,7 @@ class PlanServiceBomRevalidationTests(PlanServiceFixture, TransactionTestCase):
             response = self.action('approve', plan_id=self.plan.pk,
                 uid=str(self.plan.work_uid), version=self.plan.work_version,
                 bom_hash=self.source['hash'], bom_version=self.source['version'],
-                inputs=inputs, resource_code='SYNTHETIC-IMM01',
+                inputs=inputs, resource_code=self.plan.machine_name,
                 mold_code='', reason='SYNTHETIC complete BOM with confirmed resin')
         self.assertEqual(response.status_code, 201, response.data)
         read.assert_called_once_with(PART, self.user.pk)
@@ -1308,7 +1319,11 @@ class PlanServiceBomRevalidationTests(PlanServiceFixture, TransactionTestCase):
         self.validate_call.assert_called_once_with(self.source, self.other.pk)
         self.assertEqual(self.resolve_call.call_args.args[2], self.other.pk)
         self.assertIn((MATERIAL_LIST, {'codes': ['RESIN'], 'queryFieldList': [1, 4]}), self.reader.calls)
-        self.assertEqual(self.paths(), [LIST_PATH, MATERIAL_LIST, CREATE_PATH, LIST_PATH, BASE_PATH, INPUT_PATH, BASE_PATH])
+        from .plan_daily_dispatch import INFO_PATH
+        from .plan_service_transport import DISPATCH_PATH
+        self.assertEqual(self.paths(), [LIST_PATH, MATERIAL_LIST, CREATE_PATH, LIST_PATH, BASE_PATH, INPUT_PATH, BASE_PATH, BASE_PATH, INFO_PATH])
+        self.assertEqual(result['dispatch_state'], 'blocked')
+        self.assertNotIn(DISPATCH_PATH, self.paths())
         payload = next(call['payload'] for call in self.calls if call['path'] == CREATE_PATH)
         self.assertEqual([(row['seq'], row['materialCode'], row['subInputAmountNumerator'],
             row['subInputAmountDenominator'], row['unitName']) for row in payload['inputMaterialOpenV2COs']],
@@ -1321,7 +1336,11 @@ class PlanServiceBomRevalidationTests(PlanServiceFixture, TransactionTestCase):
         self.req.refresh_from_db()
         self.assertEqual((self.req.state, self.req.attempt, self.req.actor_id), ('created', 1, self.user.pk))
         self.assertEqual(self.req.events.get(state='sending').evidence['actor_id'], self.other.pk)
-        self.assertEqual(self.send_bom()['state'], 'blocked')
+        resumed = self.send_bom()
+        self.assertEqual(resumed['state'], 'created')
+        self.assertEqual(resumed['dispatch_state'], 'blocked')
+        self.assertEqual(resumed['dispatch_attempt'], 0)
+        self.assertNotIn(DISPATCH_PATH, self.paths())
         self.validate_call.assert_not_called()
         self.resolve_call.assert_not_called()
         self.assertEqual(self.paths().count(CREATE_PATH), 1)
