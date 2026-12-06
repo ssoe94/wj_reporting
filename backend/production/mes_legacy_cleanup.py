@@ -1,0 +1,298 @@
+"""One-time, operator-invoked legacy ZS cleanup. No cron, web route or DB writes.
+
+The 2026-12-06 authorization is deliberately fixed: 150–180 open ZS tasks,
+non-WJ work orders dated before September. A reviewed dry-run digest fences
+apply. Each batch is read again before sending once and verified afterwards.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import re
+from collections import Counter
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
+
+from .mes_task_reader import read_task_pages
+
+TASK_LIST = '/mfg/open/v1/produce_task/_list'
+TASK_DETAIL = '/mfg/open/v2/produce_task/_detail'
+BASE_DETAIL = '/med/open/v2/work_order/base/_detail'
+CLOSE = '/med/open/v2/work_order/batch_close'
+REVERSE_CLOSE = '/med/open/v2/work_order/batch_reverse_close'
+REASON = 'WJ 일일 工单 전환 전 정리'
+CUTOFF = '2026-09-01'
+SHANGHAI = ZoneInfo('Asia/Shanghai')
+BATCH_SIZE = 30
+
+
+class CleanupBlocked(ValueError):
+    """Fixed diagnostic codes only; never expose a provider exception or token."""
+
+
+def require(condition, code):
+    if not condition:
+        raise CleanupBlocked(code)
+
+
+def text(value):
+    require(isinstance(value, str) and 0 < len(value.strip()) <= 200
+            and not any(ord(c) < 32 for c in value), 'invalid_identity')
+    return value.strip()
+
+
+def identifier(value):
+    require(type(value) in (str, int) and re.fullmatch(r'[1-9][0-9]{0,19}', str(value)), 'invalid_id')
+    return str(value)
+
+
+def status(value):
+    value = value.get('code') if isinstance(value, dict) else value
+    require(type(value) is int and value in range(6), 'unknown_status')
+    return value
+
+
+def envelope(payload):
+    require(isinstance(payload, dict) and type(payload.get('code')) is int
+            and payload['code'] == 200, 'mes_read_rejected')
+    require(payload.get('needCheck') is None or type(payload['needCheck']) is int
+            and payload['needCheck'] == 0, 'mes_confirmation_required')
+    permissions = payload.get('fieldPermission')
+    require(permissions is None or isinstance(permissions, dict)
+            and permissions.get('noAccess', []) == [], 'mes_field_permission')
+    return payload.get('data')
+
+
+def date_text(value):
+    if value is None:
+        return None
+    require(type(value) is int and 0 < value < 4_102_444_800_000, 'invalid_order_date')
+    return datetime.fromtimestamp(value / 1000, SHANGHAI).isoformat()
+
+
+def task(row):
+    require(isinstance(row, dict), 'invalid_task')
+    task_status = status(row.get('taskStatus'))
+    require(task_status in (1, 2, 3, 4, 5), 'unknown_task_status')
+    progress = row.get('progressReportOpenVO')
+    progress = progress if isinstance(progress, dict) else row
+    material = progress.get('materialInfo') or {}
+    base = material.get('baseInfo') or {}
+    part = base.get('code') or row.get('mainMaterialCode')
+    amount = progress.get('alreadyReportedAmount', row.get('reportAmount'))
+    amount = amount.get('amount') if isinstance(amount, dict) else None
+    if amount is not None:
+        try:
+            amount = Decimal(str(amount))
+            require(amount.is_finite() and amount >= 0, 'invalid_reported_quantity')
+            amount = format(amount, 'f')
+        except InvalidOperation:
+            raise CleanupBlocked('invalid_reported_quantity') from None
+    return {
+        'task_id': identifier(row.get('taskId')), 'task_code': text(row.get('taskCode')),
+        'work_order_code': text(row.get('workOrderCode') or row.get('relatedWorkOrderCode')),
+        'process_code': text(row.get('processCode')), 'status': task_status,
+        'part_no': text(part) if part else None, 'reported_quantity': amount,
+    }
+
+
+def read_tasks(send, *, order_id=None):
+    filters = {'workOrderIdList': [int(order_id)]} if order_id else {'taskStatusList': [1, 2, 3]}
+
+    def fetch(page, size):
+        payload = send(TASK_LIST, {**filters, 'page': page, 'size': size})
+        envelope(payload)
+        return payload
+
+    rows, complete, warnings = read_task_pages(fetch, max_pages=5 if order_id else 20, time_budget=120)
+    require(complete, warnings[0] if warnings else 'incomplete_task_list')
+    return sorted((task(row) for row in rows), key=lambda row: row['task_id'])
+
+
+def read_order(send, code):
+    data = envelope(send(BASE_DETAIL, {'workOrderCode': code, 'warehouseFlag': False}))
+    require(isinstance(data, dict) and data.get('code') == code, 'order_identity_changed')
+    return {
+        'work_order_id': identifier(data.get('id')), 'work_order_code': code,
+        'status': status(data.get('status')), 'created_at': date_text(data.get('createdAt')),
+        'planned_start': date_text(data.get('plannedStartTime')),
+    }
+
+
+def old_order(order):
+    dates = [order[key] for key in ('created_at', 'planned_start') if order[key] is not None]
+    require(bool(dates), 'missing_order_date')
+    # Both known dates must be old: an old planned start cannot hide a new order.
+    return all(value[:10] < CUTOFF for value in dates)
+
+
+def read_group(send, code):
+    order = read_order(send, code)
+    tasks = read_tasks(send, order_id=order['work_order_id'])
+    require(tasks and all(row['work_order_code'] == code for row in tasks), 'order_tasks_mismatch')
+    return {**order, 'tasks': tasks}
+
+
+def read_task_state(send, expected, order_id):
+    """The list is search-index backed; lifecycle verification uses direct detail."""
+    row = envelope(send(TASK_DETAIL, {'taskId': int(expected['task_id'])}))
+    require(isinstance(row, dict), 'invalid_task_detail')
+    require(identifier(row.get('taskId')) == expected['task_id']
+            and row.get('taskCode') == expected['task_code']
+            and identifier(row.get('relatedWorkOrderId')) == order_id
+            and row.get('relatedWorkOrderCode') == expected['work_order_code'], 'task_identity_changed')
+    current = status(row.get('taskStatus'))
+    require(current in (1, 2, 3, 4, 5), 'unknown_task_status')
+    material = row.get('workOrderMainOutputMaterial')
+    if isinstance(material, dict) and material.get('code') is not None:
+        require(material['code'] == expected['part_no'], 'task_part_changed')
+    if row.get('processCode') is not None:
+        require(row['processCode'] == expected['process_code'], 'task_process_changed')
+    return {'task_id': expected['task_id'], 'task_code': expected['task_code'],
+            'work_order_id': order_id, 'work_order_code': expected['work_order_code'], 'status': current}
+
+
+def active_states(send, group):
+    return [read_task_state(send, row, group['work_order_id']) for row in group['tasks']
+            if row['status'] in (1, 2, 3)]
+
+
+def digest(orders):
+    encoded = json.dumps(orders, sort_keys=True, ensure_ascii=False, separators=(',', ':')).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def discover(send):
+    opened = read_tasks(send)
+    require(all(row['status'] in (1, 2, 3) for row in opened), 'open_list_status_mismatch')
+    candidates = [row for row in opened if row['process_code'] == 'ZS'
+                  and not row['work_order_code'].startswith('WJ-')]
+    require(len({row['work_order_code'] for row in candidates}) <= 500, 'order_read_limit')
+    orders, excluded, blockers = [], [], []
+    for code in sorted({row['work_order_code'] for row in candidates}):
+        group = read_group(send, code)
+        active = [row for row in group['tasks'] if row['status'] in (1, 2, 3)]
+        expected = [row for row in opened if row['work_order_code'] == code]
+        require(active == expected, 'task_snapshot_changed')
+        if not old_order(group):
+            excluded.append({**group, 'reason': 'not_before_cutoff'})
+            continue
+        if any(row['process_code'] != 'ZS' for row in active):
+            blockers.append({'work_order_code': code, 'reason': 'other_open_process'})
+            continue
+        if group['status'] not in (1, 2, 3, 4):
+            blockers.append({'work_order_code': code, 'reason': 'order_not_open'})
+            continue
+        orders.append(group)
+    count = sum(row['status'] in (1, 2, 3) for group in orders for row in group['tasks'])
+    if not 150 <= count <= 180:
+        blockers.append({'reason': 'task_count_outside_150_180'})
+    return {'mode': 'dry_run', 'cutoff': CUTOFF, 'reason': REASON,
+            'task_count': count, 'order_count': len(orders), 'orders': orders,
+            'excluded': excluded, 'blockers': blockers, 'apply_allowed': not blockers,
+            'digest': digest(orders), 'reverse_close_path': REVERSE_CLOSE}
+
+
+def failed_codes(payload, codes):
+    data = envelope(payload)
+    require(isinstance(data, dict), 'invalid_close_ack')
+    entries = data.get('failResults')
+    require(isinstance(entries, list), 'invalid_close_ack')
+    failed = [entry.get('workOrderCode') for entry in entries if isinstance(entry, dict)]
+    require(len(failed) == len(entries) and len(set(failed)) == len(failed)
+            and set(failed) <= set(codes), 'invalid_close_ack')
+    require(type(data.get('failAmount')) is int and data['failAmount'] == len(failed), 'invalid_close_ack')
+    return set(failed)
+
+
+def apply_cleanup(send, snapshot, expected_digest, emit):
+    require(snapshot['apply_allowed'], 'dry_run_gate_failed')
+    require(isinstance(expected_digest, str) and re.fullmatch(r'[a-f0-9]{64}', expected_digest)
+            and hmac.compare_digest(snapshot['digest'], expected_digest), 'dry_run_digest_changed')
+    results = []
+    orders = snapshot['orders']
+    for offset in range(0, len(orders), BATCH_SIZE):
+        batch = orders[offset:offset + BATCH_SIZE]
+        before_states = {}
+        try:
+            fresh = [read_group(send, group['work_order_code']) for group in batch]
+            require(fresh == batch, 'preflight_changed')
+            for group in batch:
+                states = active_states(send, group)
+                before_states[group['work_order_code']] = states
+                expected = {row['task_id']: row['status'] for row in group['tasks']}
+                require(all(row['status'] == expected[row['task_id']] for row in states), 'preflight_changed')
+        except Exception:
+            results.extend({'work_order_code': group['work_order_code'], 'outcome': 'blocked',
+                            'reason': 'preflight_changed_or_unavailable'} for group in batch)
+            break
+        codes = [group['work_order_code'] for group in batch]
+        # Emit exact targets BEFORE the one-shot write, including when the job dies.
+        emit({'event': 'batch_sending', 'work_order_codes': codes, 'digest': expected_digest})
+        failed, ack_valid = set(), True
+        try:
+            payload = send(CLOSE, {'workOrderCodeList': codes, 'operateReason': REASON})
+            failed = failed_codes(payload, codes)
+        except Exception:
+            ack_valid = False
+        uncertain = False
+        for before in batch:
+            code = before['work_order_code']
+            after = None
+            unchanged = False
+            try:
+                after = read_order(send, code)
+                identity = after['work_order_id'] == before['work_order_id']
+                states = active_states(send, before)
+                unchanged = after == {key: value for key, value in before.items() if key != 'tasks'} \
+                    and states == before_states[code]
+                after['task_states'] = states
+                closed = identity and after['status'] == 5 and all(row['status'] == 5 for row in states)
+            except Exception:
+                closed = False
+            if closed and ack_valid and code not in failed:
+                outcome = 'confirmed'
+            elif ack_valid and code in failed and unchanged:
+                outcome = 'rejected'
+            else:
+                outcome = 'uncertain'
+                uncertain = True
+            result = {'work_order_code': code, 'work_order_id': before['work_order_id'],
+                      'status_before': before['status'], 'outcome': outcome, 'readback': after}
+            results.append(result)
+            emit({'event': 'order_result', **result})
+        if uncertain:
+            break  # No retry, and do not send another batch after an uncertain result.
+    attempted = {row['work_order_code'] for row in results}
+    results.extend({'work_order_code': group['work_order_code'], 'outcome': 'not_sent'}
+                   for group in orders if group['work_order_code'] not in attempted)
+    return {'mode': 'apply', 'digest': expected_digest, 'results': results,
+            'counts': dict(Counter(row['outcome'] for row in results)),
+            'reverse_close_path': REVERSE_CLOSE,
+            'reverse_candidates': [{'work_order_id': row['work_order_id'],
+                                   'work_order_code': row['work_order_code'],
+                                   'status_before': row['status_before']} for row in results
+                                  if row['outcome'] in ('confirmed', 'uncertain')]}
+
+
+def mes_sender(path, body):
+    """Existing server APP credential, no retries/redirects/raw error output."""
+    require(path in (TASK_LIST, TASK_DETAIL, BASE_DETAIL, CLOSE), 'route_not_allowed')
+    import requests
+    from inventory.mes import MES_BASE_URL, MES_ROUTE_BASE, get_app_access_token
+    from .mes_execution_contract import parse_json_exact
+
+    try:
+        response = requests.post(
+            MES_BASE_URL + MES_ROUTE_BASE + path,
+            params={'access_token': get_app_access_token()}, json=body,
+            timeout=(3, 15), allow_redirects=False,
+        )
+        require(response.status_code == 200 and not response.history, 'http_result_unverified')
+        require(type(response.content) is bytes and 0 < len(response.content) <= 1048576,
+                'response_size_unverified')
+        return parse_json_exact(response.content)
+    except Exception:
+        raise CleanupBlocked('mes_result_unavailable') from None
