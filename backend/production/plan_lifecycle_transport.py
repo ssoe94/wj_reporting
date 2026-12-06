@@ -6,12 +6,13 @@ No reporting, inventory writer, force-finish or weak-control bypass exists here.
 """
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from time import monotonic
 
 from django.conf import settings
 
 from .mes_execution_contract import mes_id
 from .plan_daily_orders import machine_allowed
-from .plan_service_transport import PlanMesServiceTransport, writes_enabled
+from .plan_service_transport import BASE_PATH, PlanMesServiceTransport, writes_enabled
 from .plan_workflow import WorkflowConflict, decimal_text
 from .plan_workflow_transport import PlanTransportError
 
@@ -20,6 +21,8 @@ TASK_PATH = '/mfg/open/v2/produce_task/_detail'
 TASK_LIST_PATH = '/mfg/open/v1/produce_task/_list'
 QC_PATH = '/quality/open/v1/task/_list'
 RECEIPTS_PATH = '/mfg/open/v2/progress_report/_list_inbound_record'
+TRACKING_READ_PATHS = frozenset({BASE_PATH, OUTPUT_PATH, TASK_LIST_PATH, QC_PATH, RECEIPTS_PATH})
+LIFECYCLE_READ_BUDGET_SECONDS = 50
 ACTION_PATHS = {
     'start': '/mfg/open/v2/produce_task/_start',
     'finish': '/mfg/open/v2/produce_task/_finish',
@@ -85,11 +88,15 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
         super().__init__(**kwargs)
         self.lifecycle_attempted = False
         self.read_count = 0
+        self.read_started = monotonic()
+        self.tracking_only = False
 
     def _post(self, path, payload, *, write=False):
+        if self.tracking_only and (write or path not in TRACKING_READ_PATHS):
+            raise PlanTransportError('route_not_supported')
         if not write:
             self.read_count += 1
-            if self.read_count > 24:
+            if self.read_count > 24 or monotonic() - self.read_started >= LIFECYCLE_READ_BUDGET_SECONDS:
                 raise PlanTransportError('lifecycle_read_limit')
         return super()._post(path, payload, write=write)
 
@@ -128,7 +135,7 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
         self._write_machine = machine_name
         return self._post(ACTION_PATHS[kind], payload, write=True)
 
-    def read_core(self, order):
+    def read_core(self, order, *, tracking=False):
         intent, expected = order.approved_snapshot, order.dispatch_evidence
         if intent.get('daily_order') is not True or not order.mes_id:
             _fail()
@@ -169,6 +176,16 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
                 result['warnings'].append('schedule_unverified')
             if not expected.get('task_code'):
                 return result
+            if tracking:
+                # The list is sufficient for a displayed observation, never for
+                # authorizing or confirming a write. Detail permission is separate.
+                try:
+                    self._tracking_task(order, result)
+                except (PlanTransportError, KeyError, TypeError, ValueError, IndexError) as error:
+                    result['warnings'].append('task_state_unverified')
+                    if getattr(error, 'code', '') == 'permission_required':
+                        result['warnings'].append('permission_required')
+                return result
             task = self._post(TASK_PATH, {'taskCode': expected['task_code']}).get('data')
             if (not isinstance(task, dict) or task.get('taskCode') != expected['task_code']
                     or _id(task['relatedWorkOrderId']) != order.mes_id
@@ -203,6 +220,41 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
             return result
         except (KeyError, ValueError, TypeError, IndexError, InvalidOperation):
             _fail()
+
+    def _tracking_task(self, order, result):
+        expected, intent = order.dispatch_evidence, order.approved_snapshot
+        filters = {'workOrderIdList': [mes_id(order.mes_id)]}
+        if expected.get('task_id'):
+            filters['taskIdList'] = [mes_id(expected['task_id'])]
+        rows, expected_total = [], None
+        for page in (1, 2):
+            current, total = _page(self._post(TASK_LIST_PATH, {**filters, 'page': page, 'size': 25}), page)
+            if total > 50 or expected_total not in (None, total):
+                _fail()
+            expected_total = total
+            rows.extend(current)
+            if len(rows) == total:
+                break
+        if (any(not isinstance(row, dict) or _id(row.get('workOrderId')) != order.mes_id
+                or row.get('workOrderCode') != order.code for row in rows)
+                or len({_id(row.get('taskId')) for row in rows}) != len(rows)):
+            _fail()
+        selected = [row for row in rows if row.get('taskCode') == expected['task_code']]
+        if len(selected) != 1:
+            _fail()
+        task = selected[0]
+        progress = task.get('progressReportOpenVO') or {}
+        material = progress['materialInfo']['baseInfo']
+        task_id, status = _id(task['taskId']), _status(task.get('taskStatus'))
+        if (expected.get('task_id') not in (None, task_id) or status not in (1, 2, 3, 4, 5)
+                or task.get('processCode') != intent['setup']['process_code']
+                or _id(material['id']) != result['material_id'] or material.get('code') != intent['part_no']):
+            _fail()
+        quantity = _amount(progress.get('plannedAmount'), result['unit_id'], nested_unit=True)
+        result.update(task_status=status, task_id=task_id, task_code=task['taskCode'], task_planned_quantity=quantity)
+        if (quantity is None or result['planned_quantity'] is None
+                or Decimal(quantity) != Decimal(result['planned_quantity'])):
+            result['warnings'].append('task_quantity_mismatch')
 
     def _qc(self, order, material_id, check_type):
         rows, expected_total = [], None
@@ -270,17 +322,23 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
         return bool(receipts)
 
     def read_snapshot(self, order, report_ids=()):
-        result = self.read_core(order)
+        self.tracking_only = True
+        result = self.read_core(order, tracking=True)
         result.update(first_qc=None, patrol=None, inbound_record_verified=False)
         for check_type, target in ((3, 'first_qc'), (5, 'patrol')):
             try:
                 result[target] = self._qc(order, result['material_id'], check_type)
-            except (PlanTransportError, KeyError, TypeError, ValueError):
+            except (PlanTransportError, KeyError, TypeError, ValueError) as error:
                 result['warnings'].append('qc_incomplete')
+                if getattr(error, 'code', '') == 'permission_required':
+                    result['warnings'].append('permission_required')
+                    break
         if report_ids:
             try:
                 result['inbound_record_verified'] = self._receipts(order, result, report_ids)
-            except (PlanTransportError, KeyError, TypeError, ValueError):
+            except (PlanTransportError, KeyError, TypeError, ValueError) as error:
                 result['warnings'].append('inbound_record_unverified')
+                if getattr(error, 'code', '') == 'permission_required':
+                    result['warnings'].append('permission_required')
         result['warnings'] = sorted(set(result['warnings']))
         return result

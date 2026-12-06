@@ -66,6 +66,18 @@ test("uncertain, rejected and blocked results stop even if more is true", async 
   }
 });
 
+test("permission denial at preflight, write or readback stays distinct and stops shift without retry", async () => {
+  for (const state of ["blocked", "rejected", "uncertain"] as const) {
+    const f = fixture(), attempts = new Set<string>(); f.gets.push(snapshot(), snapshot(), snapshot());
+    f.posts.push(result({ state, code: "permission_required", more: true }));
+    const outcome = await f.api.runPlanLifecycle(scope, shift, "교대 확인", attempts);
+    assert.equal(outcome.result?.code, "permission_required"); assert.equal(outcome.result?.state, state);
+    assert.equal(outcome.stopped, true); assert.equal(f.calls.filter(row => row.method === "POST").length, 1);
+    assert.equal((await f.api.runPlanLifecycle(scope, shift, "교대 확인", attempts)).reason, "fenced");
+    assert.equal(f.calls.filter(row => row.method === "POST").length, 1);
+  }
+});
+
 test("unchanged key and changed owner each stop before a second write", async () => {
   const same = fixture(); same.gets.push(snapshot(), snapshot()); same.posts.push(result({ more: true }));
   assert.equal((await same.api.runPlanLifecycle(scope, shift, "교대", new Set())).reason, "unchanged_key");

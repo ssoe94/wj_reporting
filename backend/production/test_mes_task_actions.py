@@ -70,7 +70,9 @@ class RouteTransportTests(SimpleTestCase):
         items, reason = parse_items({'reason': '상태 확인', 'items': [item()]})
         results = execute_actions(items, reason, send=mes, actor_label='test')
         self.assertEqual(results[0]['outcome'], 'blocked')
-        self.assertEqual(results[0]['reason'], 'mes_read_failed')
+        self.assertEqual(results[0]['reason'], 'permission_required')
+        self.assertEqual(results[0]['mes_code'], 3500060)
+        self.assertEqual(len(mes.calls), 1)
         self.assertEqual(mes.write_paths(), [])
 
 
@@ -156,6 +158,53 @@ class ExecuteTests(SimpleTestCase):
         self.assertEqual(result['need_check'], 1)
         self.assertNotIn('abc', result['mes_message'])
         self.assertIn('任务状态不允许暂停', result['mes_message'])
+
+    def assert_permission_result(self, result, outcome):
+        self.assertEqual((result['outcome'], result['reason'], result['mes_code']),
+                         (outcome, 'permission_required', 3500060))
+        self.assertEqual((result['mes_sub_code'], result['mes_message'], result['need_check']), ('', '', None))
+        self.assertNotIn('private-provider-value', str(result))
+
+    def permission_denial(self):
+        return {'code': 3500060, 'subCode': 'private-provider-value', 'needCheck': 1,
+                'message': 'https://private-provider-value.invalid arbitrary-secret private-provider-value'}
+
+    def test_preflight_permission_denial_blocks_task_and_close_without_any_write(self):
+        for action in ('pause', 'close_work_order'):
+            with self.subTest(action=action):
+                mes = FakeMes([self.permission_denial()])
+                [result] = self.run_items(mes, item(action))
+                self.assert_permission_result(result, 'blocked')
+                self.assertEqual(mes.calls, [(DETAIL_PATH, {'taskId': 101})])
+
+    def test_task_write_permission_denial_is_rejected_once_without_readback(self):
+        for action, status in (('start', 1), ('resume', 3), ('pause', 2), ('finish', 2)):
+            with self.subTest(action=action):
+                mes = FakeMes([detail(status=status)], [self.permission_denial()])
+                [result] = self.run_items(mes, item(action, status=status))
+                self.assert_permission_result(result, 'rejected')
+                self.assertEqual(len(mes.calls), 2)
+                self.assertEqual(mes.write_paths(), [f'/mfg/open/v2/produce_task/_{action}'])
+
+    def test_postwrite_permission_denial_is_uncertain_without_repeating_write(self):
+        for action, status in (('start', 1), ('resume', 3), ('pause', 2), ('finish', 2)):
+            with self.subTest(action=action):
+                mes = FakeMes([detail(status=status), self.permission_denial()], [{'code': 200}])
+                [result] = self.run_items(mes, item(action, status=status))
+                self.assert_permission_result(result, 'uncertain')
+                self.assertIsNone(result['status_after'])
+                self.assertEqual(len(mes.calls), 3)
+                self.assertEqual(mes.write_paths(), [f'/mfg/open/v2/produce_task/_{action}'])
+
+    def test_batch_close_permission_denial_rejects_every_item_without_repeat(self):
+        mes = FakeMes([detail('1', 2), detail('2', 2, code='C2', work_order='GD-2')], [self.permission_denial()])
+        results = self.run_items(mes, item('close_work_order', '1'),
+                                 item('close_work_order', '2', code='C2', work_order='GD-2'))
+        self.assertEqual(len(results), 2)
+        for result in results:
+            self.assert_permission_result(result, 'rejected')
+        self.assertEqual(len(mes.calls), 3)
+        self.assertEqual(mes.write_paths(), [CLOSE_PATH])
 
     def test_unknown_write_outcome_is_uncertain_and_never_retried(self):
         mes = FakeMes([detail()], [RuntimeError('connection reset')])

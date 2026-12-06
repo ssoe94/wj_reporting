@@ -2,6 +2,7 @@
 from copy import deepcopy
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from time import monotonic
 from uuid import uuid4
 
 from django.conf import settings
@@ -22,6 +23,8 @@ from .mes_task_actions import ActionItem, _task_body
 
 PENDING = frozenset({'checking', 'sending', 'uncertain'})
 MAX_SCOPE = 200
+SHIFT_TIME_BUDGET_SECONDS = 60
+SHIFT_STEP_LIMIT = 12
 
 
 def business_date(now=None):
@@ -243,6 +246,10 @@ def _start_prerequisites(order, transport, mode):
 
 def execute_order_action(order, kind, actor_id, reason, *, context, wanted=None, transport_factory=PlanLifecycleTransport):
     wanted = wanted or deepcopy(order.approved_snapshot)
+    context = deepcopy(context)
+    if kind == 'start':
+        context.setdefault('plan_scope', plan_scope(date.fromisoformat(context['date']),
+            order.plan_type, order.approved_snapshot['machine_name']))
     action, admitted = _reserve(order, kind, actor_id, reason, context, wanted)
     if not admitted:
         return _public(action)
@@ -284,19 +291,24 @@ def execute_order_action(order, kind, actor_id, reason, *, context, wanted=None,
         transport.write_action(kind, payload, order.approved_snapshot['machine_name'])
     except (PlanTransportError, WorkflowConflict) as error:
         code = getattr(error, 'code', 'write_outcome_unknown')
+        if code == 'permission_required':
+            return _public(_settle(action, 'rejected', code))
         _settle(action, 'uncertain', code)
     try:
         after = transport.read_core(action.order)
         if _desired(action, after):
             return _public(_settle(action, 'confirmed', 'confirmed', after))
         return _public(_settle(action, 'uncertain', 'lifecycle_readback_required', after))
-    except (PlanTransportError, WorkflowConflict):
-        return _public(_settle(action, 'uncertain', 'lifecycle_readback_required'))
+    except (PlanTransportError, WorkflowConflict) as error:
+        code = 'permission_required' if getattr(error, 'code', '') == 'permission_required' else 'lifecycle_readback_required'
+        return _public(_settle(action, 'uncertain', code))
 
 
 def recheck_action(action, actor_id, *, transport_factory=PlanLifecycleTransport):
     # A lost response or process crash never authorizes sending again.
     if action.state == 'confirmed':
+        return _public(action)
+    if action.state == 'rejected' and action.evidence.get('code') == 'permission_required':
         return _public(action)
     if action.attempt == 0:
         return _public(_settle(action, 'blocked', 'no_write_attempted'))
@@ -304,8 +316,9 @@ def recheck_action(action, actor_id, *, transport_factory=PlanLifecycleTransport
         core = transport_factory(actor_id=actor_id).read_core(action.order)
         state = 'confirmed' if _desired(action, core) else 'uncertain'
         return _public(_settle(action, state, 'confirmed' if state == 'confirmed' else 'lifecycle_readback_required', core))
-    except PlanTransportError:
-        return _public(_settle(action, 'uncertain', 'lifecycle_readback_required'))
+    except PlanTransportError as error:
+        return _public(_settle(action, 'uncertain',
+            'permission_required' if error.code == 'permission_required' else 'lifecycle_readback_required'))
 
 
 def shift_key_data(rows, plans, actions):
@@ -351,8 +364,8 @@ def shift_step(day, plan_type, machine, key, actor_id, reason, *, transport_fact
                 _authority(actor_id, order, kind)
                 try:
                     base = transport_factory(actor_id=actor_id).read_base(order.code, order.mes_id)
-                except PlanTransportError:
-                    return _response('blocked', 'previous_order_unverified')
+                except PlanTransportError as error:
+                    return _response('blocked', 'permission_required' if error.code == 'permission_required' else 'previous_order_unverified')
                 if (base.get('status') or {}).get('code') == 5:
                     result = execute_order_action(order, 'close', actor_id, reason,
                         context=action_context, transport_factory=transport_factory)
@@ -390,13 +403,24 @@ def run_automatic_shift(*, now=None):
         return {'state': 'not_due'}
     day = business_date(now)
     result = []
-    # One stage for at most three machines per existing five-minute tick.
-    machines = ProductionPlan.objects.filter(plan_date=day, machine_name__in=pilot_machines())\
-        .order_by('machine_name').values_list('plan_type', 'machine_name').distinct()[:3]
-    for plan_type, machine in machines:
+    machines = list(ProductionPlan.objects.filter(plan_date=day, machine_name__in=pilot_machines())\
+        .order_by('plan_type', 'machine_name').values_list('plan_type', 'machine_name').distinct()[:MAX_SCOPE])
+    if not machines:
+        return {'state': 'processed', 'results': []}
+    # Rotate the bounded cohort so an unavailable first machine cannot starve
+    # the rest. Each next stage needs a new key and a confirmed prior result.
+    offset = (local.minute // 5 * 3) % len(machines)
+    active = (machines[offset:] + machines[:offset])[:3]
+    started = monotonic()
+    while active and len(result) < SHIFT_STEP_LIMIT and monotonic() - started < SHIFT_TIME_BUDGET_SECONDS:
+        plan_type, machine = active.pop(0)
         try:
-            result.append(shift_step(day, plan_type, machine, shift_key(day, plan_type, machine), actor.pk,
-                '승인된 자동 교대 / 已批准的自动交班'))
-        except (WorkflowConflict, PlanTransportError):
-            result.append(_response('blocked', 'automatic_shift_review_required'))
+            outcome = shift_step(day, plan_type, machine, shift_key(day, plan_type, machine), actor.pk,
+                '승인된 자동 교대 / 已批准的自动交班')
+        except (WorkflowConflict, PlanTransportError) as error:
+            outcome = _response('blocked', 'permission_required' if getattr(error, 'code', '') == 'permission_required'
+                else 'automatic_shift_review_required')
+        result.append(outcome)
+        if outcome['state'] == 'confirmed' and outcome['more']:
+            active.append((plan_type, machine))
     return {'state': 'processed', 'results': result}

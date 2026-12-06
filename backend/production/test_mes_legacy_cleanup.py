@@ -587,6 +587,19 @@ class RetryTransportTests(unittest.TestCase):
                 post.assert_called_once()
                 self.assertEqual(sleep.call_args_list, [call(0)])
 
+    def test_permission_denial_is_fixed_and_never_retried_for_any_read_or_close(self):
+        denied = transport_response({'code': 3500060, 'subCode': 'OPENAPI-DOMAIN/URL_NO_PERMISSION',
+                                     'message': 'synthetic-token https://private.invalid 无权限调用该api'})
+        for path, phase in ((cleanup.TASK_LIST, 'task_list'), (cleanup.TASK_DETAIL, 'task_detail'),
+                            (cleanup.BASE_DETAIL, 'base_detail'), (cleanup.CLOSE, 'close')):
+            with self.subTest(phase=phase), synthetic_transport([denied]) as (post, sleep):
+                with self.assertRaises(cleanup.CleanupBlocked) as error:
+                    cleanup.mes_sender(path, {})
+                self.assertEqual(str(error.exception), f'mes_result_unavailable:{phase}:no_permission')
+                post.assert_called_once()
+                self.assertEqual(sleep.call_args_list, [call(0)])
+                self.assertEqual(post.call_args.kwargs['timeout'], (15, 60) if phase == 'close' else (15, 30))
+
     def test_close_never_retries_timeout_connection_http_json_or_rejection(self):
         for kind, failure in self.failures() + [('unexpected', RuntimeError('synthetic-token'))]:
             with self.subTest(kind=kind), synthetic_transport([failure]) as (post, sleep):

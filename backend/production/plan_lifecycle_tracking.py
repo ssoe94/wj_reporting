@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 from time import monotonic
 
 from django.db import DatabaseError, transaction
-from django.db.models import F, OuterRef, Subquery
+from django.db.models import Case, F, IntegerField, OuterRef, Q, Subquery, Value, When
 from django.utils import timezone
 
 from .ai_metrics import SHANGHAI_TZ
@@ -66,6 +66,9 @@ def project_order(order, observation, actions=(), *, now=None, estimated_quantit
     observed = (_get(observation, 'payload') or {}) if _get(observation, 'order_version') == order.version else {}
     checked = _date_time(_get(observation, 'checked_at')) if observed else None
     warnings = {item for item in observed.get('warnings', ()) if isinstance(item, str)}
+    if ('permission_required' in (_get(order, 'dispatch_evidence') or {}).get('blockers', [])
+            or any((_get(action, 'evidence') or {}).get('code') == 'permission_required' for action in actions)):
+        warnings.add('permission_required')
     if observation is not None and _get(observation, 'order_version') != order.version:
         warnings.add('tracking_version_changed')
     status = observed.get('order_status')
@@ -185,9 +188,10 @@ def read_tracking_rows(orders, *, now=None):
     try:
         for batch in _chunks(order.uid for order in orders):
             observations.update({row.order_id: row for row in PlanOrderObservation.objects.filter(order_id__in=batch)})
-            latest = PlanOrderAction.objects.filter(order_id=OuterRef('order_id'), kind='start')\
+            latest = PlanOrderAction.objects.filter(order_id=OuterRef('order_id'), kind=OuterRef('kind'))\
                 .order_by('-created_at', '-uid').values('pk')[:1]
-            for row in PlanOrderAction.objects.filter(order_id__in=batch, kind='start', pk=Subquery(latest)):
+            for row in PlanOrderAction.objects.filter(order_id__in=batch,
+                    kind__in=('start', 'finish', 'close', 'update_quantity'), pk=Subquery(latest)):
                 actions[row.order_id].append(row)
     except DatabaseError as error:
         if not _schema_missing(error):
@@ -249,8 +253,18 @@ def sync_daily_tracking(*, now=None, transport_factory=None, max_orders=10, max_
         orders = list(PlanWorkOrder.objects.filter(approved_snapshot__daily_order=True,
             approved_snapshot__planned_start__gte=(today - timedelta(days=29)).isoformat(),
             approved_snapshot__planned_start__lt=(today + timedelta(days=1)).isoformat(),
-        ).exclude(mes_id='').annotate(_tracking_actor=Subquery(latest_actor))
-            .order_by(F('tracking_snapshot__checked_at').asc(nulls_first=True), 'created_at', 'uid')[:max_orders])
+        ).exclude(mes_id='').annotate(_tracking_actor=Subquery(latest_actor),
+            _priority=Case(
+                When(approved_snapshot__planned_start__gte=(today - timedelta(days=1)).isoformat(), then=Value(0)),
+                When(tracking_snapshot__payload__order_status=5,
+                     tracking_snapshot__payload__inbound_record_verified=True, then=Value(2)),
+                default=Value(1), output_field=IntegerField()))
+            .filter(Q(tracking_snapshot__isnull=True)
+                | ~Q(tracking_snapshot__order_version=F('version'))
+                | Q(_priority=0, tracking_snapshot__checked_at__lte=now - timedelta(minutes=5))
+                | Q(_priority=1, tracking_snapshot__checked_at__lte=now - timedelta(hours=1))
+                | Q(_priority=2, tracking_snapshot__checked_at__lte=now - timedelta(days=1)))
+            .order_by('_priority', F('tracking_snapshot__checked_at').asc(nulls_first=True), 'created_at', 'uid')[:max_orders])
         result['selected'] = len(orders)
         if not orders:
             return result
@@ -279,9 +293,13 @@ def sync_daily_tracking(*, now=None, transport_factory=None, max_orders=10, max_
                 if not isinstance(payload, dict):
                     raise ValueError('Expected a tracking payload.')
                 payload = {**payload, 'warnings': sorted(set(payload.get('warnings', [])) | set(warnings))}
-            except Exception:
+            except Exception as error:
                 result['failed'] += 1
-                continue
+                if getattr(error, 'code', '') != 'permission_required':
+                    continue
+                # Persist the fixed reason for the DB-only UI, with unknown
+                # quantities rather than promoting a stale observation.
+                payload = {'warnings': ['permission_required']}
             with transaction.atomic():
                 current = PlanWorkOrder.objects.select_for_update().get(pk=order.pk)
                 if current.version != version or digest(current.approved_snapshot) != fingerprint:

@@ -210,7 +210,10 @@ def _readback(req, transport):
         if _enum(base.get('status')) not in (2, 3, 4):
             raise ValueError()
         return _record(req, 'confirmed', task_id=task_id)
-    except (KeyError, TypeError, ValueError, PlanTransportError):
+    except PlanTransportError as error:
+        return _record(req, 'uncertain', blockers=[
+            'permission_required' if error.code == 'permission_required' else 'dispatch_readback_required'])
+    except (KeyError, TypeError, ValueError):
         return _record(req, 'uncertain', blockers=['dispatch_readback_required'])
 
 
@@ -228,8 +231,9 @@ def dispatch_daily_order(request_uid, transport):
         if transport.read_base(req.work_order.code, req.work_order.mes_id) != base:
             raise PlanTransportError('dispatch_binding_changed')
         req = _reserve(request_uid, transport.actor_id, evidence=evidence)
-    except (PlanTransportError, WorkflowConflict):
-        return _record(req, 'blocked', blockers=['dispatch_binding_unverified'])
+    except (PlanTransportError, WorkflowConflict) as error:
+        return _record(req, 'blocked', blockers=[
+            'permission_required' if getattr(error, 'code', '') == 'permission_required' else 'dispatch_binding_unverified'])
     try:
         transport.send_dispatch(payload, req.intent['machine_name'])
     except (PlanTransportError, WorkflowConflict) as error:

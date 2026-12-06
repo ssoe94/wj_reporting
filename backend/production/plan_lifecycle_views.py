@@ -175,9 +175,11 @@ def apply_change(day, plan_type, key, actor, reason):
     results = dispatch_service_batch([rows[0]['uid']], lambda _uid: PlanMesServiceTransport(actor_id=actor.pk))
     result = results[0]
     confirmed = result.get('state') in ('created', 'already_exists') and result.get('dispatch_state') == 'confirmed'
+    permission_needed = 'permission_required' in [*result.get('blockers', []), *result.get('dispatch_blockers', [])]
     return {'state': 'confirmed' if confirmed else 'uncertain' if result.get('state') in ('uncertain', 'sending', 'review')
             or result.get('dispatch_state') in ('uncertain', 'sending') else 'blocked',
-            'code': 'confirmed' if confirmed else 'creation_or_dispatch_requires_review', 'action_uid': None, 'more': False}
+            'code': 'confirmed' if confirmed else 'permission_required' if permission_needed else 'creation_or_dispatch_requires_review',
+            'action_uid': None, 'more': False}
 
 
 class PlanLifecycleView(APIView):

@@ -110,6 +110,29 @@ test("read-only recheck stays available with writes OFF and sends no write opera
   assert.equal(f.calls[0].reason, "");
 });
 
+test("permission denial is visible in lifecycle result and row warning in both languages without resend", async () => {
+  const f = fixture(); f.acknowledge(); f.button("开工").props.onClick();
+  f.resolve({ result: { state: "rejected", code: "permission_required", action_uid: "action-permission", more: false },
+    snapshot: snapshot(), steps: 1, stopped: true, uncertain: false, reason: "result" });
+  await new Promise(resolve => setImmediate(resolve)); f.render();
+  assert.match(text(f.tree), /MES 권한 필요/); assert.equal(f.button("开工").props.disabled, true);
+  f.setLanguage("zh"); assert.match(text(f.tree), /需开通 MES 权限/); assert.equal(f.calls.length, 1);
+  const data = snapshot(); data.rows[4].warnings = ["start_failed", "permission_required"];
+  f.setData(data);
+  const row = nodes(f.tree).filter(node => node.type === "tr")[5];
+  assert.match(text(row), /需开通 MES 权限/); assert.equal(f.calls.length, 1);
+});
+
+test("unverified task status remains distinct while confirmed output quantities stay visible", () => {
+  const f = fixture(), data = snapshot();
+  data.rows[4].warnings = ["task_state_unverified"];
+  data.rows[4].reported_quantity = "560"; data.rows[4].inbound_quantity = "400";
+  f.setData(data);
+  const rowText = () => text(nodes(f.tree).filter(node => node.type === "tr")[5]);
+  assert.match(rowText(), /작업 상태 미확인/); assert.match(rowText(), /560/); assert.match(rowText(), /400/);
+  f.setLanguage("zh"); assert.match(rowText(), /任务状态未核验/); assert.equal(f.calls.length, 0);
+});
+
 test("only a fresh server start key with can_start releases a blocked action for another explicit click", () => {
   const attempts = new Set([contract.lifecycleFence(scope, { action: "start", order_uid: "order-3", key: "start-3" })]);
   const f = fixture(attempts); f.acknowledge(); assert.equal(f.button("开工").props.disabled, true);

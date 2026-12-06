@@ -22,6 +22,8 @@ export type LifecycleResult = { state: "confirmed" | "blocked" | "rejected" | "u
   code: string; action_uid: string | null; more: boolean };
 
 export const lifecycleLabels: Record<string, [string, string]> = {
+  permission_required: ["MES 권한 필요", "需开通 MES 权限"],
+  task_state_unverified: ["작업 상태 미확인", "任务状态未核验"],
   draft: ["계획", "草稿"], material: ["원료 확정", "原料确认"], created: ["생성", "创建"],
   dispatched: ["下发", "下发"], started: ["开工", "开工"], finished: ["작업 종료", "完工"],
   closed: ["工单 마감", "工单关闭"], complete: ["입고 확인 완료", "入库确认完成"],

@@ -156,7 +156,9 @@ jobs:
             production.test_plan_service_transport production.test_plan_service_recovery \
             production.test_plan_daily_orders production.test_plan_daily_dispatch \
             production.test_plan_material_sources production.test_plan_material_proposal_logic \
-            production.test_plan_material_batch
+            production.test_plan_material_batch \
+            production.test_plan_lifecycle production.test_plan_lifecycle_transport \
+            production.test_plan_lifecycle_tracking production.test_plan_lifecycle_views
 
       - name: Validate isolated plan workflow and additive schema
         if: steps.scope.outputs.backend_required != 'false'

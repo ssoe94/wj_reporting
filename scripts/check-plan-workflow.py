@@ -331,6 +331,10 @@ elif preview:
                         approved_snapshot=intent, mes_id=str(17000000000200000 + index) if index >= 2 else '',
                         dispatch_state='confirmed' if index >= 3 else 'not_sent', dispatch_attempt=1 if index >= 3 else 0)
                     lifecycle_orders.append({'uid': str(order.uid), 'stage': stage, 'part_no': plan.part_no})
+                    if index == 2:
+                        order.dispatch_state = 'blocked'
+                        order.dispatch_evidence = {'blockers': ['permission_required']}
+                        order.save(update_fields=['dispatch_state', 'dispatch_evidence'])
                     if index >= 2:
                         quantities = {2: (None, None), 3: ('0', '0'), 4: ('560', '400'), 5: ('1280', '1080'), 6: ('0', '0'), 7: ('360', '360')}
                         reported, inbound = quantities[index]
@@ -351,6 +355,11 @@ elif preview:
                             state='uncertain', attempt=1, intent={'task_id': str(17000000000300000 + index)},
                             evidence={'code': 'lifecycle_readback_required'}, actor=user,
                             reason='SYNTHETIC lost start response; local preview only')
+                    if index == 4:
+                        PlanOrderAction.objects.create(order=order, business_date=plan.plan_date,
+                            kind='finish', dedupe_key=digest({'synthetic': str(order.uid), 'kind': 'finish'}),
+                            state='rejected', attempt=1, intent={}, evidence={'code': 'permission_required'},
+                            actor=user, reason='SYNTHETIC permission denial; local preview only')
                 (output / 'lifecycle-preview-seed.json').write_text(json.dumps({
                     'synthetic': True, 'date': '2026-12-07', 'pilot_machines': [],
                     'automation_enabled': False, 'mes_writes': 0, 'orders': lifecycle_orders,

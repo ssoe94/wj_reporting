@@ -56,3 +56,15 @@ test("availability fails closed when the pilot list is absent or malformed", asy
   f.setReply({ enabled: true, permitted: true, daily_order_machines: ["850T-1", null, 2] });
   assert.deepEqual((await f.api.getMesTaskActionAvailability()).daily_order_machines, ["850T-1"]);
 });
+
+test("provider permission denial is preserved for task actions and never retried", async () => {
+  for (const action of ["start", "close_work_order"] as const) {
+    const f = fixture(), attempts = new Set<string>(), target = { ...item, action };
+    f.setReply({ request_id: "SYNTHETIC-DENIED", results: [{ ...response.results[0], action,
+      outcome: "rejected", reason: "permission_required", mes_code: 3500060, mes_message: "SYNTHETIC raw provider denial" }] });
+    const denied = await f.api.postMesTaskActions([target], "현장 확인", "SYNTHETIC-OWNER", attempts);
+    assert.equal(denied.results[0].reason, "permission_required");
+    await assert.rejects(f.api.postMesTaskActions([target], "현장 확인", "SYNTHETIC-OWNER", attempts));
+    assert.equal(f.calls.length, 1);
+  }
+});

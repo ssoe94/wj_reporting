@@ -271,6 +271,80 @@ class PlanLifecycleTransportTests(PlanServiceFixture, TransactionTestCase):
         self.assertEqual(result['patrol'], {'done': 1, 'total': 2})
         self.assertNotIn(RECEIPTS, self.paths())
 
+    def test_tracking_snapshot_uses_only_allowed_list_based_routes(self):
+        self.response_overrides[TASK] = synthetic_response({'code': 3500060, 'message': 'private-provider-text'})
+        self.receipt_rows = [self.receipt_row()]
+        result = self.service().read_snapshot(self.order, report_ids=(REPORT_ID,))
+        self.assertEqual((result['task_id'], result['task_code'], result['task_status']), (TASK_ID, TASK_CODE, 2))
+        self.assertEqual(set(self.paths()), {BASE, OUTPUT, TASK_LIST, QC, RECEIPTS})
+        self.assertNotIn(TASK, self.paths())
+        self.assertTrue(result['inbound_record_verified'])
+        self.assertNotIn('permission_required', result['warnings'])
+
+    def test_write_preflight_core_still_requires_task_detail_permission_without_list_fallback(self):
+        self.response_overrides[TASK] = synthetic_response({'code': 3500060, 'message': 'private-provider-text'})
+        with self.assertRaises(PlanTransportError) as error:
+            self.service().read_core(self.order)
+        self.assertEqual(error.exception.code, 'permission_required')
+        self.assertEqual(self.paths(), [BASE, OUTPUT, TASK])
+        self.assertNotIn('private-provider-text', str(error.exception))
+
+    def test_tracking_list_identity_mismatch_leaves_task_unknown_and_keeps_work_order_metrics(self):
+        original = deepcopy(self.task_rows)
+        mutations = [
+            lambda row: row.update(taskId=int(TASK_ID) + 1),
+            lambda row: row.update(taskCode='OTHER-TASK'),
+            lambda row: row.update(workOrderId=int(WORK_ID) + 1),
+            lambda row: row.update(workOrderCode='OTHER-WO'),
+            lambda row: row.update(processCode='OTHER-PROCESS'),
+            lambda row: row['progressReportOpenVO']['materialInfo']['baseInfo'].update(id=self.material_id + 1),
+            lambda row: row['progressReportOpenVO']['materialInfo']['baseInfo'].update(code='OTHER-PART'),
+        ]
+        for index, mutate in enumerate(mutations):
+            with self.subTest(index=index):
+                self.task_rows = deepcopy(original)
+                mutate(self.task_rows[0])
+                self.calls.clear()
+                result = self.service().read_snapshot(self.order)
+                self.assertIsNone(result['task_status'])
+                self.assertIsNone(result['task_id'])
+                self.assertEqual(result['order_status'], 3)
+                self.assertEqual(Decimal(result['planned_quantity']), Decimal('1000'))
+                self.assertIn('task_state_unverified', result['warnings'])
+                self.assertNotIn(TASK, self.paths())
+
+    def test_tracking_task_amount_mismatch_or_unknown_is_not_zero_or_silently_equal(self):
+        for amount, expected in (({'amount': Decimal('999'), 'unit': self.unit()}, '999'),
+                                 ({'amount': None, 'unit': self.unit()}, None),
+                                 ({'amount': Decimal('0'), 'unit': {'id': self.unit_id + 1}}, None)):
+            with self.subTest(amount=amount):
+                self.task_rows[0]['progressReportOpenVO']['plannedAmount'] = amount
+                result = self.service().read_snapshot(self.order)
+                self.assertEqual(result['task_status'], 2)
+                self.assertEqual(result['task_planned_quantity'], expected)
+                self.assertIn('task_quantity_mismatch', result['warnings'])
+
+    def test_tracking_task_list_denial_is_distinct_without_task_detail_or_retries(self):
+        self.response_overrides[TASK_LIST] = synthetic_response({'code': 3500060, 'message': 'private-provider-text'})
+        result = self.service().read_snapshot(self.order)
+        self.assertIsNone(result['task_status'])
+        self.assertIsNone(result['task_planned_quantity'])
+        self.assertEqual(result['order_status'], 3)
+        self.assertTrue({'permission_required', 'task_state_unverified'} <= set(result['warnings']))
+        self.assertEqual(self.paths().count(TASK_LIST), 1)
+        self.assertNotIn(TASK, self.paths())
+        self.assertNotIn('private-provider-text', str(result))
+
+    def test_qc_permission_denial_stops_before_second_qc_request(self):
+        self.response_overrides[QC] = synthetic_response({'code': 3500060, 'message': 'private-provider-text'})
+        result = self.service().read_snapshot(self.order)
+        self.assertIsNone(result['first_qc'])
+        self.assertIsNone(result['patrol'])
+        self.assertEqual(result['task_status'], 2)
+        self.assertTrue({'permission_required', 'qc_incomplete'} <= set(result['warnings']))
+        self.assertEqual([row['payload']['checkType'] for row in self.calls if row['path'] == QC], [3])
+        self.assertNotIn('private-provider-text', str(result))
+
     def test_incomplete_qc_denominator_is_not_presented_as_complete(self):
         self.qc_total[5] = 51
         result = self.service().read_snapshot(self.order)

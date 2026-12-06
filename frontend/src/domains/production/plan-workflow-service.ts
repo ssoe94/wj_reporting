@@ -50,7 +50,7 @@ export function canResumePlanDispatch(request: WorkflowRequest | undefined): boo
   return !!request && requestUid(request.uid) && request.operation === "create" && request.can_send === true
     && ["created", "already_exists"].includes(request.state) && !!safeMesId(request.mes_id)
     && ["not_sent", "blocked"].includes(request.dispatch_state || "") && request.dispatch_attempt === 0
-    && request.blockers.length === 0;
+    && request.blockers.length === 0 && !request.dispatch_blockers?.includes("permission_required");
 }
 export function canSendPlanRequest(data: WorkflowData, group: WorkflowGroup, request: WorkflowRequest | undefined,
   attempted: ReadonlySet<string>): boolean {

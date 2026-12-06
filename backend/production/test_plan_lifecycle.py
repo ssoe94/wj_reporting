@@ -12,7 +12,7 @@ from .models import PlanMesRequest, PlanOrderAction, PlanWorkOrder, PlanWorkflow
 from .plan_lifecycle import (business_date, desired_intent, execute_order_action, recheck_action,
                              run_automatic_shift, shift_key, shift_step)
 from .plan_workflow import (WorkflowConflict, approve_materials, lock_type, prepare, preview,
-                            replace_uploaded_plans, retire, snapshot)
+                            replace_uploaded_plans, retire, snapshot, _record)
 from .plan_workflow_transport import PlanTransportError
 from .test_plan_workflow import approval_data, new_plan, seed_catalog
 
@@ -53,6 +53,8 @@ class DailyLifecycleTests(TransactionTestCase):
         self.calls, self.factory_calls = [], []
         self.before_read = None
         self.write_error = False
+        self.read_error = None
+        self.read_error_after_write = False
 
     def make_order(self, *, day=8, sequence=1, quantity=1000, machine=MACHINE, part='SYNTHETIC-PART'):
         plan = new_plan(day=day, sequence=sequence, quantity=float(quantity), machine=machine, part=part, actor=self.user)
@@ -86,6 +88,8 @@ class DailyLifecycleTests(TransactionTestCase):
             def read_core(self, order):
                 owner.assertFalse(connection.in_atomic_block)
                 owner.calls.append(('read_core', order.pk))
+                if owner.read_error and (not owner.read_error_after_write or owner.writes()):
+                    raise PlanTransportError(owner.read_error)
                 callback, owner.before_read = owner.before_read, None
                 if callback:
                     callback(order)
@@ -110,7 +114,7 @@ class DailyLifecycleTests(TransactionTestCase):
                 owner.assertEqual(reserved.attempt, 1)
                 owner.calls.append(('write', kind, uid, deepcopy(body)))
                 if owner.write_error:
-                    raise PlanTransportError('result_unverified')
+                    raise PlanTransportError(owner.write_error if isinstance(owner.write_error, str) else 'result_unverified')
                 if kind in ('start', 'finish'):
                     owner.cores[uid]['task_status'] = 2 if kind == 'start' else 4
                 elif kind == 'close':
@@ -141,6 +145,93 @@ class DailyLifecycleTests(TransactionTestCase):
             self.assertEqual(run_automatic_shift(now=NOW), {'state': 'disabled'})
         shift.assert_not_called()
         self.assertEqual(self.calls, [])
+
+    def automatic_plans(self, count=3):
+        machines = [f'850T-{number}' for number in range(1, count + 1)]
+        for machine in machines:
+            new_plan(machine=machine, actor=self.user)
+        return machines
+
+    def test_enabled_automation_runs_only_during_shanghai_eight_oclock_hour(self):
+        with override_settings(MES_SHIFT_AUTOMATION_ENABLED=True, MES_SHIFT_AUTOMATION_ACTOR_ID=self.user.pk), \
+                patch('production.plan_lifecycle.shift_step') as step, \
+                patch('production.plan_lifecycle.shift_key') as key:
+            for now in (NOW.replace(hour=7, minute=59), NOW.replace(hour=9, minute=0)):
+                with self.subTest(now=now):
+                    self.assertEqual(run_automatic_shift(now=now), {'state': 'not_due'})
+        step.assert_not_called()
+        key.assert_not_called()
+
+    def test_next_five_minute_tick_rotates_past_blocked_first_three_machines(self):
+        machines = self.automatic_plans(7)
+        with override_settings(MES_SHIFT_AUTOMATION_ENABLED=True, MES_SHIFT_AUTOMATION_ACTOR_ID=self.user.pk,
+                               MES_DAILY_ORDER_MACHINES=machines), \
+                patch('production.plan_lifecycle.shift_step',
+                      return_value={'state': 'blocked', 'code': 'permission_required', 'more': False}) as step, \
+                patch('production.plan_lifecycle.shift_key', return_value='SYNTHETIC-key') as key:
+            for minute, expected in ((0, machines[:3]), (5, machines[3:6]), (10, [machines[6], *machines[:2]])):
+                with self.subTest(minute=minute):
+                    step.reset_mock()
+                    key.reset_mock()
+                    result = run_automatic_shift(now=NOW.replace(minute=minute))
+                    self.assertEqual([call.args[2] for call in step.call_args_list], expected)
+                    self.assertEqual(key.call_count, 3)
+                    self.assertEqual(len(result['results']), 3)
+
+    def test_automatic_round_robin_refreshes_keys_after_confirmation_and_stops_at_twelve_steps(self):
+        machines = self.automatic_plans()
+        keys = [f'SYNTHETIC-key-{number}' for number in range(12)]
+        with override_settings(MES_SHIFT_AUTOMATION_ENABLED=True, MES_SHIFT_AUTOMATION_ACTOR_ID=self.user.pk,
+                               MES_DAILY_ORDER_MACHINES=machines), \
+                patch('production.plan_lifecycle.shift_step', return_value={'state': 'confirmed', 'more': True}) as step, \
+                patch('production.plan_lifecycle.shift_key', side_effect=keys) as key, \
+                patch('production.plan_lifecycle.monotonic', return_value=0):
+            result = run_automatic_shift(now=NOW.replace(minute=0))
+        self.assertEqual([call.args[2] for call in step.call_args_list], machines * 4)
+        self.assertEqual([call.args[3] for call in step.call_args_list], keys)
+        self.assertTrue(all(call.args[0] == DAY and call.args[4] == self.user.pk for call in step.call_args_list))
+        self.assertEqual((key.call_count, step.call_count, len(result['results'])), (12, 12, 12))
+
+    def test_automatic_blocked_and_uncertain_machines_stop_while_confirmed_machine_continues(self):
+        machines = self.automatic_plans()
+        outcomes = [
+            {'state': 'blocked', 'code': 'permission_required', 'more': True},
+            {'state': 'uncertain', 'code': 'permission_required', 'more': True},
+            {'state': 'confirmed', 'more': True},
+            {'state': 'complete', 'more': False},
+        ]
+        with override_settings(MES_SHIFT_AUTOMATION_ENABLED=True, MES_SHIFT_AUTOMATION_ACTOR_ID=self.user.pk,
+                               MES_DAILY_ORDER_MACHINES=machines), \
+                patch('production.plan_lifecycle.shift_step', side_effect=outcomes) as step, \
+                patch('production.plan_lifecycle.shift_key', side_effect=['key1', 'key2', 'key3', 'key4']) as key:
+            result = run_automatic_shift(now=NOW.replace(minute=0))
+        self.assertEqual([call.args[2] for call in step.call_args_list], [*machines, machines[2]])
+        self.assertEqual(key.call_count, 4)
+        self.assertEqual(result['results'], outcomes)
+
+    def test_automatic_permission_exception_does_not_stop_other_machines_or_retry_itself(self):
+        machines = self.automatic_plans()
+        with override_settings(MES_SHIFT_AUTOMATION_ENABLED=True, MES_SHIFT_AUTOMATION_ACTOR_ID=self.user.pk,
+                               MES_DAILY_ORDER_MACHINES=machines), \
+                patch('production.plan_lifecycle.shift_step', side_effect=[PlanTransportError('permission_required'),
+                      WorkflowConflict('plan_changed'), {'state': 'confirmed', 'more': False}]) as step, \
+                patch('production.plan_lifecycle.shift_key', return_value='SYNTHETIC-key'):
+            result = run_automatic_shift(now=NOW.replace(minute=0))
+        self.assertEqual([call.args[2] for call in step.call_args_list], machines)
+        self.assertEqual([(row['state'], row.get('code')) for row in result['results']],
+                         [('blocked', 'permission_required'), ('blocked', 'automatic_shift_review_required'),
+                          ('confirmed', None)])
+
+    def test_automatic_stops_before_next_step_at_sixty_second_budget(self):
+        machines = self.automatic_plans()
+        with override_settings(MES_SHIFT_AUTOMATION_ENABLED=True, MES_SHIFT_AUTOMATION_ACTOR_ID=self.user.pk,
+                               MES_DAILY_ORDER_MACHINES=machines), \
+                patch('production.plan_lifecycle.shift_step', return_value={'state': 'confirmed', 'more': True}) as step, \
+                patch('production.plan_lifecycle.shift_key', return_value='SYNTHETIC-key') as key, \
+                patch('production.plan_lifecycle.monotonic', side_effect=[0, 0, 59.9, 60]):
+            result = run_automatic_shift(now=NOW.replace(minute=0))
+        self.assertEqual([call.args[2] for call in step.call_args_list], machines[:2])
+        self.assertEqual((key.call_count, len(result['results'])), (2, 2))
 
     def test_empty_or_outside_pilot_blocks_before_transport_construction(self):
         order = self.make_order()
@@ -208,6 +299,76 @@ class DailyLifecycleTests(TransactionTestCase):
         self.assertEqual(self.execute(order)['state'], 'confirmed')
         self.assertEqual(self.calls, before)
         self.assertEqual(len(self.writes()), 1)
+
+    def test_permission_denied_preflight_blocks_before_any_write(self):
+        order = self.make_order()
+        self.read_error = 'permission_required'
+        result = self.execute(order)
+        self.assertEqual((result['state'], result['code']), ('blocked', 'permission_required'))
+        action = PlanOrderAction.objects.get(pk=result['action_uid'])
+        self.assertEqual(action.attempt, 0)
+        self.assertEqual(self.calls, [('read_core', order.pk)])
+        self.assertEqual(self.writes(), [])
+
+    def test_permission_denied_write_is_rejected_once_without_readback_or_replay(self):
+        order = self.make_order()
+        self.write_error = 'permission_required'
+        result = self.execute(order)
+        self.assertEqual((result['state'], result['code']), ('rejected', 'permission_required'))
+        action = PlanOrderAction.objects.get(pk=result['action_uid'])
+        self.assertEqual(action.attempt, 1)
+        self.assertEqual(len(self.writes()), 1)
+        self.assertEqual([call[0] for call in self.calls], ['read_core', 'write'])
+        before = list(self.calls)
+        with self.assertRaises(WorkflowConflict):
+            self.execute(order)
+        self.assertEqual(recheck_action(action, self.user.pk, transport_factory=self.factory)['code'], 'permission_required')
+        self.assertEqual(self.calls, before)
+
+    def test_readback_permission_denial_remains_uncertain_and_recheck_preserves_reason(self):
+        order = self.make_order()
+        self.read_error, self.read_error_after_write = 'permission_required', True
+        result = self.execute(order)
+        self.assertEqual((result['state'], result['code']), ('uncertain', 'permission_required'))
+        action = PlanOrderAction.objects.get(pk=result['action_uid'])
+        before = list(self.calls)
+        with self.assertRaises(WorkflowConflict):
+            self.execute(order)
+        self.assertEqual(self.calls, before)
+        with override_settings(MES_PLAN_WRITES_ENABLED=False, MES_DAILY_ORDER_MACHINES=[]):
+            result = recheck_action(action, self.user.pk, transport_factory=self.factory)
+        self.assertEqual((result['state'], result['code']), ('uncertain', 'permission_required'))
+        self.assertEqual(self.calls[len(before):], [('read_core', order.pk)])
+        action.refresh_from_db()
+        self.assertEqual((action.attempt, action.evidence['code']), (1, 'permission_required'))
+        self.assertEqual(len(self.writes()), 1)
+
+    def test_manual_start_pins_all_current_plans_until_after_prerequisite_reads(self):
+        earlier, selected = self.make_order(sequence=1), self.make_order(sequence=2)
+        self.cores[earlier.pk]['order_status'] = 5
+        original_factory = self.factory
+        def factory(**kwargs):
+            transport = original_factory(**kwargs)
+            original_read = transport.read_base
+            def read_base(code, mes_id):
+                value = original_read(code, mes_id)
+                if code == earlier.code:
+                    plan = ProductionPlan.objects.get(work_uid=earlier.members[0])
+                    with transaction.atomic():
+                        lock_type('injection')
+                        plan.planned_quantity = 1500.0
+                        plan.save(update_fields=['planned_quantity'])
+                        _record(plan, self.user, 'changed')
+                return value
+            transport.read_base = read_base
+            return transport
+        with patch.object(self, 'factory', side_effect=factory):
+            result = self.execute(selected)
+        self.assertEqual((result['state'], result['code']), ('blocked', 'plan_changed'))
+        self.assertIn(('read_base', earlier.pk), self.calls)
+        self.assertEqual(ProductionPlan.objects.get(work_uid=selected.members[0]).work_version, 1)
+        self.assertEqual(PlanOrderAction.objects.get(pk=result['action_uid']).attempt, 0)
+        self.assertEqual(self.writes(), [])
 
     def test_quantity_update_preserves_blank_lot_and_advances_order_only_after_readback(self):
         order = self.make_order()

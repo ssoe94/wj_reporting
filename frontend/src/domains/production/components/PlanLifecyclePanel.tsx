@@ -85,6 +85,7 @@ export function PlanLifecyclePanel({ scope, language, locked, attempts, onPendin
         <thead><tr>{(zh ? ["产品／工单", "设备·序号", "进度", "报工", "入库", "计数估算", "首检", "巡检", "操作"]
           : ["품번 / 工单", "설비·순번", "진행", "보고", "입고", "카운터 추정", "초품", "순회", "동작"]).map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
         <tbody>{data.rows.map(row => {
+          const warnings = [...row.warnings].sort((left, right) => left === "permission_required" ? -1 : right === "permission_required" ? 1 : 0);
           const stageIndex = row.stage ? LIFECYCLE_STAGES.indexOf(row.stage) : -1;
           const stageText = LIFECYCLE_STAGES.map((stage, index) => `${lifecycleLabel(stage, zh)}${index === stageIndex ? (zh ? "（当前）" : " (현재)") : ""}`).join(" → ");
           const startIntent: LifecycleIntent = { action: "start", order_uid: row.order_uid || undefined, key: row.start_key };
@@ -95,7 +96,7 @@ export function PlanLifecyclePanel({ scope, language, locked, attempts, onPendin
             <td data-label={zh ? "进度" : "진행"}><span className="plan-lifecycle__stage" title={stageText}>{lifecycleLabel(row.stage, zh)}</span>
               <span className="plan-lifecycle__steps" role="img" aria-label={stageText} title={stageText}>{LIFECYCLE_STAGES.map((stage, index) =>
                 <i key={stage} className={index === stageIndex ? "is-current" : ""} />)}</span>
-              {!!row.warnings.length && <span className="plan-workflow__blocked" title={row.warnings.map(warning).join(" · ")}>{warning(row.warnings[0])}{row.warnings.length > 1 ? ` +${row.warnings.length - 1}` : ""}</span>}
+              {!!warnings.length && <span className="plan-workflow__blocked" title={warnings.map(warning).join(" · ")}>{warning(warnings[0])}{warnings.length > 1 ? ` +${warnings.length - 1}` : ""}</span>}
               {row.observed_at && <small>{zh ? "核验" : "확인"} {new Date(row.observed_at).toLocaleTimeString(zh ? "zh-CN" : "ko-KR", { timeZone: "Asia/Shanghai", hour: "2-digit", minute: "2-digit", hour12: false })}</small>}</td>
             {[row.reported_quantity, row.inbound_quantity, row.estimated_quantity].map((value, index) => <td className="plan-lifecycle__quantity" data-label={cells[index]} key={cells[index]}>{lifecycleQuantity(value, zh)}</td>)}
             <td data-label={zh ? "首检" : "초품"}>{row.first_qc ? <>{lifecycleLabel(row.first_qc.state, zh)}<small>{row.first_qc.done}/{row.first_qc.total}{row.first_qc.result ? ` · ${lifecycleLabel(row.first_qc.result, zh)}` : ""}</small></> : "—"}</td>

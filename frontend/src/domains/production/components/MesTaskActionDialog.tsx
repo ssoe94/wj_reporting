@@ -92,6 +92,7 @@ export function MesTaskActionDialog({ title, items, attempts, onClose }: MesTask
             <tbody>
               {items.map((item) => {
                 const result = resultFor(item);
+                const resultReason = result?.mes_code === 3500060 ? "permission_required" : result?.reason;
                 return (
                   <tr key={item.task_id}>
                     <td>{item.machine_number}{mesText("machineUnit")}</td>
@@ -107,8 +108,7 @@ export function MesTaskActionDialog({ title, items, attempts, onClose }: MesTask
                         <span className={`machine-board__badge machine-board__badge--${result?.outcome === "confirmed" ? "ok" : "warning"}`}>
                           {result ? text(`outcome.${result.outcome}`) : text("outcome.uncertain")}
                         </span>
-                        {result?.reason ? <small>{text(`why.${result.reason}`)}</small> : null}
-                        {result?.mes_message ? <small>MES: {result.mes_message}</small> : null}
+                        {resultReason ? <small>{text(`why.${resultReason}`)}</small> : null}
                       </td>
                     ) : null}
                   </tr>

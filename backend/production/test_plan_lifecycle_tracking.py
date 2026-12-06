@@ -1,6 +1,7 @@
 """Stored lifecycle projection and bounded cron reads; synthetic data only."""
 from datetime import date, datetime, timedelta
 from io import StringIO
+import sys
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 from uuid import uuid4
@@ -14,6 +15,7 @@ from django.test.utils import CaptureQueriesContext
 from .models import PlanMesRequest, PlanOrderAction, PlanOrderObservation, PlanWorkOrder, PlanWorkflowLock, ProductionMesReportRecord
 from .plan_lifecycle_tracking import project_order, read_tracking_rows, sync_daily_tracking
 from .plan_workflow import approve_materials, lock_type
+from .plan_workflow_transport import PlanTransportError
 from .test_plan_workflow import approval_data, new_plan, seed_catalog
 
 
@@ -146,6 +148,12 @@ class LifecycleTrackingTests(TransactionTestCase):
             raw_payload={'workOrderId': int(order.mes_id), 'workOrderCode': order.code,
                          'reportRecordId': identifier, **raw_changes})
 
+    def observed(self, order, *, checked_at, version=None, **changes):
+        observation = PlanOrderObservation.objects.create(order=order,
+            order_version=order.version if version is None else version, payload=payload(**changes))
+        PlanOrderObservation.objects.filter(pk=observation.pk).update(checked_at=checked_at)
+        return observation
+
     def test_empty_runner_never_constructs_transport(self):
         factory = Mock(side_effect=AssertionError('No orders must mean no authentication'))
         self.assertEqual(sync_daily_tracking(now=NOW, transport_factory=factory)['selected'], 0)
@@ -165,6 +173,117 @@ class LifecycleTrackingTests(TransactionTestCase):
         result = sync_daily_tracking(now=NOW, transport_factory=self.factory, max_orders=1)
         self.assertEqual((result['selected'], result['saved']), (1, 1))
         self.assertEqual([code for code, _ in self.calls], [missing.code])
+
+    def test_current_and_previous_day_orders_precede_older_unobserved_and_completed_backlog(self):
+        # Representatives cover a large historical backlog without creating 600 copies.
+        missing_old = self.order(day=DAY - timedelta(days=20))
+        old_open = self.order(day=DAY - timedelta(days=15))
+        self.observed(old_open, checked_at=NOW - timedelta(days=3))
+        old_complete = self.order(day=DAY - timedelta(days=10))
+        self.observed(old_complete, checked_at=NOW - timedelta(days=2),
+                      order_status=5, inbound_record_verified=True)
+        current = self.order()
+        self.observed(current, checked_at=NOW - timedelta(minutes=6))
+        previous = self.order(day=DAY - timedelta(days=1))
+        self.observed(previous, checked_at=NOW - timedelta(minutes=7))
+        result = sync_daily_tracking(now=NOW, transport_factory=self.factory, max_orders=2)
+        self.assertEqual((result['selected'], result['saved']), (2, 2))
+        self.assertEqual([code for code, _ in self.calls], [previous.code, current.code])
+        self.assertFalse(PlanOrderObservation.objects.filter(order=missing_old).exists())
+        self.assertEqual(PlanOrderObservation.objects.get(order=old_open).checked_at, NOW - timedelta(days=3))
+        self.assertEqual(PlanOrderObservation.objects.get(order=old_complete).checked_at, NOW - timedelta(days=2))
+
+    def test_refresh_intervals_are_five_minutes_one_hour_and_one_day_by_priority(self):
+        active_fresh, active_due = self.order(), self.order()
+        self.observed(active_fresh, checked_at=NOW - timedelta(minutes=4, seconds=59))
+        self.observed(active_due, checked_at=NOW - timedelta(minutes=5))
+        older_fresh = self.order(day=DAY - timedelta(days=2))
+        older_due = self.order(day=DAY - timedelta(days=2))
+        self.observed(older_fresh, checked_at=NOW - timedelta(minutes=59, seconds=59))
+        self.observed(older_due, checked_at=NOW - timedelta(hours=1))
+        completed_fresh = self.order(day=DAY - timedelta(days=3))
+        completed_due = self.order(day=DAY - timedelta(days=3))
+        self.observed(completed_fresh, checked_at=NOW - timedelta(hours=23, minutes=59, seconds=59),
+                      order_status=5, inbound_record_verified=True)
+        self.observed(completed_due, checked_at=NOW - timedelta(days=1),
+                      order_status=5, inbound_record_verified=True)
+        result = sync_daily_tracking(now=NOW, transport_factory=self.factory, max_orders=10)
+        self.assertEqual((result['selected'], result['saved']), (3, 3))
+        self.assertEqual([code for code, _ in self.calls], [active_due.code, older_due.code, completed_due.code])
+
+    def test_recent_verified_historical_completion_does_not_construct_transport(self):
+        order = self.order(day=DAY - timedelta(days=3))
+        self.observed(order, checked_at=NOW - timedelta(hours=1), order_status=5,
+                      task_status=4, inbound_record_verified=True)
+        factory = Mock(side_effect=AssertionError('A recent completion is not due for another poll.'))
+        result = sync_daily_tracking(now=NOW, transport_factory=factory)
+        self.assertEqual((result['selected'], result['saved']), (0, 0))
+        factory.assert_not_called()
+
+    def test_missing_or_version_changed_observation_is_due_even_inside_refresh_interval(self):
+        missing = self.order(day=DAY - timedelta(days=4))
+        mismatched = self.order(day=DAY - timedelta(days=4))
+        self.observed(mismatched, checked_at=NOW - timedelta(seconds=1), version=0,
+                      order_status=5, inbound_record_verified=True)
+        fresh = self.order(day=DAY - timedelta(days=4))
+        self.observed(fresh, checked_at=NOW - timedelta(seconds=1), order_status=5,
+                      inbound_record_verified=True)
+        result = sync_daily_tracking(now=NOW, transport_factory=self.factory)
+        self.assertEqual((result['selected'], result['saved']), (2, 2))
+        self.assertEqual({code for code, _ in self.calls}, {missing.code, mismatched.code})
+        self.assertEqual(PlanOrderObservation.objects.get(order=mismatched).order_version, mismatched.version)
+
+    def test_mandatory_read_permission_failure_persists_unknown_values_for_db_only_ui(self):
+        order = self.order(day=DAY - timedelta(days=2))
+        self.observed(order, checked_at=NOW - timedelta(hours=2),
+                      reported_quantity='100', inbound_quantity='90')
+        read = Mock(side_effect=PlanTransportError('permission_required'))
+        factory = Mock(return_value=SimpleNamespace(read_snapshot=read))
+        result = sync_daily_tracking(now=NOW, transport_factory=factory)
+        self.assertEqual((result['selected'], result['failed'], result['saved']), (1, 1, 1))
+        factory.assert_called_once_with(actor_id=self.user.pk)
+        read.assert_called_once()
+        stored = PlanOrderObservation.objects.get(order=order)
+        self.assertEqual(stored.payload, {'warnings': ['permission_required']})
+        with patch('production.plan_lifecycle_transport.PlanLifecycleTransport.read_snapshot',
+                   side_effect=AssertionError('GET projection must not read MES')) as provider, \
+                CaptureQueriesContext(connection) as queries:
+            row, = read_tracking_rows([order], now=NOW)
+        provider.assert_not_called()
+        self.assertIn('permission_required', row['warnings'])
+        self.assertIsNone(row['reported_quantity'])
+        self.assertIsNone(row['inbound_quantity'])
+        self.assertNotIn('zero_report_at_close', row['warnings'])
+        self.assertNotEqual(row['stage'], 'complete')
+        self.assertFalse(any(query['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE')) for query in queries))
+
+    def test_dispatch_permission_is_visible_without_a_provider_observation(self):
+        order = self.order()
+        order.dispatch_evidence = {'blockers': ['permission_required']}
+        order.save(update_fields=['dispatch_evidence'])
+        row, = read_tracking_rows([order], now=NOW)
+        self.assertIn('permission_required', row['warnings'])
+        self.assertIsNone(row['reported_quantity'])
+        self.assertIsNone(row['inbound_quantity'])
+
+    def test_all_lifecycle_action_permission_failures_reach_db_only_tracking_rows(self):
+        orders = []
+        for kind in ('start', 'finish', 'close', 'update_quantity'):
+            order = self.order(plan_type='machining')
+            PlanOrderAction.objects.create(order=order, business_date=DAY, kind=kind,
+                dedupe_key=str(uuid4()), state='blocked', attempt=0, actor=self.user,
+                reason='SYNTHETIC permission denial', evidence={'code': 'permission_required'})
+            orders.append(order)
+        with CaptureQueriesContext(connection) as queries:
+            rows = read_tracking_rows(orders, now=NOW)
+        self.assertEqual(len(rows), 4)
+        self.assertLessEqual(len(queries), 5)
+        self.assertFalse(any(query['sql'].lstrip().upper().startswith(('INSERT', 'UPDATE', 'DELETE')) for query in queries))
+        for kind, row in zip(('start', 'finish', 'close', 'update_quantity'), rows):
+            with self.subTest(kind=kind):
+                self.assertIn('permission_required', row['warnings'])
+                self.assertIsNone(row['reported_quantity'])
+                self.assertIsNone(row['inbound_quantity'])
 
     def test_exact_work_order_report_ids_only_and_local_quantity_is_not_authority(self):
         order = self.order()
@@ -289,10 +408,11 @@ class LifecycleTrackingTests(TransactionTestCase):
     def test_cron_dry_run_skips_tracking_shift_and_lgent(self):
         from .management.commands.sync_mes_progress_reports import Command
         shift = Mock()
+        lgent = Mock()
         with patch('production.management.commands.sync_mes_progress_reports.fetch_all_progress_reports', return_value=[]), \
                 patch('production.plan_lifecycle_tracking.sync_daily_tracking') as tracking, \
                 patch.dict('sys.modules', {'production.plan_lifecycle': SimpleNamespace(run_automatic_shift=shift)}), \
-                patch('lgent.continuous.run') as lgent:
+                patch.dict(sys.modules, {'lgent.continuous': SimpleNamespace(run=lgent)}):
             Command(stdout=StringIO(), stderr=StringIO()).handle(mode='auto', initial_hours=24,
                 incremental_minutes=5, dry_run=True)
         tracking.assert_not_called()
@@ -308,7 +428,8 @@ class LifecycleTrackingTests(TransactionTestCase):
                 patch('production.plan_lifecycle_tracking.sync_daily_tracking',
                       side_effect=lambda: events.append('tracking') or {'selected': 0}), \
                 patch.dict('sys.modules', {'production.plan_lifecycle': SimpleNamespace(run_automatic_shift=shift)}), \
-                patch('lgent.continuous.run', side_effect=lambda *a, **kw: events.append('lgent')):
+                patch.dict(sys.modules, {'lgent.continuous': SimpleNamespace(
+                    run=lambda *a, **kw: events.append('lgent'))}):
             Command(stdout=StringIO(), stderr=StringIO()).handle(mode='auto', initial_hours=24,
                 incremental_minutes=5, dry_run=False)
         self.assertEqual(events, ['tracking', 'shift', 'lgent'])

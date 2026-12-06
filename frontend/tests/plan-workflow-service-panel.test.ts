@@ -585,6 +585,24 @@ test('creation and downstream dispatch are shown independently; pending dispatch
   await f.language('zh'); assert.match(f.text(), /下发不确定/);
 });
 
+test('creation and dispatch permission denials are distinct, bilingual and never automatically resent', async () => {
+  const creation = serviceWorkflowFixture(['failed']);
+  creation.requests[0].blockers = ['permission_required']; creation.requests[0].can_send = false;
+  const create = fixture(creation);
+  assert.match(create.text(), /생성 · MES 권한 필요/); assert.equal(create.checkbox().props.disabled, true);
+  await create.language('zh'); assert.match(create.text(), /创建 · 需开通 MES 权限/);
+  assert.equal(create.calls.length, 0);
+  for (const state of ['blocked', 'rejected', 'uncertain'] as const) {
+    const data = serviceWorkflowFixture(['created']);
+    Object.assign(data.requests[0], { dispatch_state: state, dispatch_attempt: state === 'blocked' ? 0 : 1,
+      dispatch_blockers: ['permission_required'], can_send: false, can_recheck: true });
+    const f = fixture(data); assert.match(f.text(), /생성 성공/); assert.match(f.text(), /下发 · MES 권한 필요/);
+    assert.equal(f.checkbox().props.disabled, true);
+    await f.language('zh'); assert.match(f.text(), /下发 · 需开通 MES 权限/);
+    assert.equal(f.calls.length, 0);
+  }
+});
+
 test('collapsed components use total order quantity while material editing keeps the selected daily quantity', async () => {
   const data = serviceWorkflowFixture(['disabled']); data.preview[0].quantity = '2300'; data.preview[0].members.push(serviceUid(999));
   const source = threeRowBom(); data.rows[0].approval!.snapshot.bom_source = source;

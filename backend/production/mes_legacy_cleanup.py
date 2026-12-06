@@ -360,6 +360,8 @@ def mes_sender(path, body):
             except (MesExecutionContractError, ValueError, TypeError):
                 raise _RequestFailure('json_parse', retryable=True) from None
             code = payload.get('code') if isinstance(payload, dict) else None
+            if type(code) is int and code == 3500060:
+                raise _RequestFailure('no_permission')
             if type(code) is not int or code != 200:
                 kind = f'code_{code}' if type(code) is int and -999999 <= code <= 999999 else 'code_invalid'
                 raise _RequestFailure(kind, retryable=True)
