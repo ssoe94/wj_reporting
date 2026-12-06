@@ -88,3 +88,32 @@ python manage.py cleanup_legacy_injection_tasks --apply --force-finish --expecte
 
 각 출력의 `force_finish`, `max_tasks`(지정한 경우), 동작·상태 집계, 거절 사유 및
 关闭 결과를 함께 보존한다. 1건 시험이 거절·불확실하면 나머지를 자동 실행하지 않는다.
+
+## A6 9월 이전 미마감 工单 정리
+
+A6의 별도 명령 `cleanup_legacy_orders_pre_sept`는 모든 공정에 적용된다.
+생성일이 2026-09-01 00:00 CST 미만인 미마감 工单만 대상으로 한다. 계획
+시작일은 참고로 표시한다. WJ 번호, A4 fixture의 번호 또는 ID, 생성일을
+확인할 수 없는 工单은 제외한다. 2026-11-06 00:00 CST 이후 변경은
+`recent_activity`로 따로 출력한다. 포함하려면 dry-run과 apply 양쪽에
+`--include-recent`를 지정한다. 변경일이 없는 工单은 제외한다.
+
+`base/_list`는 미마감 상태만 지정해 20건씩 읽고, 총건수·중복을 검증한 뒤
+응답의 생성일에 9월 기준을 적용한다. 제외 후 600–700건이고
+조회 차단이 없어야 apply가 가능하다. dry-run은 任务별 공정·상태·报工·계획 동작,
+각 工单의 关闭 가능 여부, 상태·공정·동작 집계를 기록한다.
+
+```bash
+python manage.py cleanup_legacy_orders_pre_sept --dry-run --force-finish
+python manage.py cleanup_legacy_orders_pre_sept --apply --force-finish --max-tasks 1 --max-close 1 --expected-digest <검토한-digest>
+```
+
+두 한도는 독립적이다. 예시의 关闭는 manifest 순서상 먼저 적격인 工单 한 건이며
+시험한 任务의 工单과 다를 수 있다. 다음 실행 전 같은 옵션으로 새 상태와
+digest를 검토한다. 강제 옵션을 생략하면 기존 완공 검사를 사용한다.
+
+닫기만 할 工单은 목록을 한 번 읽고, 关闭 전 직접 조회로 주문의 신원·날짜·상태와
+변경일을 재확인한다. 열린 任务가 있던 주문은 형제 任务 집합도 다시 확인한다.
+2단계는 任务가 없거나 모두 최종 상태인 工单만 최대 30개씩 전송하고,
+직접 조회 상태 5로 확인한다. 1단계가 중단돼도 적격 工单의 关闭는 진행한다.
+쓰기 재전송 없이 실패 사유와 关闭가 확인된 `reverse_candidates`를 출력한다.
