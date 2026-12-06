@@ -10,9 +10,11 @@ import hashlib
 import hmac
 import json
 import re
+import sys
 from collections import Counter
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
+from time import monotonic, sleep
 from zoneinfo import ZoneInfo
 
 from .mes_task_reader import read_task_pages
@@ -26,10 +28,18 @@ REASON = 'WJ 일일 工单 전환 전 정리'
 CUTOFF = '2026-09-01'
 SHANGHAI = ZoneInfo('Asia/Shanghai')
 BATCH_SIZE = 30
+MES_CALL_INTERVAL_SECONDS = 0.15
+MES_REQUEST_TIMEOUT = (10, 20)
+READ_RETRY_DELAYS = (1, 3)
+READ_PHASES = {TASK_LIST: 'task_list', TASK_DETAIL: 'task_detail', BASE_DETAIL: 'base_detail'}
 
 
 class CleanupBlocked(ValueError):
     """Fixed diagnostic codes only; never expose a provider exception or token."""
+
+
+class CleanupConnectTimeout(CleanupBlocked):
+    """No connection was established; distinct from an uncertain read timeout."""
 
 
 def require(condition, code):
@@ -100,13 +110,26 @@ def task(row):
 
 def read_tasks(send, *, order_id=None):
     filters = {'workOrderIdList': [int(order_id)]} if order_id else {'taskStatusList': [1, 2, 3]}
+    read_error = None
 
     def fetch(page, size):
-        payload = send(TASK_LIST, {**filters, 'page': page, 'size': size})
-        envelope(payload)
+        nonlocal read_error
+        try:
+            payload = send(TASK_LIST, {**filters, 'page': page, 'size': size})
+            envelope(payload)
+        except CleanupBlocked as error:
+            # The shared pager deliberately redacts arbitrary exceptions. Preserve
+            # only this module's already-sanitized diagnostic, never raw messages.
+            read_error = error
+            raise
         return payload
 
-    rows, complete, warnings = read_task_pages(fetch, max_pages=5 if order_id else 20, time_budget=120)
+    # Live 100-row responses exceed the exact JSON reader's 512,000-byte bound.
+    # Keep the response bound intact and page in 40-row batches instead.
+    rows, complete, warnings = read_task_pages(fetch, size=40,
+        max_pages=5 if order_id else 20, time_budget=120)
+    if read_error is not None:
+        raise read_error
     require(complete, warnings[0] if warnings else 'incomplete_task_list')
     return sorted((task(row) for row in rows), key=lambda row: row['task_id'])
 
@@ -165,27 +188,31 @@ def digest(orders):
 
 
 def discover(send):
+    started = monotonic()
     opened = read_tasks(send)
     require(all(row['status'] in (1, 2, 3) for row in opened), 'open_list_status_mismatch')
     candidates = [row for row in opened if row['process_code'] == 'ZS'
                   and not row['work_order_code'].startswith('WJ-')]
     require(len({row['work_order_code'] for row in candidates}) <= 500, 'order_read_limit')
     orders, excluded, blockers = [], [], []
-    for code in sorted({row['work_order_code'] for row in candidates}):
+    codes = sorted({row['work_order_code'] for row in candidates})
+    for processed, code in enumerate(codes, 1):
         group = read_group(send, code)
         active = [row for row in group['tasks'] if row['status'] in (1, 2, 3)]
         expected = [row for row in opened if row['work_order_code'] == code]
         require(active == expected, 'task_snapshot_changed')
         if not old_order(group):
             excluded.append({**group, 'reason': 'not_before_cutoff'})
-            continue
-        if any(row['process_code'] != 'ZS' for row in active):
+        elif any(row['process_code'] != 'ZS' for row in active):
             blockers.append({'work_order_code': code, 'reason': 'other_open_process'})
-            continue
-        if group['status'] not in (1, 2, 3, 4):
+        elif group['status'] not in (1, 2, 3, 4):
             blockers.append({'work_order_code': code, 'reason': 'order_not_open'})
-            continue
-        orders.append(group)
+        else:
+            orders.append(group)
+        if processed % 20 == 0:
+            print(json.dumps({'event': 'discovery_progress', 'processed': processed,
+                              'total': len(codes), 'elapsed_seconds': round(monotonic() - started, 1)}),
+                  file=sys.stderr, flush=True)
     count = sum(row['status'] in (1, 2, 3) for group in orders for row in group['tasks'])
     if not 150 <= count <= 180:
         blockers.append({'reason': 'task_count_outside_150_180'})
@@ -224,24 +251,36 @@ def apply_cleanup(send, snapshot, expected_digest, emit):
                 before_states[group['work_order_code']] = states
                 expected = {row['task_id']: row['status'] for row in group['tasks']}
                 require(all(row['status'] == expected[row['task_id']] for row in states), 'preflight_changed')
-        except Exception:
+        except Exception as error:
             results.extend({'work_order_code': group['work_order_code'], 'outcome': 'blocked',
-                            'reason': 'preflight_changed_or_unavailable'} for group in batch)
+                            'reason': str(error) if isinstance(error, CleanupBlocked)
+                            else 'preflight_changed_or_unavailable'} for group in batch)
             break
         codes = [group['work_order_code'] for group in batch]
         # Emit exact targets BEFORE the one-shot write, including when the job dies.
         emit({'event': 'batch_sending', 'work_order_codes': codes, 'digest': expected_digest})
-        failed, ack_valid = set(), True
+        failed, ack_valid, ack_error = set(), True, None
         try:
             payload = send(CLOSE, {'workOrderCodeList': codes, 'operateReason': REASON})
             failed = failed_codes(payload, codes)
-        except Exception:
+        except CleanupConnectTimeout as error:
+            # Requests' ConnectTimeout means the connection was not established.
+            # Do not retry CLOSE, read back, or proceed to another batch.
+            for group in batch:
+                result = {'work_order_code': group['work_order_code'], 'outcome': 'not_sent',
+                          'reason': str(error)}
+                results.append(result)
+                emit({'event': 'order_result', **result})
+            break
+        except Exception as error:
             ack_valid = False
+            ack_error = str(error) if isinstance(error, CleanupBlocked) else 'close_result_unavailable'
         uncertain = False
         for before in batch:
             code = before['work_order_code']
             after = None
             unchanged = False
+            readback_error = None
             try:
                 after = read_order(send, code)
                 identity = after['work_order_id'] == before['work_order_id']
@@ -250,8 +289,9 @@ def apply_cleanup(send, snapshot, expected_digest, emit):
                     and states == before_states[code]
                 after['task_states'] = states
                 closed = identity and after['status'] == 5 and all(row['status'] == 5 for row in states)
-            except Exception:
+            except Exception as error:
                 closed = False
+                readback_error = str(error) if isinstance(error, CleanupBlocked) else 'readback_unavailable'
             if closed and ack_valid and code not in failed:
                 outcome = 'confirmed'
             elif ack_valid and code in failed and unchanged:
@@ -261,6 +301,8 @@ def apply_cleanup(send, snapshot, expected_digest, emit):
                 uncertain = True
             result = {'work_order_code': code, 'work_order_id': before['work_order_id'],
                       'status_before': before['status'], 'outcome': outcome, 'readback': after}
+            if readback_error or ack_error:
+                result['reason'] = readback_error or ack_error
             results.append(result)
             emit({'event': 'order_result', **result})
         if uncertain:
@@ -277,22 +319,59 @@ def apply_cleanup(send, snapshot, expected_digest, emit):
                                   if row['outcome'] in ('confirmed', 'uncertain')]}
 
 
+class _RequestFailure(Exception):
+    def __init__(self, kind, *, retryable=False):
+        self.kind = kind
+        self.retryable = retryable
+
+
 def mes_sender(path, body):
-    """Existing server APP credential, no retries/redirects/raw error output."""
+    """Bounded retries for reads only; CLOSE is always a single attempt."""
     require(path in (TASK_LIST, TASK_DETAIL, BASE_DETAIL, CLOSE), 'route_not_allowed')
     import requests
     from inventory.mes import MES_BASE_URL, MES_ROUTE_BASE, get_app_access_token
-    from .mes_execution_contract import parse_json_exact
+    from .mes_execution_contract import MesExecutionContractError, parse_json_exact
 
-    try:
-        response = requests.post(
-            MES_BASE_URL + MES_ROUTE_BASE + path,
-            params={'access_token': get_app_access_token()}, json=body,
-            timeout=(3, 15), allow_redirects=False,
-        )
-        require(response.status_code == 200 and not response.history, 'http_result_unverified')
-        require(type(response.content) is bytes and 0 < len(response.content) <= 1048576,
-                'response_size_unverified')
-        return parse_json_exact(response.content)
-    except Exception:
-        raise CleanupBlocked('mes_result_unavailable') from None
+    phase = READ_PHASES.get(path, 'close')
+    attempts = len(READ_RETRY_DELAYS) + 1 if path in READ_PHASES else 1
+    for attempt in range(attempts):
+        # Serial command: spacing before every attempt also separates read/write
+        # boundaries. Keep the shared reader/parser and other MES callers unchanged.
+        sleep(MES_CALL_INTERVAL_SECONDS)
+        try:
+            response = requests.post(
+                MES_BASE_URL + MES_ROUTE_BASE + path,
+                params={'access_token': get_app_access_token()}, json=body,
+                timeout=MES_REQUEST_TIMEOUT, allow_redirects=False,
+            )
+            http_status = response.status_code
+            if type(http_status) is not int or not 100 <= http_status <= 599:
+                raise _RequestFailure('http_invalid')
+            if http_status != 200:
+                raise _RequestFailure(f'http_{http_status}',
+                                      retryable=http_status == 429 or http_status >= 500)
+            if response.history:
+                raise _RequestFailure('redirect')
+            try:
+                payload = parse_json_exact(response.content)
+            except (MesExecutionContractError, ValueError, TypeError):
+                raise _RequestFailure('json_parse', retryable=True) from None
+            code = payload.get('code') if isinstance(payload, dict) else None
+            if type(code) is not int or code != 200:
+                kind = f'code_{code}' if type(code) is int and -999999 <= code <= 999999 else 'code_invalid'
+                raise _RequestFailure(kind, retryable=True)
+            return payload
+        except requests.ConnectTimeout:
+            failure = _RequestFailure('connect_timeout', retryable=True)
+        except (requests.Timeout, TimeoutError):
+            failure = _RequestFailure('timeout', retryable=True)
+        except (requests.ConnectionError, ConnectionError):
+            failure = _RequestFailure('connection', retryable=True)
+        except _RequestFailure as error:
+            failure = error
+        except Exception:
+            failure = _RequestFailure('unexpected')
+        if not failure.retryable or attempt + 1 == attempts:
+            error_type = CleanupConnectTimeout if failure.kind == 'connect_timeout' else CleanupBlocked
+            raise error_type(f'mes_result_unavailable:{phase}:{failure.kind}') from None
+        sleep(READ_RETRY_DELAYS[attempt])
