@@ -27,8 +27,7 @@ class CriterionMes(SyntheticMes):
         if path != cleanup.BASE_LIST:
             return super().__call__(path, body)
         self.calls.append((path, copy.deepcopy(body)))
-        # Deliberately include cutoff, missing-date and WJ rows, so tests also
-        # exercise the independent local checks against imperfect MES filters.
+        # The list filters status only. The command must check dates locally.
         items = sorted(self.orders.items(), reverse=self.reverse_order_list)
         rows = [{
             'workOrderCode': code,
@@ -98,16 +97,32 @@ class CriterionCleanupTests(TestCase):
         self.assertEqual([row['work_order_code'] for row in snapshot['orders']], ['GD-0001'])
         self.assertTrue(snapshot['orders'][0]['close_eligible'])
         self.assertEqual([body for path, body in mes.calls if path == cleanup.BASE_LIST], [{
-            'workOrderStatusList': [0, 1, 2, 3, 4], 'createdAtTo': epoch('2026-09-01'),
+            'workOrderStatusList': [0, 1, 2, 3, 4],
             'page': 1, 'size': 20,
         }])
         self.assertEqual([body['workOrderIdList'] for path, body in mes.calls if path == legacy.TASK_LIST], [[1]])
-        self.assertIn('recent_activity', json.dumps(snapshot))
+        reasons = {row['work_order_code']: row['reason'] for row in snapshot['excluded']}
+        self.assertEqual(reasons['GD-0002'], 'created_after_cutoff')
+        self.assertEqual(reasons['GD-0006'], 'recent_activity')
         self.assertFalse(mes.task_writes() or mes.writes())
 
         allowed = cleanup.discover(mes, include_recent=True)
         self.assertEqual({row['work_order_code'] for row in allowed['orders']}, {'GD-0001', 'GD-0006'})
         self.assertNotEqual(snapshot['digest'], allowed['digest'])
+
+    def test_full_open_list_can_exceed_gate_when_local_candidates_are_within_gate(self):
+        mes = CriterionMes(720)
+        mes.tasks.clear()
+        for number in range(641, 721):
+            mes.orders[f'GD-{number:04}']['createdAt'] = epoch('2026-09-01') + number
+        snapshot = cleanup.discover(mes)
+        self.assertTrue(snapshot['apply_allowed'])
+        self.assertEqual((snapshot['listed_count'], snapshot['candidate_count']), (720, 640))
+        self.assertEqual(Counter(row['reason'] for row in snapshot['excluded']), {'created_after_cutoff': 80})
+        pages = [body for path, body in mes.calls if path == cleanup.BASE_LIST]
+        self.assertEqual(len(pages), 36)
+        self.assertTrue(all(set(body) == {'workOrderStatusList', 'page', 'size'} for body in pages))
+        self.assertFalse(mes.task_writes() or mes.writes())
 
     def test_pagination_total_drift_short_page_and_repeated_identity_block_all_writes(self):
         self.allow_small_scope()

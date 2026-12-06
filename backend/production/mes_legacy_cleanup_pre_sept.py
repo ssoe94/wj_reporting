@@ -5,7 +5,6 @@ import json
 import re
 import sys
 from collections import Counter
-from datetime import datetime
 from time import monotonic
 
 from . import mes_legacy_cleanup as legacy
@@ -18,10 +17,6 @@ PROGRESS_INTERVAL = 50
 RECENT_DATE = '2026-11-06'
 
 
-def _midnight_ms(day):
-    return int(datetime.fromisoformat(day).replace(tzinfo=legacy.SHANGHAI).timestamp() * 1000)
-
-
 def _order_list(send):
     orders = []
     codes, ids = set(), set()
@@ -29,8 +24,10 @@ def _order_list(send):
     started = monotonic()
     for page in range(1, MAX_LIST_PAGES + 1):
         legacy.require(monotonic() - started < legacy.TASK_LIST_TIME_BUDGET_SECONDS, 'mes_time_limit')
+        # MES requires a paired creation date range of at most 90 days.
+        # Read the complete open list and apply the historical cutoff locally.
         data = legacy.envelope(send(BASE_LIST, {
-            'workOrderStatusList': [0, 1, 2, 3, 4], 'createdAtTo': _midnight_ms(legacy.CUTOFF),
+            'workOrderStatusList': [0, 1, 2, 3, 4],
             'page': page, 'size': PAGE_SIZE,
         }))
         legacy.require(isinstance(data, dict) and isinstance(data.get('list'), list)
