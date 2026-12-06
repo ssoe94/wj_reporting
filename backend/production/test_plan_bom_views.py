@@ -5,7 +5,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from rest_framework.test import APIClient
 
-from .models import PlanMaterialApproval, PlanMesRequest
+from .models import PlanMaterialApproval, PlanMesRequest, PlanMaterialSourceSnapshot
 from .plan_bom import read_bom, resolve_inputs
 from .test_plan_bom import FixtureReader, PART, submitted
 from .test_plan_workflow import new_plan
@@ -26,7 +26,7 @@ class PlanBomViewTests(TestCase):
         return {**self.scope, 'action': 'approve', 'plan_id': self.plan.pk,
             'uid': str(self.plan.work_uid), 'version': self.plan.work_version,
             'bom_hash': self.source['hash'], 'bom_version': self.source['version'],
-            'inputs': submitted(self.source, 'RESIN'), 'resource_code': 'SYNTHETIC-IMM9',
+            'inputs': submitted(self.source, 'RESIN'), 'resource_code': self.plan.machine_name,
             'mold_code': '', 'reason': 'synthetic verified replacement', **changes}
 
     def post(self, data):
@@ -35,25 +35,27 @@ class PlanBomViewTests(TestCase):
                     resolve_inputs(source, rows, actor, reader=self.reader)):
             return self.client.post(self.url, data, format='json')
 
-    def test_get_is_scoped_and_read_only(self):
-        with patch('production.plan_workflow_views.read_bom', return_value=self.source) as read:
+    def test_get_is_scoped_cached_and_read_only(self):
+        PlanMaterialSourceSnapshot.objects.create(plan_type='injection', part_no=PART, payload={'bom_source': self.source})
+        with patch('production.plan_workflow_views.read_bom') as read:
             response = self.client.get(self.url, {**self.scope, 'action': 'bom', 'plan_id': self.plan.pk})
             self.assertEqual(response.status_code, 200)
-            self.assertEqual(len(response.data['inputs']), 3)
-            read.assert_called_once_with(PART, self.user.pk)
+            self.assertEqual(response.data, self.source)
+            read.assert_not_called()
             self.assertEqual(self.client.get(self.url, {**self.scope, 'action': 'bom',
                 'plan_id': self.plan.pk + 999}).status_code, 400)
         self.assertFalse(PlanMaterialApproval.objects.exists())
         self.assertFalse(PlanMesRequest.objects.exists())
 
-    def test_missing_mes_bom_is_explicit_and_cannot_approve_a_stale_source(self):
+    def test_missing_cache_requires_explicit_refresh_and_missing_mes_bom_cannot_approve(self):
         self.reader.page.update(total=0, list=[])
         with patch('production.plan_bom.BomReader', return_value=self.reader):
             fetched = self.client.get(self.url, {**self.scope, 'action': 'bom', 'plan_id': self.plan.pk})
+            self.assertEqual(fetched.status_code, 409)
+            self.assertEqual(fetched.data, {'detail': 'explicit_refresh_required'})
             approved = self.client.post(self.url, self.approval(), format='json')
-        for response in (fetched, approved):
-            self.assertEqual(response.status_code, 400)
-            self.assertEqual(str(response.data[0]), 'mes_bom_not_found')
+        self.assertEqual(approved.status_code, 400)
+        self.assertEqual(str(approved.data[0]), 'mes_bom_not_found')
         self.assertFalse(PlanMaterialApproval.objects.exists())
         self.assertFalse(PlanMesRequest.objects.exists())
 
@@ -127,10 +129,10 @@ class PlanBomViewTests(TestCase):
                 patch('production.plan_workflow_views.resolve_inputs') as resolve:
             fetched = self.client.get(self.url, {**self.scope, 'action': 'bom', 'plan_id': self.plan.pk})
             approved = self.client.post(self.url, self.approval(), format='json')
-            for response in (fetched, approved):
-                self.assertEqual(response.status_code, 400, response.data)
-                self.assertEqual(str(response.data[0]), 'mes_bom_process_mismatch')
-            self.assertEqual(read.call_count, 2)
+            self.assertEqual(fetched.status_code, 409, fetched.data)
+            self.assertEqual(approved.status_code, 400, approved.data)
+            self.assertEqual(str(approved.data[0]), 'mes_bom_process_mismatch')
+            self.assertEqual(read.call_count, 1)
             resolve.assert_not_called()
         self.assertFalse(PlanMaterialApproval.objects.exists())
         self.assertFalse(PlanMesRequest.objects.exists())

@@ -4,6 +4,7 @@
 --migration-check: detects missing migration operations.
 --preview: local synthetic API fixture at 127.0.0.1:8029.
 --preview-port=8030: optional local preview port; the default remains 8029.
+--daily-fixture: use the 2026-12-07 daily-order/material-source fixture (with --preview).
 """
 from pathlib import Path
 import sys
@@ -22,6 +23,9 @@ import decouple
 decouple.config = decouple.Config(decouple.RepositoryEmpty())
 from django.conf import settings
 preview = '--preview' in sys.argv
+daily_fixture = '--daily-fixture' in sys.argv
+if daily_fixture and (not preview or '--review-fixture' in sys.argv):
+    raise SystemExit('--daily-fixture requires --preview and cannot be combined with --review-fixture.')
 preview_port = 8029
 if preview:
     ports = [argument.split('=', 1)[1] for argument in sys.argv[1:] if argument.startswith('--preview-port=')]
@@ -42,6 +46,7 @@ settings.configure(
     REST_FRAMEWORK={'DEFAULT_AUTHENTICATION_CLASSES': [], 'UNAUTHENTICATED_USER': None}, MIDDLEWARE=[],
     CLOUDINARY_STORAGE={'CLOUD_NAME': 'synthetic', 'API_KEY': 'synthetic', 'API_SECRET': 'synthetic'},
     MEDIA_ROOT=fixture_dir.name,
+    MES_PLAN_WRITES_ENABLED=False, MES_TASK_ACTIONS_ENABLED=False, MES_DAILY_ORDER_MACHINES=(),
 )
 import django
 django.setup()
@@ -82,17 +87,54 @@ elif preview:
     catalog.payload.append({'material': {'id': '14', 'code': 'RESIN', 'name': 'RESIN', 'version': ''},
         'amount': {'amount': '20', 'unit': {'id': '2', 'name': 'KG'}}})
     catalog.save(update_fields=['payload'])
-    for day, quantity in [(8, 1000), (9, 1000), (10, 300)]:
-        plan = new_plan(day=day, quantity=quantity, actor=user, part_spec='SYNTHETIC SPEC')
-        approve_materials(plan, approval_data(plan), user)
-    new_plan(day=8, part='SYNTHETIC-UNCONFIRMED', machine='imm02', actor=user, part_spec='SYNTHETIC SPEC')
-    # Several orders on a small monitor; all isolated fixtures, no MES masters.
-    for index in range(3, 7):
-        plan = new_plan(day=8, part=f'SYNTHETIC-P{index:02}', machine=f'imm{index:02}', actor=user,
-            part_spec='SYNTHETIC SPEC')
-        approved = approval_data(plan)
-        approved['resource_code'] = f'SYNTHETIC-IMM{index:02}'
-        approve_materials(plan, approved, user)
+    if daily_fixture:
+        from datetime import date
+        from django.db import transaction
+        from production.plan_workflow import _record, lock_type
+        user.first_name = '현장 담당'
+        user.save(update_fields=['first_name'])
+        daily_rows = [
+            ('850T-1', 1, 'ABJ76773801', '27GR75Q', 1650, 'wj_confirmation'),
+            ('850T-1', 2, 'ACQ3055203', '40WT95', 1260, 'mes_work_order'),
+            ('850T-2', 1, 'ABJ3017206', '27GR75Q', 2240, 'approved'),
+            ('1300T-3', 1, 'AAN30049855', '75UQ90', 840, 'bom'),
+            ('1400T-4', 1, 'ACQ30760206', '27GR75', 1440, 'source_conflict'),
+            ('2500T-6', 1, 'AAN0843724', '55UQ80', 1280, 'quality_unverified'),
+            ('850T-9', 1, 'ABJ76755301', '27V70Q', 930, 'bom_missing'),
+            ('1200T-17', 1, '', '65UA95', 360, 'missing_part'),
+        ]
+        daily_plans, daily_cases = [], {}
+        with transaction.atomic():
+            lock_type('injection')
+            for machine, sequence, part, model, quantity, case in daily_rows:
+                plan = ProductionPlan.objects.create(plan_type='injection', plan_date=date(2026, 12, 7),
+                    machine_name=machine, sequence=sequence, part_no=part, model_name=model,
+                    planned_quantity=quantity, part_spec='SYNTHETIC / 合成数据', lot_no=f'SYNTHETIC-{sequence}')
+                _record(plan, user, 'added')
+                daily_plans.append(plan)
+                daily_cases[part] = case
+            previous_plan = ProductionPlan.objects.create(plan_type='injection', plan_date=date(2026, 12, 3),
+                machine_name='850T-1', sequence=1, part_no='ABJ76773801', model_name='27GR75Q',
+                planned_quantity=1800, part_spec='SYNTHETIC / 合成数据', lot_no='SYNTHETIC-PREVIOUS')
+            _record(previous_plan, user, 'added')
+        for row in FixtureReader().bom['bomInputMaterials']:
+            base = row['material']['baseInfo']
+            catalog.payload.append({'material': {'id': str(base['id']), 'code': base['code'],
+                'name': base['name'], 'version': ''}, 'amount': {'amount': '500',
+                'unit': {'id': str(row['unitId']), 'name': row['unitName']}}})
+        catalog.save(update_fields=['payload'])
+    else:
+        for day, quantity in [(8, 1000), (9, 1000), (10, 300)]:
+            plan = new_plan(day=day, quantity=quantity, actor=user, part_spec='SYNTHETIC SPEC')
+            approve_materials(plan, {**approval_data(plan), 'resource_code': plan.machine_name}, user)
+        new_plan(day=8, part='SYNTHETIC-UNCONFIRMED', machine='imm02', actor=user, part_spec='SYNTHETIC SPEC')
+        # Several orders on a small monitor; all isolated fixtures, no MES masters.
+        for index in range(3, 7):
+            plan = new_plan(day=8, part=f'SYNTHETIC-P{index:02}', machine=f'imm{index:02}', actor=user,
+                part_spec='SYNTHETIC SPEC')
+            approved = approval_data(plan)
+            approved['resource_code'] = plan.machine_name
+            approve_materials(plan, approved, user)
     # Optional local UI review data; keep the original six-row fixture intact.
     review_fixture = '--review-fixture' in sys.argv
     if review_fixture:
@@ -116,7 +158,7 @@ elif preview:
         approved_plan = new_plan(day=14, quantity=1692, part='SYNTHETIC-APPROVED-3INPUT',
             machine='850T-9', lot_no='SYNTHETIC-BOM-LOT', model_name='SYNTHETIC APPROVED MODEL',
             part_spec='SYNTHETIC APPROVED SPEC', actor=user)
-    synthetic_parts = frozenset(ProductionPlan.objects.values_list('part_no', flat=True))
+    synthetic_parts = frozenset(part for part in ProductionPlan.objects.values_list('part_no', flat=True) if part)
     synthetic_material_ids = {part: 17000000000010000 + index for index, part in enumerate(sorted(synthetic_parts))}
 
     class SyntheticBomReader(FixtureReader):
@@ -133,6 +175,13 @@ elif preview:
                 if part not in synthetic_parts or payload != {'materialCode': part, 'page': 1, 'size': 100}:
                     raise AssertionError('Unseeded part in synthetic BOM preview')
                 self.selected_part = part
+                if daily_fixture and daily_cases[part] == 'bom_missing':
+                    self.calls.append((path, payload))
+                    return {'code': 200, 'data': {'page': 1, 'total': 0, 'list': []},
+                        'needCheck': None, 'fieldPermission': None}
+                if daily_fixture:
+                    states = [1] if daily_cases[part] == 'quality_unverified' else [1, 2]
+                    self.bom['bomInputMaterials'][-1]['bomFeedingControls'][0]['inputQcState'] = [{'code': state} for state in states]
                 for material in (self.bom['material'], self.page['list'][0]['material']):
                     material['baseInfo'].update(code=part, name=part)
             elif path in (BOM_DETAIL, ROUTE_DETAIL):
@@ -157,9 +206,103 @@ elif preview:
                 raise AssertionError('Only synthetic BOM reads are available')
             return super().post(path, payload)
 
+    from production.plan_material_sources import WO_LIST, INPUT_DETAIL
+    from production.plan_service_transport import PlanMesServiceTransport
+    from copy import deepcopy
+
+    class SyntheticMaterialSourceReader(SyntheticBomReader):
+        """The explicit-refresh endpoints read only these fixed local fixtures."""
+        def post(self, path, payload):
+            if path == WO_LIST:
+                part = payload.get('mainOutputMaterialCode')
+                if part not in synthetic_parts or payload != {'mainOutputMaterialCode': part, 'page': 1, 'size': 100}:
+                    raise AssertionError('Unexpected synthetic work-order list request')
+                self.history_part = part
+                case = daily_cases.get(part) if daily_fixture else None
+                rows = []
+                if case in ('mes_work_order', 'source_conflict'):
+                    identity = synthetic_material_ids[part]
+                    rows = [{'workOrderId': identity, 'workOrderCode': f'SYNTHETIC-GD-{identity}',
+                        'createdAt': 1796342400000, 'resourceCode': '850T-1',
+                        'materialInfo': {'baseInfo': {'code': part}}}]
+                self.calls.append((path, payload))
+                return {'code': 200, 'data': {'page': 1, 'total': len(rows), 'list': rows},
+                    'needCheck': None, 'fieldPermission': None}
+            if path == INPUT_DETAIL:
+                part = getattr(self, 'history_part', None)
+                identity = synthetic_material_ids.get(part)
+                if (identity is None or payload != {'workOrderCode': f'SYNTHETIC-GD-{identity}',
+                        'workOrderId': identity, 'warehouseFlag': False}):
+                    raise AssertionError('Unexpected synthetic work-order inputs request')
+                rows = deepcopy(FixtureReader().bom['bomInputMaterials'])
+                for row in rows:
+                    row['inputAmount'] = '120.5'
+                if daily_cases[part] == 'source_conflict':
+                    rows[-1]['material']['baseInfo'].update(id=14, code='RESIN', name='RESIN')
+                    rows[-1]['inputAmountNumerator'] = '0.431'
+                self.calls.append((path, payload))
+                return {'code': 200, 'data': rows, 'needCheck': None, 'fieldPermission': None}
+            return super().post(path, payload)
+
+    class SyntheticQualityTransport:
+        # Reuse the product validator with a strict local master response;
+        # never create a real transport or acquire an APP token in preview.
+        verify_input_quality_defaults = PlanMesServiceTransport.verify_input_quality_defaults
+
+        def __init__(self, *, actor_id):
+            if actor_id != user.pk:
+                raise AssertionError('Unexpected actor in synthetic quality verification')
+
+        def _post(self, path, payload, *, write=False):
+            known = {row['material']['code']: row['material']['id'] for row in catalog.payload}
+            codes = payload.get('codes')
+            if (write is not False or path != MATERIAL_LIST or not isinstance(codes, list)
+                    or not 1 <= len(codes) <= 20 or len(set(codes)) != len(codes)
+                    or any(code not in known for code in codes)
+                    or payload != {'codes': codes, 'queryFieldList': [1, 10]}):
+                raise AssertionError('Only synthetic quality-default master reads are available')
+            return {'code': 200, 'data': [{'baseInfo': {'id': int(known[code]), 'code': code,
+                'enableFlag': {'code': 1}}, 'feedInfo': {'materialId': int(known[code]),
+                'qcStatus': [{'code': 1}, {'code': 2}]}} for code in codes]}
+
     with patch('requests.sessions.Session.request', side_effect=AssertionError('MES network forbidden in synthetic preview')), \
+            patch('socket.socket.connect', side_effect=AssertionError('Outbound socket forbidden in synthetic preview')), \
+            patch('socket.socket.connect_ex', side_effect=AssertionError('Outbound socket forbidden in synthetic preview')), \
             patch('production.plan_bom.BomReader', SyntheticBomReader), \
-            patch('production.plan_master_gaps.BomReader', SyntheticBomReader):
+            patch('production.plan_master_gaps.BomReader', SyntheticBomReader), \
+            patch('production.plan_material_sources.MaterialSourceReader', SyntheticMaterialSourceReader), \
+            patch('production.plan_material_batch.BatchBomReader', SyntheticBomReader), \
+            patch('production.plan_material_batch.PlanMesServiceTransport', SyntheticQualityTransport):
+        if daily_fixture:
+            import json
+            from datetime import datetime
+            from zoneinfo import ZoneInfo
+            from production.plan_bom import read_bom
+            from production.plan_material_sources import refresh_part_source
+            from production.plan_material_batch import approved_setup
+            from production.plan_workflow import save_material_approval, snapshot
+            from production.models import PlanMaterialApproval
+            for plan in daily_plans:
+                if plan.part_no:
+                    refresh_part_source(plan, user.pk)
+            with transaction.atomic():
+                lock_type('injection')
+                for plan in (previous_plan, daily_plans[2]):
+                    source = read_bom(plan.part_no, user.pk)
+                    approval = save_material_approval(plan, approved_setup(plan, source, source['inputs']), user,
+                        'SYNTHETIC local material confirmation; no MES writes')
+                    if plan == previous_plan:
+                        PlanMaterialApproval.objects.filter(pk=approval.pk).update(created_at=
+                            datetime(2026, 12, 3, 10, 0, tzinfo=ZoneInfo('Asia/Shanghai')))
+            output = ROOT / 'output' / 'plan-mes-daily-20261206'
+            output.mkdir(parents=True, exist_ok=True)
+            (output / 'daily-preview-seed.json').write_text(json.dumps({
+                'synthetic': True, 'date': '2026-12-07', 'pilot_machines': [], 'mes_writes': 0,
+                'rows': [{'id': plan.pk, 'uid': str(plan.work_uid), 'version': plan.work_version,
+                    'case': daily_cases[plan.part_no], 'snapshot': snapshot(plan)} for plan in daily_plans],
+                'previous_confirmation': {'date': '2026-12-03', 'part_no': previous_plan.part_no},
+            }, ensure_ascii=False, indent=2, default=str) + '\n')
+            print('Daily fixture ready: 2026-12-07 / 8 rows / empty pilot allowlist / MES writes 0', flush=True)
         if review_fixture:
             import json
             from rest_framework.test import APIClient
@@ -175,7 +318,7 @@ elif preview:
                 'inputs': [{'source_row_id': row['source_row_id'],
                     'material_code': 'RESIN' if row['replaceable'] else row['material_code']}
                     for row in source['inputs']],
-                'resource_code': 'SYNTHETIC-850T9', 'mold_code': '',
+                'resource_code': approved_plan.machine_name, 'mold_code': '',
                 'reason': 'SYNTHETIC complete three-input approval for local UI review'}, format='json')
             if result.status_code != 201:
                 raise RuntimeError(f'Synthetic BOM approval failed: {result.status_code} {result.data}')
@@ -192,6 +335,8 @@ elif preview:
 else:
     from django.test.runner import DiscoverRunner
     labels = ['production.test_plan_master_gaps', 'production.test_plan_master_gaps_views',
+        'production.test_plan_daily_orders', 'production.test_plan_daily_dispatch',
+        'production.test_plan_material_sources', 'production.test_plan_material_proposal_logic', 'production.test_plan_material_batch',
         'production.test_plan_bom', 'production.test_plan_bom_views', 'production.test_plan_service_transport', 'production.test_plan_service_recovery', 'production.test_mes_create_diagnostic', 'production.test_mes_create_diagnostic_views', 'production.test_plan_workflow_credentials', 'production.test_plan_workflow', 'production.test_plan_workflow_read_context', 'production.test_plan_workflow_performance', 'production.test_plan_workflow_transport', 'production.test_mes_execution_contract',
         'production.test_plan_workflow_concurrency', 'production.test_mes_delivery', 'production.test_mes_task_actions', 'injection.tests']
     if '--diagnostic' in sys.argv:

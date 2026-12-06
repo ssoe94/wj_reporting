@@ -76,5 +76,6 @@ def build_contract(order, intent):
                                'reportFlag': REPORT_FLAG}]}
     encode_exact_json(payload)
     return {'path': CREATE_PATH, 'payload': payload, 'document_id': '1686655055663528',
+            **({'daily_machine': intent['machine_name']} if intent.get('daily_order') is True else {}),
             **({'input_quality_source': 'material_definition'} if controlled else {}),
             'authentication': 'service_app', 'readback_scope': 'base_creation'}, []

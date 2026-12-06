@@ -168,3 +168,11 @@ test('only trusted raw per-piece ratios are editable and exact daily totals foll
   assert.ok(!html({ source: perTwo, value: initialPlanBomInputs(perTwo) }).includes('<input'));
   assert.equal(isPlanBomSelectionValid(perTwo, catalog, [{ ...initialPlanBomInputs(perTwo)[0], numerator: '0.5' }]), false);
 });
+
+
+test('confirmation provenance renders only month/day for ISO timestamps and date-only values in both languages', () => {
+  for (const date of ['2026-12-03', '2026-12-03T02:00:00+00:00']) {
+    assert.equal(component.materialSourceLabel({ kind: 'wj_confirmation', date, actor_name: 'SYNTHETIC' }, true), '지난 확인 · 12/03 · SYNTHETIC');
+    assert.equal(component.materialSourceLabel({ kind: 'wj_confirmation', date, actor_name: 'SYNTHETIC' }, false), '上次确认 · 12/03 · SYNTHETIC');
+  }
+});

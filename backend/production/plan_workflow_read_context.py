@@ -1,12 +1,16 @@
 """Request-local bulk reads only; no cached authority, writes or MES access."""
 from collections import defaultdict
+from zoneinfo import ZoneInfo
 
 from django.db import connection
-from django.db.models import F, Q, Min
+from django.db.models import F, Q, Min, OuterRef, Subquery
+from django.db.models.fields.json import KeyTextTransform
+from django.db.models.functions import Coalesce
+from django.utils.dateparse import parse_datetime
 
 from .models import (ProductionPlan, ProductionExecution, PlanWorkIdentity,
                      PlanWorkRevision, PlanMaterialApproval, PlanMaterialDefault,
-                     PlanWorkOrder, PlanMesRequest)
+                     PlanWorkOrder, PlanMesRequest, PlanMaterialSourceSnapshot)
 
 
 def chunks(values, size=400):
@@ -16,7 +20,7 @@ def chunks(values, size=400):
 
 
 class PlanWorkflowReadContext:
-    """Preserve the full bounded campaign horizon, sharing reads with UI rows.
+    """Read only the selected daily plan scope, sharing reads with UI rows.
 
     SQL subqueries keep the 5,000-row scope independent of IN parameter limits.
     The context is created anew inside each GET/locked prepare, never reused
@@ -25,18 +29,13 @@ class PlanWorkflowReadContext:
     def __init__(self, start, end, plan_type):
         self.plan_type = plan_type
         selected = ProductionPlan.objects.filter(plan_type=plan_type, plan_date__range=(start, end))
-        history = ProductionPlan.objects.filter(plan_type=plan_type,
-            machine_name__in=selected.order_by().values('machine_name').distinct()
-        ).order_by('machine_name', 'plan_date', 'sequence', 'id')
-        self.rows = list(selected)
-        horizon = list(history[:5001])
-        self.truncated = len(horizon) > 5000
-        self.plans = horizon[:5000]
-        # Include display rows beyond the truncated preview without making
-        # those rows eligible for transmission.
-        work_scope = PlanWorkIdentity.objects.filter(
-            Q(uid__in=history.values('work_uid')[:5000]) |
-            Q(uid__in=selected.order_by().values('work_uid')))
+        selected = selected.order_by('machine_name', 'plan_date', 'sequence', 'id')
+        self.selected = selected[:5000]
+        self.rows = list(selected[:5001])
+        self.truncated = len(self.rows) > 5000
+        self.rows = self.rows[:5000]
+        self.plans = self.rows
+        work_scope = PlanWorkIdentity.objects.filter(uid__in=selected.values('work_uid')[:5000])
         self.works = {row.uid: row for row in work_scope}
         self.approvals = {}
         self.approvals_by_work = defaultdict(list)
@@ -48,6 +47,10 @@ class PlanWorkflowReadContext:
         self._display_loaded = False
         self.defaults = defaultdict(list)
         self.candidate_details = {}
+        self.catalog = None
+        self.material_sources = {}
+        self.previous_confirmations = {}
+        self._proposals = {}
 
     def approval(self, plan):
         return self.approvals.get((plan.work_uid, plan.work_version))
@@ -56,11 +59,34 @@ class PlanWorkflowReadContext:
         if self._display_loaded:
             return
         self._display_loaded = True
+        from .plan_workflow import material_catalog
+        self.catalog = material_catalog()
         parts = {row.part_no for row in self.rows if row.part_no is not None}
         for batch in chunks(parts):
             for item in PlanMaterialDefault.objects.filter(plan_type=self.plan_type, part_no__in=batch)\
                     .order_by('-effective_from', '-version'):
                 self.defaults[item.part_no].append(item)
+            for item in PlanMaterialSourceSnapshot.objects.filter(plan_type=self.plan_type, part_no__in=batch):
+                self.material_sources[item.part_no] = item
+        # Previous confirmations may belong to replaced or earlier plan UIDs.
+        # Prefer the newest same-machine confirmation; otherwise the newest for
+        # this Part. Correlated IDs keep the selection bounded to returned rows.
+        previous = PlanMaterialApproval.objects.annotate(
+            _history_part=KeyTextTransform('part_no', 'revision__snapshot'),
+            _history_machine=KeyTextTransform('machine_name', 'revision__snapshot'),
+        ).filter(revision__work__plan_type=self.plan_type, _history_part=OuterRef('part_no'))\
+            .order_by('-created_at', '-id')
+        same_machine = previous.filter(_history_machine=OuterRef('machine_name'))
+        selected_ids = dict(self.selected.annotate(_previous_approval=Coalesce(
+            Subquery(same_machine.values('pk')[:1]),
+            Subquery(previous.values('pk')[:1]),
+        )).values_list('pk', '_previous_approval'))
+        previous_by_id = {}
+        for batch in chunks({pk for pk in selected_ids.values() if pk is not None}):
+            previous_by_id.update({item.pk: item for item in PlanMaterialApproval.objects.filter(pk__in=batch)
+                                  .select_related('revision', 'actor')})
+        self.previous_confirmations = {pk: previous_by_id[approval_id] for pk, approval_id in selected_ids.items()
+                                       if approval_id in previous_by_id}
         candidates = {uid for plan in self.rows for uid in
                       (self.works[plan.work_uid].candidates if plan.work_uid in self.works else [])}
         for batch in chunks(candidates):
@@ -72,6 +98,35 @@ class PlanWorkflowReadContext:
                     # A broken candidate's history must not silently disappear.
                     raise PlanWorkRevision.DoesNotExist('Candidate current revision is missing.')
                 self.candidate_details[str(work.uid)] = {'uid': str(work.uid), 'snapshot': revisions[work.uid]}
+
+    def proposal(self, plan):
+        self.load_display()
+        if plan.pk not in self._proposals:
+            from .plan_material_proposal_logic import build_proposal
+            from .plan_material_sources import cached_source_payload
+            from .plan_workflow import snapshot
+            source = cached_source_payload(self.material_sources.get(plan.part_no))
+            approval = self.previous_confirmations.get(plan.pk)
+            previous = None
+            if approval:
+                origin = (approval.snapshot.get('confirmation_origin') or {}).get('approved_at')
+                stamp = parse_datetime(origin) if isinstance(origin, str) else None
+                stamp = stamp if stamp is not None and stamp.tzinfo else approval.created_at
+                previous = {
+                    'inputs': approval.snapshot.get('inputs'),
+                    'date': stamp.astimezone(ZoneInfo('Asia/Shanghai')).date().isoformat(),
+                    'actor_name': (approval.actor.get_full_name() or approval.actor.username)
+                                  if approval.actor else '',
+                    'machine_name': approval.revision.snapshot.get('machine_name'),
+                }
+            self._proposals[plan.pk] = build_proposal(
+                plan={**snapshot(plan), 'uid': str(plan.work_uid) if plan.work_uid else None,
+                      'version': plan.work_version},
+                bom_source=source.get('bom_source'), mes_history=source.get('mes_history'),
+                previous=previous, catalog=self.catalog, refreshed_at=source.get('refreshed_at'),
+                source_warnings=source.get('warnings', ()),
+            )
+        return self._proposals[plan.pk]
 
 
 EXECUTION_FIELDS = ('plan_date', 'plan_type', 'machine_name', 'part_no', 'lot_no', 'sequence')

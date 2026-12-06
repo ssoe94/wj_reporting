@@ -42,12 +42,17 @@ function fixture(initial = serviceWorkflowFixture(), attempts = new Set<string>(
   let date = SERVICE_SCOPE.start;
   const api: Record<string, any> = {};
   const apiDependencies: Record<string, any> = {
-    '@/shared/api/http': { http: { get: (path: string, options: any) => {
-      assert.equal(path, '/production/plan-workflow/'); assert.equal(options.params.action, 'bom');
-      const entry = { params: options.params, reply: deferred() }; bomReads.push(entry);
-      if (!deferredBom) entry.reply.resolve(serviceBomFixture(options.params.plan_id));
-      return entry.reply.promise.then(data => ({ data }));
+    '@/shared/api/http': { http: { get: async (path: string) => {
+      assert.equal(path, '/production/plan-workflow/'); return { data };
     }, post: (_path: string, body: any, options: any) => {
+      if (body.action === 'refresh_materials') {
+        const entry = { params: body, reply: deferred() }; bomReads.push(entry);
+        if (!deferredBom) entry.reply.resolve(serviceBomFixture(body.plan_id));
+        return entry.reply.promise.then(source => ({ data: source.bom_source !== undefined ? source : {
+          bom_source: source, inputs: source.inputs, resource_code: data.rows.find(row => row.id === body.plan_id)?.machine_name,
+          source: { kind: 'bom' }, warnings: [], can_batch_approve: true, proposal_hash: 'SYNTHETIC-PROPOSAL', refreshed_at: null,
+        } }));
+      }
       const entry = { scope: { start:body.start, end:body.end, plan_type:body.plan_type },
         uids: body.action === 'send' ? body.request_uids : [body.request_uid], action:body.action, reply:deferred(), options };
       calls.push(entry); return entry.reply.promise.then(value => ({ data:body.action==='send' ? {results:value} : value }));
@@ -151,11 +156,11 @@ test('unversioned materials and absent mold can be explicitly approved while MES
   assert.equal(f.mutations[0].mold_code, '');
   assert.deepEqual(f.mutations[0].inputs, [{ source_row_id: 'SYN-ROW-1-RAW', material_code: 'SYN-ABS' }]);
   assert.equal(f.mutations[0].bom_hash, 'SYN-HASH-1-A');
-  assert.equal(f.calls.length, 0); assert.equal(f.button('선택 工单 MES 생성').props.disabled, true);
+  assert.equal(f.calls.length, 0); assert.equal(f.button('선택 工单 생성·下发').props.disabled, true);
 });
 test('one selected creation is explicit and double gestures are fenced before React renders', async () => {
   const f = fixture(); await f.flush(); assert.equal(f.calls.length, 0);
-  await f.select(); const stale = f.button('선택 工单 MES 생성'); stale.props.onClick(); stale.props.onClick(); await f.flush();
+  await f.select(); const stale = f.button('선택 工单 생성·下发'); stale.props.onClick(); stale.props.onClick(); await f.flush();
   assert.equal(f.calls.length, 1); assert.deepEqual(f.calls[0].uids, [serviceUid(1)]); assert.deepEqual(f.calls[0].scope, SERVICE_SCOPE);
   assert.equal(f.state().saving, true); assert.equal(f.checkbox().props.disabled, true);
   f.calls[0].reply.resolve([{ uid: serviceUid(1), code: 'SYNTHETIC-WJ-1', state: 'created', mes_id: '12345678901234567', blockers: [] }]);
@@ -164,7 +169,7 @@ test('one selected creation is explicit and double gestures are fenced before Re
 });
 test('lost response remains uncertain across stale GET, language and remount; only explicit readback follows', async () => {
   const attempts = new Set<string>(), f = fixture(serviceWorkflowFixture(), attempts); await f.select();
-  f.button('선택 工单 MES 생성').props.onClick(); f.calls[0].reply.reject(Error('SYNTHETIC timeout')); await f.flush();
+  f.button('선택 工单 생성·下发').props.onClick(); f.calls[0].reply.reject(Error('SYNTHETIC timeout')); await f.flush();
   assert.match(f.text(), /결과 불확실/); assert.equal(f.checkbox().props.disabled, true);
   const next = serviceWorkflowFixture(); next.requests[0].can_recheck = true;
   await f.setData(next); await f.language('zh'); assert.match(f.text(), /结果不确定/); assert.equal(f.calls.length, 1);
@@ -174,7 +179,7 @@ test('lost response remains uncertain across stale GET, language and remount; on
   const remount = fixture(next, attempts); assert.equal(remount.checkbox().props.disabled, true); assert.equal(remount.calls.length, 0);
 });
 test('a concurrent preflight checking result is shown as pending and never offers a second send', async () => {
-  const f = fixture(); await f.select(); f.button('선택 工单 MES 생성').props.onClick();
+  const f = fixture(); await f.select(); f.button('선택 工单 생성·下发').props.onClick();
   f.calls[0].reply.resolve([{ uid:serviceUid(1), code:'SYNTHETIC-WJ-1', state:'checking', mes_id:null, blockers:[] }]); await f.flush();
   assert.match(f.text(), /생성 전 조회 중/); assert.equal(f.checkbox().props.disabled,true);
   const data=serviceWorkflowFixture(['checking']); data.requests[0].attempt=0; data.requests[0].can_recheck=true;
@@ -190,10 +195,10 @@ test('OFF preserves the plan and material draft while disabling creation', async
   await f.edit(); await f.changeReason('SYNTHETIC approval draft'); assert.equal(f.state().dirty, true);
   await f.language('zh'); assert.equal(f.reason(), undefined); // Korean label changed, the same input value remains.
   await f.language('ko'); assert.equal(f.reason(), 'SYNTHETIC approval draft');
-  assert.equal(f.button('선택 工单 MES 생성').props.disabled, true); assert.equal(f.calls.length, 0); assert.equal(f.mutations.length, 0);
+  assert.equal(f.button('선택 工单 생성·下发').props.disabled, true); assert.equal(f.calls.length, 0); assert.equal(f.mutations.length, 0);
 });
 test('partial results keep each row state and a later authoritative GET resolves uncertainty', async () => {
-  const f = fixture(); await f.select(0); await f.select(1); f.button('선택 工单 MES 생성').props.onClick();
+  const f = fixture(); await f.select(0); await f.select(1); f.button('선택 工单 생성·下发').props.onClick();
   f.calls[0].reply.resolve([{ uid: serviceUid(1), code: 'SYNTHETIC-WJ-1', state: 'already_exists', mes_id: '12345678901234567', blockers: [] },
     { uid: serviceUid(2), code: 'SYNTHETIC-WJ-2', state: 'uncertain', mes_id: null, blockers: ['readback_required'] }]); await f.flush();
   assert.match(f.text(), /기존 工单 확인됨/); assert.match(f.text(), /결과 불확실/);
@@ -201,7 +206,7 @@ test('partial results keep each row state and a later authoritative GET resolves
   assert.equal(f.calls.length, 1);
 });
 test('only server-confirmed failed preflight at attempt zero releases the latch for an explicit selection', async () => {
-  const f = fixture(); await f.select(); f.button('선택 工单 MES 생성').props.onClick();
+  const f = fixture(); await f.select(); f.button('선택 工单 생성·下发').props.onClick();
   f.calls[0].reply.reject(Error('SYNTHETIC lost preflight response')); await f.flush();
   for (const state of ['checking', 'uncertain', 'failed']) {
     const data = serviceWorkflowFixture([state]); data.requests[0].attempt = state === 'failed' ? 1 : 0;
@@ -209,21 +214,21 @@ test('only server-confirmed failed preflight at attempt zero releases the latch 
   }
   const aborted = serviceWorkflowFixture(['failed']); aborted.requests[0].attempt = 0; aborted.requests[0].can_send = true;
   await f.setData(aborted); assert.equal(f.checkbox().props.disabled, false); assert.equal(f.calls.length, 1);
-  assert.equal(f.button('선택 工单 MES 생성').props.disabled, true);
-  await f.select(); f.button('선택 工单 MES 생성').props.onClick(); assert.equal(f.calls.length, 2);
+  assert.equal(f.button('선택 工单 생성·下发').props.disabled, true);
+  await f.select(); f.button('선택 工单 생성·下发').props.onClick(); assert.equal(f.calls.length, 2);
   f.calls[1].reply.resolve([{ uid: serviceUid(1), code: 'SYNTHETIC-WJ-1', state: 'created', mes_id: '12345678901234567', blockers: [] }]);
   await f.flush(); assert.equal(f.checkbox().props.disabled, true);
 });
 test('a cached failed0 snapshot cannot release ambiguity after remount or a failed GET', async () => {
   const data=serviceWorkflowFixture(['failed']); data.requests[0].attempt=0; data.requests[0].can_send=true;
   const attempts=new Set<string>(), f=fixture(data,attempts); await f.select();
-  f.button('선택 工单 MES 생성').props.onClick(); f.calls[0].reply.reject(Error('SYNTHETIC lost response')); await f.flush();
+  f.button('선택 工单 생성·下发').props.onClick(); f.calls[0].reply.reject(Error('SYNTHETIC lost response')); await f.flush();
   assert.equal(f.checkbox().props.disabled,true, 'an unchanged prior successful read is not a new GET');
   assert.match(f.text(),/결과 불확실/, 'old failed0 cache cannot hide the newly ambiguous send');
   const reopened=fixture(data,attempts,false); await reopened.flush(); assert.equal(reopened.checkbox().props.disabled,true);
   await reopened.failedGet(); assert.equal(reopened.checkbox().props.disabled,true); assert.equal(reopened.calls.length,0);
   await reopened.setData(data); assert.equal(reopened.checkbox().props.disabled,false);
-  assert.equal(reopened.button('선택 工单 MES 생성').props.disabled,true, 'new successful GET permits only explicit reselection');
+  assert.equal(reopened.button('선택 工单 생성·下发').props.disabled,true, 'new successful GET permits only explicit reselection');
 });
 test('MES creation outcome does not hide a new quantity approval blocker', async () => {
   const data=serviceWorkflowFixture(['created']); data.preview[0].blockers=['plan_quantity_review'];
@@ -235,7 +240,7 @@ const createdRows = (uids: string[]) => uids.map((uid,index)=>({uid,code:`SYNTHE
 test('seven selections use sequential 3/3/1 requests and immediately show rows and progress throughout one pending sequence', async () => {
   const f=fixture(serviceWorkflowFixture(Array(7).fill('disabled')));
   for(let index=0;index<7;index+=1) await f.select(index);
-  const stale=f.button('선택 工单 MES 생성'); stale.props.onClick(); stale.props.onClick(); await f.flush();
+  const stale=f.button('선택 工单 생성·下发'); stale.props.onClick(); stale.props.onClick(); await f.flush();
   assert.deepEqual(f.calls.map(call=>call.uids),[[1,2,3].map(serviceUid)]);
   assert.deepEqual([...f.attempts],[1,2,3].map(serviceUid)); assert.equal(f.state().saving,true);
   f.calls[0].reply.resolve(createdRows(f.calls[0].uids)); await f.flush();
@@ -252,19 +257,19 @@ test('seven selections use sequential 3/3/1 requests and immediately show rows a
 test('second request timeout preserves first results, marks only that chunk uncertain and leaves the seventh selected without a latch', async () => {
   const f=fixture(serviceWorkflowFixture(Array(7).fill('disabled')));
   for(let index=0;index<7;index+=1) await f.select(index);
-  f.button('선택 工单 MES 생성').props.onClick(); f.calls[0].reply.resolve(createdRows(f.calls[0].uids)); await f.flush();
+  f.button('선택 工单 생성·下发').props.onClick(); f.calls[0].reply.resolve(createdRows(f.calls[0].uids)); await f.flush();
   f.calls[1].reply.reject(Error('SYNTHETIC second request timeout')); await f.flush();
   assert.equal(f.calls.length,2); assert.equal(f.attempts.has(serviceUid(7)),false);
   assert.deepEqual([...f.attempts],[1,2,3,4,5,6].map(serviceUid)); assert.match(f.text(),/처리 3 \/ 7/);
   assert.match(f.text(),/미확인 3건 · 미전송 1건/); assert.match(f.mesEvidence(),/MES #12345678901234001/);
   assert.equal(f.checkbox(0).props.disabled,true); assert.equal(f.checkbox(3).props.disabled,true);
   assert.equal(f.checkbox(6).props.checked,true); assert.equal(f.checkbox(6).props.disabled,false);
-  assert.equal(f.button('선택 工单 MES 생성').props.disabled,false); assert.equal(f.state().saving,false);
+  assert.equal(f.button('선택 工单 생성·下发').props.disabled,false); assert.equal(f.state().saving,false);
 });
 test('login replacement during the second request cannot send the remaining chunk using the replacement account', async () => {
   const f=fixture(serviceWorkflowFixture(Array(7).fill('disabled')));
   for(let index=0;index<7;index+=1) await f.select(index);
-  f.button('선택 工单 MES 생성').props.onClick(); f.calls[0].reply.resolve(createdRows(f.calls[0].uids)); await f.flush();
+  f.button('선택 工单 생성·下发').props.onClick(); f.calls[0].reply.resolve(createdRows(f.calls[0].uids)); await f.flush();
   f.replaceSession(); f.calls[1].reply.resolve(createdRows(f.calls[1].uids)); await f.flush();
   assert.equal(f.calls.length,2); assert.equal(f.attempts.has(serviceUid(7)),false);
   assert.match(f.text(),/미확인 3건 · 미전송 1건/); assert.match(f.mesEvidence(),/MES #12345678901234001/);
@@ -274,7 +279,7 @@ test('login replacement during the second request cannot send the remaining chun
 // The row action shares the batch write fence but only submits its own current request.
 test('row creation ignores other selected rows and double gestures still dispatch once', async () => {
   const f = fixture(); await f.select(1);
-  const rowAction = f.button('MES 생성'); rowAction.props.onClick(); rowAction.props.onClick(); await f.flush();
+  const rowAction = f.button('생성·下发'); rowAction.props.onClick(); rowAction.props.onClick(); await f.flush();
   assert.equal(f.calls.length, 1); assert.deepEqual(f.calls[0].uids, [serviceUid(1)]);
   assert.equal(f.checkbox(1).props.checked, true);
   f.calls[0].reply.resolve(createdRows([serviceUid(1)])); await f.flush();
@@ -283,8 +288,8 @@ test('row creation ignores other selected rows and double gestures still dispatc
 });
 test('row creation cannot send while material editing owns the draft guard', async () => {
   const f = fixture(); await f.edit(); await f.changeReason('keep material draft');
-  assert.equal(f.button('MES 생성').props.disabled, true);
-  f.button('MES 생성').props.onClick(); await f.flush();
+  assert.equal(f.button('생성·下发').props.disabled, true);
+  f.button('생성·下发').props.onClick(); await f.flush();
   assert.equal(f.calls.length, 0); assert.equal(f.reason(), 'keep material draft');
   assert.equal(f.state().dirty, true);
 });
@@ -340,23 +345,18 @@ test('date and LOT identify same-part same-machine orders without displaying the
   await f.language('zh'); assert.match(f.text(), /10\/10 计划/);
 });
 
-test('identity is selected directly in its cell but reason, current version and explicit confirmation are still required', async () => {
+test('daily material approval ignores legacy identity gate but preserves version and confirmation guards', async () => {
   const data = serviceWorkflowFixture(); data.rows[0].identity_state = 'confirmation'; data.rows[0].approval = null;
-  data.rows[0].version = 2; data.rows[0].lot_no = 'SELECTED-LOT'; data.preview[0].blockers = ['identity_confirmation'];
-  const f = fixture(data);
-  const identity = f.elements().find(node => node.type === 'select' && String(node.props['aria-label']).startsWith('이전 작업 연결 '))!;
-  identity.props.onChange({ target: { value: '' } }); await f.flush();
-  assert.equal(f.state().dirty, true); assert.equal(f.button('저장').props.disabled, true); assert.equal(f.bomReads.length, 1);
-  assert.match(f.text(), /현재 MES BOM.*원료 미확정/);
-  await f.changeReason('Independent selected LOT'); await f.confirmMaterial(); f.saveMaterial();
-  assert.deepEqual(f.mutations[0], { action: 'resolve_identity', plan_id: 1, version: 2, previous_uid: null, reason: 'Independent selected LOT' });
-  assert.equal(f.calls.length, 0);
-  await f.mutationError(409);
-  const confirmation = f.elements().find(node => node.type === 'input' && node.props.type === 'checkbox' && !node.props['aria-label'])!;
-  assert.equal(confirmation.props.checked, false); assert.equal(confirmation.props.disabled, true);
-  await f.confirmMaterial();
-  assert.equal(f.elements().find(node => node.type === 'input' && node.props.type === 'checkbox' && !node.props['aria-label'])!.props.checked, false);
-  assert.equal(f.button('저장').props.disabled, true);
+  data.rows[0].version = 2; data.preview[0].blockers = ['material_confirmation'];
+  const f = fixture(data); await f.edit();
+  assert.ok(!f.elements().some(node => String(node.props['aria-label']).startsWith('이전 작업 연결')));
+  assert.equal(f.button('저장').props.disabled, true); assert.equal(f.bomReads.length, 1);
+  await f.changeReason('Daily material confirmed'); await f.confirmMaterial(); f.saveMaterial();
+  assert.equal(f.mutations[0].action, 'approve'); assert.equal(f.mutations[0].version, 2);
+  assert.equal(f.mutations[0].resource_code, data.rows[0].machine_name);
+  assert.equal(f.mutations[0].previous_uid, undefined);
+  await f.mutationError(409); await f.confirmMaterial();
+  assert.equal(f.button('저장').props.disabled, true); assert.equal(f.calls.length, 0);
 });
 
 test('failed ratio save preserves the marked draft, requires confirmation again and cancellation restores accepted values', async () => {
@@ -389,9 +389,9 @@ test('409 review preserves a per-piece ratio only for the same BOM and explicitl
 test('opening an editor reads scoped BOM; replacing the third raw row preserves both fixed hardware rows', async () => {
   const data = withSubstitute(), source = threeRowBom(), f = fixture(data, new Set(), true, true);
   await f.edit();
-  assert.deepEqual(f.bomReads.map(read => read.params), [{ ...SERVICE_SCOPE, action: 'bom', plan_id: 1 }]);
+  assert.deepEqual(f.bomReads.map(read => read.params), [{ ...SERVICE_SCOPE, action: 'refresh_materials', plan_id: 1, uid: data.rows[0].uid, version: 1, force: false }]);
   assert.equal(rawSelects(f).length, 0); assert.equal(f.button('저장').props.disabled, true);
-  assert.match(f.text(), /MES BOM 조회 중/); f.saveMaterial(); assert.equal(f.mutations.length, 0, 'loading cannot submit an approval');
+  assert.match(f.text(), /원료 출처 조회 중/); f.saveMaterial(); assert.equal(f.mutations.length, 0, 'loading cannot submit an approval');
   f.bomReads[0].reply.resolve(source); await f.flush();
   assert.equal(f.button('저장').props.disabled, true, 'confirmation before the BOM read is not accepted');
   assert.equal(rawSelects(f).length, 1); assert.equal(rawSelects(f)[0].props['aria-label'], '사용 원료 3. SYN-ABS');
@@ -402,7 +402,7 @@ test('opening an editor reads scoped BOM; replacing the third raw row preserves 
   await f.changeMaterial(0, 'SYN-ABS-B'); await f.changeReason('Keep fixed hardware'); await f.confirmMaterial();
   assert.equal(f.button('저장').props.disabled, false); f.saveMaterial();
   assert.deepEqual(f.mutations[0], { action: 'approve', plan_id: 1, uid: data.rows[0].uid, version: 1,
-    bom_hash: source.hash, bom_version: source.version, resource_code: 'SYN-INJ-01', mold_code: 'SYN-MOLD', reason: 'Keep fixed hardware',
+    bom_hash: source.hash, bom_version: source.version, resource_code: data.rows[0].machine_name, mold_code: 'SYN-MOLD', reason: 'Keep fixed hardware',
     inputs: [{ source_row_id: 'SYN-METAL-ROW-1', material_code: 'SYN-METAL-1' },
       { source_row_id: 'SYN-METAL-ROW-2', material_code: 'SYN-METAL-2' }, { source_row_id: 'SYN-ROW-1-RAW', material_code: 'SYN-ABS-B' }] });
   assert.equal(f.calls.length, 0);
@@ -471,11 +471,11 @@ test('same-hash explicit review keeps the draft, and trusted setup fields remain
   await f.changeReason('Keep selection'); await f.mutationError(409);
   f.button('최신 계획 확인').props.onClick(); await f.flush();
   assert.equal(rawSelects(f)[0].props.value, 'SYN-ABS-B'); assert.equal(f.reason(), 'Keep selection');
-  const settings = f.elements().find(node => String(node.props.className).includes('plan-workflow__connection-fields')); assert.ok(settings);
+  const settings = f.elements().find(node => String(node.props.className).includes('plan-workflow__connection-line')); assert.ok(settings);
   const setupInputs = nodes(settings).filter(node => node.type === 'input');
-  assert.equal(setupInputs.length, 2, 'only resource and optional mold are manually editable');
+  assert.equal(setupInputs.length, 1, 'machine is fixed to the plan; only optional mold is editable');
   assert.match(f.text(), /SYN-INJ/); assert.match(f.text(), /SYN-ROUTE/);
-  assert.equal(setupInputs.filter(node => !node.props.readOnly).length, 2);
+  assert.equal(setupInputs.filter(node => !node.props.readOnly).length, 1);
   assert.equal(f.button('저장').props.disabled, true);
 });
 
@@ -544,62 +544,44 @@ test('multi-day picker updates the visible daily basis and requirements without 
 });
 
 
-function identityReviewFixture() {
-  const data = serviceWorkflowFixture(['disabled']);
-  const row = data.rows[0]; row.identity_state = 'confirmation'; row.approval = null;
-  row.lot_no = 'CURRENT-LOT'; row.model_name = 'CURRENT-MODEL'; row.part_spec = 'CURRENT-SPEC';
-  row.candidate_details = [
-    { uid: serviceUid(501), snapshot: { part_no: row.part_no, plan_date: '2026-01-27', machine_name: 'SYN-01', planned_quantity: '425.0', sequence: 60, lot_no: 'OLD-LOT', model_name: 'OLD-MODEL' } },
-    { uid: serviceUid(502), snapshot: { part_no: row.part_no, plan_date: '2026-04-10', machine_name: 'SYN-01', planned_quantity: '1736.0', sequence: 68, lot_no: 'RECENT-LOT', model_name: 'RECENT-MODEL' } },
-  ];
-  row.candidates = row.candidate_details.map(x => x.uid); data.preview[0].blockers = ['identity_confirmation'];
-  return data;
-}
-const identitySelect = (f: ReturnType<typeof fixture>) => f.elements().find(node => node.type === 'select' && String(node.props['aria-label']).startsWith('이전 작업 연결 '))!;
-
-test('historical choices identify product, LOT and model; selecting a date explains remaining save requirements', async () => {
-  const f = fixture(identityReviewFixture(), new Set(), true, true);
-  const choices = nodes(identitySelect(f)).filter(node => node.type === 'option' && String(node.props.value).startsWith('0000'));
-  assert.equal(choices[0].props.value, serviceUid(502));
-  assert.match(choices[0].props.children, /SYN-PART-1.*RECENT-MODEL.*RECENT-LOT.*1736/);
-  identitySelect(f).props.onChange({ target: { value: serviceUid(502) } }); await f.flush();
-  assert.match(identitySelect(f).props.title, /SYN-PART-1.*RECENT-MODEL.*RECENT-LOT.*1736/);
-  assert.match(f.text(), /CURRENT-MODEL/); assert.match(f.text(), /CURRENT-SPEC/);
-  assert.match(f.text(), /확인 사유 입력.*확인 체크/); assert.equal(f.button('저장').props.disabled, true);
-  f.bomReads[0].reply.resolve(threeRowBom()); await f.flush();
-  assert.match(f.text(), /현재 MES BOM.*원료 미확정/); assert.match(f.text(), /SYN-METAL-1/);
-  assert.equal(rawSelects(f).length, 0, 'identity preview must not offer unpersisted material edits');
-  await f.changeReason('Same operation confirmed from LOT and model'); await f.confirmMaterial();
-  assert.equal(f.button('저장').props.disabled, false); f.saveMaterial();
-  assert.equal(f.mutations[0].action, 'resolve_identity'); assert.equal(f.mutations[0].previous_uid, serviceUid(502));
-  assert.equal(f.mutations[0].inputs, undefined); assert.equal(f.calls.length, 0);
+test('missing Part row has no material editor or create selection', async () => {
+  const data = serviceWorkflowFixture(['disabled']); data.rows[0].part_no = ''; data.preview[0].part_no = '';
+  data.preview[0].blockers = ['missing_part'];
+  const f = fixture(data); assert.match(f.text(), /생성 안 함\(Part 없음\)/);
+  assert.equal(f.checkbox().props.disabled, true);
+  assert.ok(!f.elements().some(node => String(node.props['aria-label']).startsWith('원료 선택')));
+  assert.equal(f.button('선택일 생성·下发').props.disabled, true);
+  assert.equal(f.bomReads.length, 0);
 });
 
-test('plan review never silently picks independent work; current BOM failure does not block explicit identity-only save', async () => {
-  const f = fixture(identityReviewFixture(), new Set(), true, true);
-  f.button('계획 확인').props.onClick(); await f.flush();
-  assert.equal(identitySelect(f).props.value, '__choose__');
-  f.bomReads[0].reply.reject(Error('SYNTHETIC BOM unavailable')); await f.flush();
-  assert.match(f.text(), /작업 연결은 저장할 수 있으며 원료는 미확정/);
-  await f.changeReason('Independent order confirmed'); await f.confirmMaterial(); f.saveMaterial();
-  assert.equal(f.mutations.length, 0); assert.equal(f.button('저장').props.disabled, true);
-  identitySelect(f).props.onChange({ target: { value: '' } }); await f.flush();
-  assert.equal(f.button('저장').props.disabled, true, 'changing choice clears confirmation');
-  await f.confirmMaterial(); f.saveMaterial();
-  assert.equal(f.mutations[0].previous_uid, null); assert.equal(f.mutations[0].action, 'resolve_identity');
+test('daily scope retains source defaults, skips warning rows in batch approval and never reads MES on render', async () => {
+  const data = serviceWorkflowFixture();
+  data.rows.forEach((row, i) => { row.approval = null; row.material_proposal = {
+    bom_source: serviceBomFixture(row.id), inputs: [], resource_code: row.machine_name,
+    source: { kind: 'wj_confirmation', date: '2026-10-09', actor_name: 'SYNTHETIC QA', same_machine: true },
+    warnings: i ? ['material_source_conflict'] : [], can_batch_approve: !i, proposal_hash: `hash-${i}`, refreshed_at: null,
+  }; });
+  const f = fixture(data); assert.equal(f.bomReads.length, 0);
+  assert.equal(f.elements().filter(node => node.type === 'input' && node.props.type === 'date').length, 1);
+  assert.match(f.text(), /지난 확인.*10\/09.*SYNTHETIC QA.*같은 설비/);
+  f.button('원료 모두 확인 (1)').props.onClick();
+  assert.deepEqual(f.mutations[0].rows, [{ plan_id: data.rows[0].id, uid: data.rows[0].uid, version: data.rows[0].version, proposal_hash: 'hash-0' }]);
+  assert.equal(f.mutations[0].action, 'approve_batch'); assert.equal(f.calls.length, 0);
+});
+
+test('explicit date refresh reads each distinct Part once and fixes the selected date', async () => {
+  const data = serviceWorkflowFixture(); data.rows[1].part_no = data.rows[0].part_no;
+  const f = fixture(data); f.button('선택일 원료 불러오기').props.onClick(); await f.flush();
+  assert.equal(f.bomReads.length, 1); assert.equal(f.bomReads[0].params.action, 'refresh_materials');
+  assert.equal(f.bomReads[0].params.force, true); assert.equal(f.bomReads[0].params.start, f.bomReads[0].params.end);
   assert.equal(f.calls.length, 0);
 });
 
-test('identity save continues with returned current UID and version, then requires a separate full BOM approval', async () => {
-  const initial = identityReviewFixture(), f = fixture(initial);
-  identitySelect(f).props.onChange({ target: { value: serviceUid(502) } }); await f.flush();
-  await f.changeReason('Confirmed previous work'); await f.confirmMaterial(); f.saveMaterial();
-  const next = structuredClone(initial); next.rows[0].uid = serviceUid(502); next.rows[0].version = 7;
-  next.rows[0].identity_state = 'identified'; next.preview[0].members = [serviceUid(502)]; next.preview[0].blockers = ['material_confirmation'];
-  await f.mutationSuccess({ uid: serviceUid(502), version: 7 }, next);
-  assert.equal(f.bomReads.length, 2, 'fresh BOM is read after identity persistence');
-  assert.match(f.text(), /계획 v7/); assert.equal(f.reason(), ''); assert.equal(f.button('저장').props.disabled, true);
-  assert.equal(rawSelects(f).length, 1); assert.equal(f.mutations.length, 1); assert.equal(f.calls.length, 0);
+test('creation and downstream dispatch are shown independently; pending dispatch only permits readback', async () => {
+  const data = serviceWorkflowFixture(['created']); data.requests[0].dispatch_state = 'uncertain'; data.requests[0].can_recheck = true;
+  const f = fixture(data); assert.match(f.text(), /생성 성공/); assert.match(f.text(), /下发 불확실/);
+  assert.equal(f.checkbox().props.disabled, true); assert.equal(f.button('MES 재조회').props.disabled, false);
+  await f.language('zh'); assert.match(f.text(), /下发不确定/);
 });
 
 test('collapsed components use total order quantity while material editing keeps the selected daily quantity', async () => {
@@ -610,4 +592,43 @@ test('collapsed components use total order quantity while material editing keeps
   assert.match(f.text(), /SYN-ABS.*46 kg/); assert.match(f.text(), /工单 전체 계획수량 기준/);
   await f.edit(); assert.match(f.text(), /일별 필요량.*1000개 기준/); assert.match(f.text(), /필요량.*20 kg/);
   assert.equal(f.calls.length, 0);
+});
+
+
+test('a replacement account during explicit source refresh stops later Parts and never approves anything', async () => {
+  const f = fixture(serviceWorkflowFixture(), new Set(), true, true);
+  f.button('선택일 원료 불러오기').props.onClick(); await f.flush(); assert.equal(f.bomReads.length, 1);
+  f.replaceSession(); f.bomReads[0].reply.resolve(serviceBomFixture(1)); await f.flush();
+  assert.equal(f.bomReads.length, 1); assert.match(f.text(), /조회 후 중단/);
+  assert.equal(f.calls.length, 0); assert.equal(f.mutations.length, 0);
+});
+
+test('a stale material source version requires explicit current-plan reconciliation', async () => {
+  const f = fixture(serviceWorkflowFixture(), new Set(), true, true); await f.edit();
+  f.bomReads[0].reply.reject({ response: { status: 409 } }); await f.flush();
+  assert.ok(f.button('최신 계획 확인')); assert.equal(f.button('저장').props.disabled, true);
+});
+
+
+test('a later readonly creation confirmation unlocks one explicit dispatch without repeating creation', async () => {
+  const data = serviceWorkflowFixture(['uncertain']); data.requests[0].can_recheck = true;
+  const attempts = new Set([data.requests[0].uid]), f = fixture(data, attempts);
+  f.button('MES 재조회').props.onClick();
+  f.calls[0].reply.resolve({ uid: data.requests[0].uid, code: data.requests[0].work_order_code,
+    state: 'created', mes_id: '17000000000000001', blockers: [], dispatch_state: 'not_sent', dispatch_attempt: 0 });
+  await f.flush(); assert.equal(f.calls.length, 1, 'readback cannot dispatch automatically');
+  const confirmed = structuredClone(data); Object.assign(confirmed.requests[0], {
+    state: 'created', attempt: 1, mes_id: '17000000000000001', can_send: true, dispatch_state: 'not_sent', dispatch_attempt: 0,
+  }); confirmed.preview[0].mes_id = '17000000000000001';
+  await f.setData(confirmed); assert.equal(f.checkbox().props.disabled, false);
+  f.button('下发 진행').props.onClick(); f.button('下发 진행').props.onClick(); await f.flush();
+  assert.equal(f.calls.length, 2); assert.equal(f.calls[1].action, 'send'); assert.deepEqual(f.calls[1].uids, [data.requests[0].uid]);
+  f.calls[1].reply.reject(Error('Synthetic dispatch timeout')); await f.flush();
+  assert.equal(f.checkbox().props.disabled, true); assert.match(f.text(), /下发 불확실/);
+  assert.ok(!f.elements().some(node => node.type === 'button' && node.props.children === '下发 진행'));
+  const uncertain = structuredClone(confirmed); uncertain.requests[0].can_send = false;
+  uncertain.requests[0].dispatch_state = 'uncertain'; uncertain.requests[0].dispatch_attempt = 1;
+  await f.setData(uncertain); assert.equal(f.checkbox().props.disabled, true);
+  f.button('MES 재조회').props.onClick(); assert.equal(f.calls[2].action, 'recheck');
+  assert.equal(f.calls.filter(call => call.action === 'send').length, 1);
 });

@@ -24,9 +24,9 @@ class PlanMasterGapViewTests(TestCase):
             'plan_type': 'injection', 'action': 'master_gaps'}
         self.plan = new_plan(part='SYNTHETIC-A', part_spec='B/C', actor=self.user)
 
-    def get(self, reader, **params):
+    def read(self, reader, **params):
         with patch('production.plan_master_gaps.BomReader', return_value=reader) as factory:
-            response = self.client.get(self.url, {**self.scope, **params})
+            response = self.client.post(self.url, {**self.scope, **params}, format='json')
         return response, factory
 
     def database_state(self):
@@ -39,7 +39,7 @@ class PlanMasterGapViewTests(TestCase):
         new_plan(day=10, part='SYNTHETIC-OUTSIDE', actor=self.user)
         new_plan(part='SYNTHETIC-MACHINING', plan_type='machining', actor=self.user)
         reader = Reader([master('SYNTHETIC-A')])
-        response, factory = self.get(reader, codes=['UNREQUESTED'], actor_id=999)
+        response, factory = self.read(reader, codes=['UNREQUESTED'], actor_id=999)
         self.assertEqual(response.status_code, 200, response.data)
         factory.assert_called_once_with(self.user.pk)
         self.assertEqual(reader.calls, [(MATERIAL_LIST, {'codes': ['SYNTHETIC-A'], 'queryFieldList': [1, 4]})])
@@ -52,10 +52,10 @@ class PlanMasterGapViewTests(TestCase):
         self.assertEqual(row['spec_state'], 'source_conflict')
         self.assertIsNone(row['spec_candidate'])
 
-    def test_master_get_executes_no_database_writes_and_keeps_existing_plans_and_audits(self):
+    def test_explicit_master_read_executes_no_database_writes_and_keeps_existing_plans_and_audits(self):
         before = self.database_state()
         with CaptureQueriesContext(connection) as queries:
-            response, _ = self.get(Reader([master('SYNTHETIC-A')]))
+            response, _ = self.read(Reader([master('SYNTHETIC-A')]))
         self.assertEqual(response.status_code, 200)
         self.assertEqual(before, self.database_state())
         self.assertTrue(queries.captured_queries)
@@ -63,11 +63,11 @@ class PlanMasterGapViewTests(TestCase):
         self.assertFalse([entry['sql'] for entry in queries if entry['sql'].lstrip().upper().startswith(mutations)])
 
     def test_explicit_master_blanks_and_missing_response_rows_are_different_states(self):
-        response, _ = self.get(Reader([master('SYNTHETIC-A')]))
+        response, _ = self.read(Reader([master('SYNTHETIC-A')]))
         self.assertEqual(response.status_code, 200)
         blank = response.data['rows'][0]
         self.assertEqual((blank['status'], blank['spec_state'], blank['spec_candidate']), ('ok', 'blank_candidate', 'B/C'))
-        response, _ = self.get(Reader([]))
+        response, _ = self.read(Reader([]))
         self.assertEqual(response.status_code, 200)
         missing = response.data['rows'][0]
         self.assertEqual((missing['status'], missing['issue']), ('unknown', 'material_not_returned'))
@@ -78,7 +78,7 @@ class PlanMasterGapViewTests(TestCase):
     def test_transport_failure_is_502_with_no_comparison_rows_or_database_mutation(self):
         before = self.database_state()
         with patch('production.plan_master_gaps.BomReader', side_effect=PlanTransportError('mes_read_unavailable')):
-            response = self.client.get(self.url, self.scope)
+            response = self.client.post(self.url, self.scope, format='json')
         self.assertEqual(response.status_code, 502)
         self.assertEqual(response.data, {'detail': 'mes_read_unavailable'})
         self.assertNotIn('rows', response.data)
@@ -88,7 +88,7 @@ class PlanMasterGapViewTests(TestCase):
         for envelope in ({'code': 3500060, 'data': []},
                          {'code': 200, 'data': [], 'fieldPermission': {'noAccess': ['specification']}}):
             with self.subTest(envelope=envelope):
-                response, _ = self.get(Reader(response=envelope))
+                response, _ = self.read(Reader(response=envelope))
                 self.assertEqual(response.status_code, 400)
                 self.assertIsInstance(response.data, list)
         self.assertFalse(PlanMaterialApproval.objects.exists())
@@ -96,24 +96,24 @@ class PlanMasterGapViewTests(TestCase):
     def test_anonymous_inactive_or_denied_viewer_never_contacts_provider(self):
         with patch('production.plan_master_gaps.BomReader') as reader:
             self.client.force_authenticate(None)
-            self.assertIn(self.client.get(self.url, self.scope).status_code, (401, 403))
+            self.assertIn(self.client.post(self.url, self.scope, format='json').status_code, (401, 403))
             inactive = get_user_model().objects.create_user(username='synthetic-master-inactive', is_active=False)
             self.client.force_authenticate(inactive)
-            self.assertEqual(self.client.get(self.url, self.scope).status_code, 403)
+            self.assertEqual(self.client.post(self.url, self.scope, format='json').status_code, 403)
             self.client.force_authenticate(self.user)
             with patch('production.plan_workflow_views.user_can_view_plan', return_value=False):
-                self.assertEqual(self.client.get(self.url, self.scope).status_code, 403)
+                self.assertEqual(self.client.post(self.url, self.scope, format='json').status_code, 403)
         reader.assert_not_called()
 
     def test_machining_or_invalid_date_scope_is_rejected_before_provider_read(self):
         for params in ({'plan_type': 'machining'}, {'end': '2026-12-01'}, {'start': 'bad-date'}):
             with self.subTest(params=params):
-                response, reader = self.get(Reader([]), **params)
+                response, reader = self.read(Reader([]), **params)
                 self.assertEqual(response.status_code, 400)
                 reader.assert_not_called()
 
     def test_empty_saved_scope_needs_no_provider_read_and_post_has_no_master_write_action(self):
-        response, reader = self.get(Reader([]), start='2026-10-11', end='2026-10-11')
+        response, reader = self.read(Reader([]), start='2026-10-11', end='2026-10-11')
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data['rows'], [])
         reader.assert_not_called()
@@ -121,7 +121,18 @@ class PlanMasterGapViewTests(TestCase):
         self.client.force_authenticate(editor)
         before = self.database_state()
         with patch('production.plan_master_gaps.BomReader') as reader:
-            response = self.client.post(self.url, {**self.scope, 'plan_id': self.plan.pk}, format='json')
+            response = self.client.post(self.url, {**self.scope, 'action': 'update_master', 'plan_id': self.plan.pk}, format='json')
         self.assertEqual(response.status_code, 400)
         reader.assert_not_called()
         self.assertEqual(before, self.database_state())
+
+    def test_get_requires_explicit_read_action_and_never_contacts_provider_or_mutates(self):
+        before = self.database_state()
+        with patch('production.plan_master_gaps.BomReader') as reader, CaptureQueriesContext(connection) as queries:
+            response = self.client.get(self.url, self.scope)
+        self.assertEqual(response.status_code, 405)
+        self.assertEqual(response.data, {'detail': 'explicit_refresh_required'})
+        reader.assert_not_called()
+        self.assertEqual(before, self.database_state())
+        mutations = ('INSERT ', 'UPDATE ', 'DELETE ', 'REPLACE ', 'CREATE ', 'ALTER ', 'DROP ')
+        self.assertFalse([entry['sql'] for entry in queries if entry['sql'].lstrip().upper().startswith(mutations)])

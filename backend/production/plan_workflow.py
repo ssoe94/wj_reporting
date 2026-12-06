@@ -93,6 +93,7 @@ def valid_plan_quantity(value):
 
 
 def _record(plan, actor, change, *, resolution='identified', candidates=None, reason=''):
+    previous = None
     if plan.work_uid:
         work = PlanWorkIdentity.objects.get(uid=plan.work_uid)
         previous = work.revisions.get(version=work.current_version)
@@ -109,6 +110,24 @@ def _record(plan, actor, change, *, resolution='identified', candidates=None, re
     plan.work_version = work.current_version
     revision = PlanWorkRevision.objects.create(work=work, version=work.current_version,
         snapshot=snapshot(plan), fingerprint=digest(snapshot(plan)), change=change, actor=actor, reason=reason)
+    if previous and previous.snapshot.get('planned_quantity') != revision.snapshot.get('planned_quantity') \
+            and all(previous.snapshot.get(key) == revision.snapshot.get(key)
+                    for key in FIELDS if key != 'planned_quantity'):
+        approved = previous.approvals.order_by('-id').first()
+        if approved and valid_plan_quantity(revision.snapshot['planned_quantity']):
+            from copy import deepcopy
+            carried = deepcopy(approved.snapshot)
+            carried.update(quantity=revision.snapshot['planned_quantity'], version=revision.version)
+            carried['confirmation_origin'] = carried.get('confirmation_origin') or {
+                'approval_id': approved.pk, 'approved_at': approved.created_at.isoformat()}
+            for item in carried['inputs']:
+                with localcontext() as numeric_context:
+                    numeric_context.prec = 100
+                    required = Decimal(carried['quantity']) * Decimal(item['numerator']) / Decimal(item['denominator'])
+                    item['required_quantity'] = format(required.normalize(), 'f')
+            PlanMaterialApproval.objects.create(revision=revision, snapshot=carried,
+                fingerprint=digest(carried), actor=approved.actor,
+                reason='수량 변경: 이전 원료 확인 유지 / 数量变更：沿用原料确认')
     ProductionPlan.objects.filter(pk=plan.pk).update(work_uid=plan.work_uid, work_version=plan.work_version)
     # Unsent older requests cannot become executable. Sent/uncertain requests remain fenced.
     for order in PlanWorkOrder.objects.filter(plan_type=plan.plan_type):
@@ -247,8 +266,8 @@ def approve_materials(plan, data, actor):
     if type(data.get('version')) is not int or data.get('version') != plan.work_version or str(plan.work_uid) != data.get('uid'):
         raise WorkflowConflict()
     work = PlanWorkIdentity.objects.get(uid=plan.work_uid)
-    if work.resolution != 'identified' or not plan.part_no:
-        raise WorkflowConflict('작업 동일성을 먼저 확인하세요. / 请先确认任务标识。')
+    if not work.active or not plan.part_no:
+        raise WorkflowConflict('Part가 있는 현재 계획이 필요합니다. / 需要有品号的当前计划。')
     # Displaying a legacy value is not authorization to round or send it.
     decimal_text(snapshot(plan)['planned_quantity'])
     catalog = material_catalog()
@@ -308,7 +327,7 @@ def save_material_approval(plan, setup, actor, reason):
 
 
 def setup_snapshot(approval):
-    result = {key: value for key, value in approval.snapshot.items() if key not in ('uid', 'version', 'quantity', 'source_refreshed_at')}
+    result = {key: value for key, value in approval.snapshot.items() if key not in ('uid', 'version', 'quantity', 'source_refreshed_at', 'confirmation_origin')}
     result['inputs'] = [{key: value for key, value in row.items()
                         if key not in ('key', 'dataset_id', 'selectable', 'required_quantity')}
                        for row in result['inputs']]
@@ -334,13 +353,15 @@ def serialize_row(plan, context=None):
     latest_default = max(defaults, key=lambda item: item.version, default=None)
     return {'id': plan.pk, 'uid': str(plan.work_uid) if plan.work_uid else None, 'version': plan.work_version,
         **row_snapshot, 'quantity_valid': valid_plan_quantity(row_snapshot['planned_quantity']),
+        'material_proposal': context.proposal(plan),
         'identity_state': work.resolution if work else 'confirmation',
         'candidates': work.candidates if work else [],
         'candidate_details': [item for uid, item in context.candidate_details.items()
                               if uid in candidate_uids] if work else [],
         'approval': {'id': approval.pk, 'snapshot': approval.snapshot, 'actor_id': approval.actor_id,
                      'actor_name': (approval.actor.first_name or approval.actor.username) if approval.actor else '',
-                     'approved_at': approval.created_at.isoformat()} if approval else None,
+                     'approved_at': (approval.snapshot.get('confirmation_origin') or {}).get(
+                         'approved_at', approval.created_at.isoformat())} if approval else None,
         'previous_approval': {'snapshot': previous_approval.snapshot} if previous_approval else None,
         'default_version': latest_default.version if latest_default else 0,
         'recommendation': {'version': default.version, 'snapshot': default.snapshot} if default else None}
@@ -353,66 +374,42 @@ def execution_records(plan):
 
 
 def preview(start, end, plan_type, context=None):
-    """Consecutive injection days only after explicit setup/material approval.
-
-    Read all machine rows around the requested window so boundaries never split an
-    existing campaign silently. Multiple rows/day, missing approvals, gaps and
-    intervening products are hard boundaries; they are never skipped.
-    """
+    """One selected plan row is one 08:00–08:00 work order; GET only reads DB."""
+    from .plan_daily_orders import daily_code
     context = context or PlanWorkflowReadContext(start, end, plan_type)
-    plans, truncated = context.plans, context.truncated
-    counts = Counter((row.machine_name, str(row.plan_date)) for row in plans)
-    groups, current = [], None
-    for plan in plans:
-        # Grouping needs identity/current approval, not display defaults,
-        # actor/candidate serialization or historical execution SQL per row.
-        work = context.works.get(plan.work_uid)
+    groups = []
+    for plan in context.plans:
         approval = context.approval(plan)
         row_snapshot = snapshot(plan)
-        row = {'uid': str(plan.work_uid) if plan.work_uid else None,
-               'identity_state': work.resolution if work else 'confirmation',
-               'quantity_valid': valid_plan_quantity(row_snapshot['planned_quantity'])}
         setup = setup_snapshot(approval) if approval else None
-        blockers = ['plan_scope_truncated'] if truncated else []
-        if not row['quantity_valid']: blockers.append('plan_quantity_review')
-        if row['identity_state'] != 'identified': blockers.append('identity_confirmation')
-        if not approval: blockers.append('material_confirmation')
-        setup_hash = digest(setup) if setup else ''
-        # Unknown mold/setup is valid for one day, not evidence of continuity.
-        # Multiple rows on either boundary day must stay separate orders, but
-        # an identified row with its own current approval can be prepared.
-        same = (plan_type == 'injection' and current and setup and setup.get('mold_code')
-            and not blockers and not current['blockers']
-            and counts[(plan.machine_name, str(plan.plan_date))] == 1
-            and counts[(current['machine_name'], current['last_date'])] == 1
-            and current['machine_name'] == plan.machine_name and current['part_no'] == plan.part_no
-            and current['lot_no'] == (plan.lot_no or '') and current['setup_fingerprint'] == setup_hash
-            and date.fromisoformat(current['last_date']) + timedelta(days=1) == plan.plan_date)
-        if not same:
-            current = {'plan_type': plan_type, 'machine_name': plan.machine_name, 'part_no': plan.part_no,
-                'lot_no': plan.lot_no or '', 'first_date': str(plan.plan_date), 'last_date': str(plan.plan_date),
-                'members': [], 'quantity': '0', 'setup': setup, 'setup_fingerprint': setup_hash,
-                'blockers': blockers, 'approval_ids': [], 'versions': {}, '_plans': []}
-            groups.append(current)
-        current['_plans'].append(plan)
-        current['members'].append(row['uid'])
-        current['versions'][row['uid']] = plan.work_version
-        if approval: current['approval_ids'].append(approval.pk)
-        current['last_date'] = str(plan.plan_date)
-        if row['quantity_valid']:
-            with localcontext() as numeric_context:
-                numeric_context.prec = 100
-                current['quantity'] = format(Decimal(current['quantity']) + Decimal(row_snapshot['planned_quantity']), 'f')
-        else:
-            # An invalid row is its own hard boundary, still visible verbatim.
-            current['quantity'] = row_snapshot['planned_quantity']
-    groups = [group for group in groups if group['last_date'] >= str(start) and group['first_date'] <= str(end)]
+        blockers = ['plan_scope_truncated'] if context.truncated else []
+        if not valid_plan_quantity(row_snapshot['planned_quantity']):
+            blockers.append('plan_quantity_review')
+        if not plan.part_no or not plan.part_no.strip() or plan.part_no.strip() == '-':
+            blockers.append('missing_part')
+        elif not approval:
+            blockers.append('material_confirmation')
+        code = daily_code(plan_type, plan.machine_name, plan.plan_date, plan.sequence)
+        if code is None:
+            blockers.append('daily_order_identity_invalid')
+        uid = str(plan.work_uid) if plan.work_uid else None
+        groups.append({'plan_type': plan_type, 'machine_name': plan.machine_name,
+            'part_no': plan.part_no, 'lot_no': plan.lot_no or '', 'sequence': plan.sequence,
+            'daily_order': True, 'daily_code': code,
+            'first_date': str(plan.plan_date), 'last_date': str(plan.plan_date),
+            'members': [uid], 'quantity': row_snapshot['planned_quantity'],
+            'setup': setup, 'setup_fingerprint': digest(setup) if setup else '',
+            'blockers': blockers, 'approval_ids': [approval.pk] if approval else [],
+            'versions': {uid: plan.work_version}, '_plans': [plan]})
     executions = group_execution_records([group.pop('_plans') for group in groups], snapshot)
+    slot_counts = Counter(group['daily_code'] for group in groups)
     by_member, unresolved, pending_disabled = order_read_context(plan_type) if groups else ({}, set(), {})
+    by_code = {order.code: order for orders in by_member.values() for order in orders}
     results = []
     for group, execution in zip(groups, executions):
-        # Validate totals after grouping; never split a continuous campaign just
-        # to make each outgoing quantity fit the write limit.
+        if slot_counts[group['daily_code']] > 1:
+            group['blockers'].append('daily_order_duplicate_slot')
+        # Validate each daily row independently; historical orders stay intact.
         if not valid_plan_quantity(group['quantity']) and 'plan_quantity_review' not in group['blockers']:
             group['blockers'].append('plan_quantity_review')
         group['planned_start'] = datetime.combine(date.fromisoformat(group['first_date']), time(8), SHANGHAI).isoformat()
@@ -423,7 +420,12 @@ def preview(start, end, plan_type, context=None):
         group['work_order_code'] = None
         group['mes_id'] = None
         group['reported_quantity'], group['inbound_quantity'] = None, None
+        slot_order = by_code.get(group['daily_code'])
+        if slot_order and slot_order not in overlaps:
+            group['blockers'].append('daily_order_code_conflict')
         if overlaps:
+            if any(not order.approved_snapshot.get('daily_order') for order in overlaps):
+                group['blockers'].append('legacy_order_read_only')
             if len(overlaps) != 1 or not set(overlaps[0].members).issubset(set(group['members'])):
                 group['blockers'].append('campaign_members_changed')
             else:
@@ -472,7 +474,8 @@ def preview(start, end, plan_type, context=None):
 
 def _intent(group):
     return {key: group[key] for key in ('plan_type', 'machine_name', 'part_no', 'lot_no', 'members',
-            'versions', 'approval_ids', 'quantity', 'setup', 'setup_fingerprint', 'planned_start', 'planned_end')}
+            'versions', 'approval_ids', 'quantity', 'setup', 'setup_fingerprint', 'planned_start', 'planned_end',
+        'daily_order', 'sequence')}
 
 
 @transaction.atomic
@@ -499,7 +502,10 @@ def prepare(start, end, plan_type, keys, actor, *, contract_builder=None):
             order = PlanWorkOrder.objects.get(code=group['work_order_code'])
         else:
             order_uid = uuid.uuid4()
-            order = PlanWorkOrder.objects.create(uid=order_uid, code='WJ-' + order_uid.hex,
+            if PlanWorkOrder.objects.filter(code=group['daily_code']).exists():
+                results.append({'key': key, 'state': 'blocked', 'blockers': ['daily_order_code_conflict']})
+                continue
+            order = PlanWorkOrder.objects.create(uid=order_uid, code=group['daily_code'],
                 plan_type=plan_type, members=group['members'], setup_fingerprint=group['setup_fingerprint'],
                 approved_snapshot=intent)
         from .plan_workflow_contract import build_contract

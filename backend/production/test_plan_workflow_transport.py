@@ -210,17 +210,20 @@ class PlanTransportTests(TransactionTestCase):
         with self.assertRaises(WorkflowConflict): self.send()
         self.assertEqual(sum(path==CREATE_PATH for path,_ in self.calls),1)
 
-    def test_multiday_campaign_2300_readback_has_no_daily_window(self):
+    def test_adjacent_daily_orders_keep_independent_quantity_and_readback_scope(self):
         for day,qty in ((9,1000),(10,300)):
             plan=new_plan(day=day,quantity=qty,actor=self.user)
             with transaction.atomic():
                 lock_type('injection');approve_materials(plan,approval_data(plan),self.user)
         groups=preview(date(2026,10,8),date(2026,10,10),'injection')
+        self.assertEqual([group['quantity'] for group in groups], ['1000.0', '1000.0', '300.0'])
+        self.assertTrue(all(len(group['members']) == 1 for group in groups))
         with override_settings(MES_PLAN_REVIEWED_CONTRACT=reviewed(groups)):
             prepared=prepare(date(2026,10,8),date(2026,10,10),'injection',[groups[0]['key']],self.user)[0]
             self.req=PlanMesRequest.objects.get(uid=prepared['uid']);self.values=bodies(self.req)
-            self.assertEqual(self.req.intent['quantity'],'2300.0')
-            self.assertEqual(self.req.intent['planned_end'],'2026-10-11T08:00:00+08:00')
+            self.assertEqual(self.req.intent['quantity'],'1000.0')
+            self.assertEqual(self.req.intent['planned_start'],'2026-10-08T08:00:00+08:00')
+            self.assertEqual(self.req.intent['planned_end'],'2026-10-09T08:00:00+08:00')
             self.assertEqual(self.send()['state'],'confirmed')
         for path,payload in self.calls[1:]:
             self.assertEqual(set(payload)-{'workOrderCode','workOrderId','warehouseFlag'},set())

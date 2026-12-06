@@ -51,7 +51,7 @@ def approval_data(plan):
     catalog = material_catalog()
     return {'uid': str(plan.work_uid), 'version': plan.work_version, 'dataset_id': catalog['dataset_id'],
         'inputs': [{'key': catalog['materials'][0]['key'], 'numerator': '0.02', 'denominator': '1', 'material_version': 'V1'}],
-        'bom_version': 'SYNTHETIC-BOM-V1', 'mold_code': 'SYNTHETIC-MOLD', 'resource_code': 'SYNTHETIC-IMM01',
+        'bom_version': 'SYNTHETIC-BOM-V1', 'mold_code': 'SYNTHETIC-MOLD', 'resource_code': plan.machine_name,
         'process_code': 'ZS', 'process_num': '10', 'route_code': 'SYNTHETIC-ROUTE',
         'output_unit_name': '个', 'output_unit_id': '17000000000000003', 'output_version': 'V1',
         'reason': 'SYNTHETIC reviewed formula'}
@@ -142,17 +142,17 @@ class PlanWorkflowTests(TestCase):
         self.assertEqual(request.work_order.members, [str(first.work_uid)])
         self.assertEqual(request.intent['planned_end'], '2026-10-09T08:00:00+08:00')
 
-    def test_campaign_total_limit_blocks_whole_campaign_without_splitting(self):
+    def test_daily_quantity_limit_is_per_plan_row_without_aggregate_campaign_overflow(self):
         plans = [new_plan(day=day, quantity=800000000000000, actor=self.user) for day in (8, 9, 10)]
         for plan in plans: self.approve(plan)
         groups = self.groups()
-        self.assertEqual(len(groups), 1)
-        self.assertEqual(groups[0]['members'], [str(plan.work_uid) for plan in plans])
-        self.assertEqual(groups[0]['quantity'], '2400000000000000.0')
-        self.assertIn('plan_quantity_review', groups[0]['blockers'])
-        results = prepare(date(2026, 10, 8), date(2026, 10, 10), 'injection', [groups[0]['key']], self.user)
-        self.assertEqual(results[0]['state'], 'blocked')
-        self.assertFalse(PlanMesRequest.objects.exists())
+        self.assertEqual(len(groups), 3)
+        self.assertEqual([g['members'] for g in groups], [[str(plan.work_uid)] for plan in plans])
+        self.assertEqual([g['quantity'] for g in groups], ['800000000000000.0'] * 3)
+        self.assertTrue(all('plan_quantity_review' not in g['blockers'] for g in groups))
+        results = prepare(date(2026, 10, 8), date(2026, 10, 10), 'injection', [g['key'] for g in groups], self.user)
+        self.assertEqual([row['state'] for row in results], ['disabled'] * 3)
+        self.assertEqual(PlanMesRequest.objects.count(), 3)
 
     def test_selected_lot_on_multirow_day_prepares_only_its_current_approved_row(self):
         other = new_plan(day=12, quantity=228, lot_no='OTHER', actor=self.user)
@@ -163,7 +163,7 @@ class PlanWorkflowTests(TestCase):
         approval = self.approve(selected, mold_code='')
         groups = {g['lot_no']: g for g in self.groups()}
         self.assertEqual(groups['SELECTED']['blockers'], [])
-        self.assertEqual(set(groups['OTHER']['blockers']), {'identity_confirmation', 'material_confirmation'})
+        self.assertEqual(set(groups['OTHER']['blockers']), {'material_confirmation'})
         results = prepare(date(2026, 10, 12), date(2026, 10, 12), 'injection',
                           [groups['SELECTED']['key'], groups['OTHER']['key']], self.user)
         self.assertEqual([r['state'] for r in results], ['disabled', 'blocked'])
@@ -189,7 +189,7 @@ class PlanWorkflowTests(TestCase):
         selected = preview(date(2026, 10, 10), date(2026, 10, 10), 'injection')
         self.assertEqual([g['members'] for g in selected], [[str(plans[-1].work_uid)]])
 
-    def test_multirow_day_does_not_reuse_an_approval_from_an_older_revision(self):
+    def test_multirow_day_quantity_only_revision_carries_material_approval_with_new_quantity(self):
         selected = new_plan(actor=self.user)
         self.approve(selected)
         with transaction.atomic():
@@ -198,12 +198,15 @@ class PlanWorkflowTests(TestCase):
             _record(selected, self.user, 'edited')
         new_plan(sequence=2, lot_no='OTHER', actor=self.user)
         group = next(g for g in self.groups() if str(selected.work_uid) in g['members'])
-        self.assertEqual(group['blockers'], ['material_confirmation'])
+        self.assertEqual(group['blockers'], [])
+        current = serialize_row(selected)['approval']
+        self.assertEqual(current['snapshot']['version'], selected.work_version)
+        self.assertEqual(current['snapshot']['inputs'][0]['required_quantity'], '33.84')
         result = prepare(date(2026, 10, 8), date(2026, 10, 8), 'injection', [group['key']], self.user)
-        self.assertEqual(result[0]['state'], 'blocked')
-        self.assertFalse(PlanMesRequest.objects.exists())
+        self.assertEqual(result[0]['state'], 'disabled')
+        self.assertEqual(PlanMesRequest.objects.get().intent['quantity'], '1692.0')
 
-    def test_new_multirow_boundary_does_not_silently_split_an_existing_campaign(self):
+    def test_new_sequence_on_adjacent_day_preserves_existing_daily_order(self):
         plans = [new_plan(day=day, actor=self.user) for day in (8, 9, 10)]
         for plan in plans:
             self.approve(plan)
@@ -211,13 +214,14 @@ class PlanWorkflowTests(TestCase):
         prepare(date(2026, 10, 8), date(2026, 10, 10), 'injection', [original['key']], self.user)
         extra = new_plan(day=9, sequence=2, lot_no='OTHER', actor=self.user)
         self.approve(extra)
-        with self.assertRaises(WorkflowConflict):
-            prepare(date(2026, 10, 8), date(2026, 10, 10), 'injection', [original['key']], self.user)
-        for group in self.groups():
-            if str(extra.work_uid) not in group['members']:
-                self.assertIn('campaign_members_changed', group['blockers'])
+        repeated = prepare(date(2026, 10, 8), date(2026, 10, 10), 'injection', [original['key']], self.user)
+        self.assertEqual(repeated[0]['state'], 'unchanged')
+        groups = self.groups()
+        self.assertEqual(len(groups), 4)
+        self.assertTrue(all(not group['blockers'] for group in groups))
         self.assertEqual(PlanMesRequest.objects.count(), 1)
-        self.assertEqual(PlanWorkOrder.objects.get().members, [str(p.work_uid) for p in plans])
+        self.assertEqual(PlanWorkOrder.objects.get().members, [str(plans[0].work_uid)])
+        self.assertEqual(PlanWorkOrder.objects.get().code, 'WJ-ZS-20261008-1-1')
 
     def test_invalid_day_is_a_visible_boundary_between_approved_days(self):
         first = new_plan(day=8, actor=self.user)
@@ -251,15 +255,22 @@ class PlanWorkflowTests(TestCase):
         self.assertEqual(PlanMaterialApproval.objects.get().pk, approval.pk)
         self.assertEqual(PlanWorkRevision.objects.count(), 1)
 
-    def test_quantity_change_increments_version_and_requires_new_approval(self):
+    def test_quantity_change_increments_version_and_carries_exact_material_confirmation(self):
         old = new_plan(actor=self.user)
         self.approve(old)
         self.upload([self.clone(old, planned_quantity=2000)])
         new = ProductionPlan.objects.get()
         self.assertEqual((new.work_uid, new.work_version), (old.work_uid, 2))
-        self.assertIsNone(serialize_row(new)['approval'])
+        carried = serialize_row(new)['approval']
+        self.assertIsNotNone(carried)
+        self.assertEqual(carried['snapshot']['inputs'][0]['required_quantity'], '40')
+        self.assertEqual(carried['snapshot']['version'], 2)
+        self.assertEqual(carried['actor_id'], self.user.pk)
         self.assertEqual(PlanWorkRevision.objects.count(), 2)
-        self.assertIsNotNone(serialize_row(new)['previous_approval'])
+        self.assertIsNone(serialize_row(new)['previous_approval'])
+        self.assertEqual(PlanMaterialApproval.objects.count(), 2)
+        self.assertEqual(carried['snapshot']['confirmation_origin']['approval_id'],
+                         PlanMaterialApproval.objects.get(revision__version=1).pk)
         with self.assertRaises(WorkflowConflict): approve_materials(new, approval_data(old), self.user)
 
     def test_duplicate_and_reorder_are_never_guessed(self):
@@ -330,38 +341,33 @@ class PlanWorkflowTests(TestCase):
         RawMaterialMESDataset.objects.create(kind='inventory', scope_key='new', payload=self.dataset.payload)
         with self.assertRaises(WorkflowConflict): approve_materials(plan, data, self.user)
 
-    def test_d1_d3_2300_then_d4_3200_same_work_order_and_original_actual_start(self):
-        plans = [new_plan(day=d, quantity=q, actor=self.user) for d, q in [(8,1000), (9,1000), (10,300)]]
+    def test_adjacent_days_create_distinct_daily_orders_and_preserve_first_actual_start(self):
+        plans = [new_plan(day=d, quantity=q, actor=self.user) for d, q in [(8, 1000), (9, 1000), (10, 300)]]
         for plan in plans: self.approve(plan)
-        group = self.groups()[0]
-        self.assertEqual(group['quantity'], '2300.0')
-        self.assertIsNone(group['mes_id'])
-        self.assertEqual(group['planned_end'], '2026-10-11T08:00:00+08:00')
-        with override_settings(MES_PLAN_REVIEWED_CONTRACT=reviewed(self.groups())):
-            result = prepare(date(2026,10,8), date(2026,10,10), 'injection', [group['key']], self.user)[0]
+        groups = self.groups()
+        self.assertEqual([g['quantity'] for g in groups], ['1000.0', '1000.0', '300.0'])
+        with override_settings(MES_PLAN_REVIEWED_CONTRACT=reviewed(groups)):
+            result = prepare(date(2026, 10, 8), date(2026, 10, 10), 'injection', [groups[0]['key']], self.user)[0]
             req = PlanMesRequest.objects.get(uid=result['uid'])
             claim_for_isolated_adapter(req.uid, fixture=True)
             record_adapter_result(req.uid, 'acknowledged')
-            evidence = {**{key:req.intent[key] for key in ['quantity','planned_start','planned_end','setup_fingerprint']},
-                'work_order_code':req.work_order.code, 'work_order_id':'17000000000000007', 'complete':True,
-                'reported_quantity':'100', 'inbound_quantity':'80', 'actual_started_at':'2026-10-08T09:30:00+08:00'}
+            evidence = {**{key: req.intent[key] for key in ['quantity', 'planned_start', 'planned_end', 'setup_fingerprint']},
+                'work_order_code': req.work_order.code, 'work_order_id': '17000000000000007', 'complete': True,
+                'reported_quantity': '100', 'inbound_quantity': '80', 'actual_started_at': '2026-10-08T09:30:00+08:00'}
             self.assertEqual(reconcile_readback(req.uid, evidence), 'confirmed')
             actual = PlanWorkOrder.objects.get().actual_started_at
-            self.upload([self.clone(plans[2], planned_quantity=1000)], [date(2026,10,10)])
-            changed = ProductionPlan.objects.get(plan_date=date(2026,10,10)); self.approve(changed)
+            self.upload([self.clone(plans[2], planned_quantity=1000)], [date(2026, 10, 10)])
             appended = new_plan(day=11, quantity=200, actor=self.user); self.approve(appended)
-            group = self.groups()[0]
-            self.assertEqual(group['quantity'], '3200.0')
-            self.assertEqual(group['planned_end'], '2026-10-12T08:00:00+08:00')
-            self.assertEqual(group['operation'], 'update')
-            self.assertEqual(group['mes_id'], '17000000000000007')
-            result2 = prepare(date(2026,10,8), date(2026,10,11), 'injection', [group['key']], self.user)[0]
-            update = PlanMesRequest.objects.get(uid=result2['uid'])
-            self.assertEqual(update.work_order.code, req.work_order.code)
-            self.assertEqual(update.contract['payload']['workOrderUpdatePlanTimeList'][0]['plannedAmount'], '3200.0')
-            self.assertNotIn('planStartTime', update.contract['payload']['workOrderUpdatePlanTimeList'][0])
-            self.assertEqual(PlanWorkOrder.objects.get().actual_started_at, actual)
-            self.assertIn('task_quantity_propagation_and_allowed_state_review', update.blockers)
+            groups = self.groups()
+            self.assertEqual([g['quantity'] for g in groups], ['1000.0', '1000.0', '1000.0', '200.0'])
+            self.assertEqual(groups[0]['mes_id'], '17000000000000007')
+            result2 = prepare(date(2026, 10, 11), date(2026, 10, 11), 'injection', [groups[-1]['key']], self.user)[0]
+            second = PlanMesRequest.objects.get(uid=result2['uid'])
+            self.assertNotEqual(second.work_order.code, req.work_order.code)
+            self.assertEqual(second.work_order.code, 'WJ-ZS-20261011-1-1')
+            self.assertEqual(second.intent['planned_start'], '2026-10-11T08:00:00+08:00')
+            self.assertEqual(second.intent['planned_end'], '2026-10-12T08:00:00+08:00')
+            self.assertEqual(PlanWorkOrder.objects.get(uid=req.work_order_id).actual_started_at, actual)
 
     def test_intervening_other_product_gap_and_material_change_do_not_merge(self):
         for day, part in [(8,'A'), (9,'B'), (10,'A'), (12,'A')]:
@@ -499,7 +505,7 @@ class PlanWorkflowTests(TestCase):
         payload = {'start': '2026-10-08', 'end': '2026-10-08', 'plan_type': 'injection',
             'plan_id': plan.pk, 'action': 'approve', 'uid': str(plan.work_uid), 'version': plan.work_version,
             'bom_hash': source['hash'], 'bom_version': source['version'], 'inputs': submitted(source),
-            'resource_code': 'SYNTHETIC-IMM01', 'mold_code': '', 'reason': 'SYNTHETIC complete BOM review'}
+            'resource_code': plan.machine_name, 'mold_code': '', 'reason': 'SYNTHETIC complete BOM review'}
         with patch('production.plan_workflow_views.read_bom', return_value=source) as read, \
                 patch('production.plan_workflow_views.resolve_inputs', side_effect=lambda bom, rows, actor:
                     resolve_inputs(bom, rows, actor, reader=reader)) as resolve:

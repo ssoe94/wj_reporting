@@ -101,7 +101,7 @@ class PlanWorkflowReadContextTests(TestCase):
         self.assertLessEqual(len(queries), 4)
         self.assertLessEqual(max(parameter_counts), 900)
 
-    def test_mid_campaign_window_still_guards_execution_on_outer_days(self):
+    def test_selected_day_excludes_outer_days_but_guards_its_own_execution(self):
         user = get_user_model().objects.create_user(username='synthetic-read-guard', is_staff=True)
         seed_catalog()
         plans = [new_plan(day=day, quantity=quantity, actor=user)
@@ -114,8 +114,11 @@ class PlanWorkflowReadContextTests(TestCase):
             self.execution({field: snapshot(item)[field] for field in key()}, 1200)
         groups = preview(date(2026, 10, 9), date(2026, 10, 9), 'injection')
         self.assertEqual(len(groups), 1)
-        self.assertEqual(groups[0]['members'], [str(item.work_uid) for item in plans])
-        self.assertEqual(groups[0]['quantity'], '2300.0')
+        self.assertEqual(groups[0]['members'], [str(plans[1].work_uid)])
+        self.assertEqual(groups[0]['quantity'], '1000.0')
+        self.assertNotIn('below_existing_execution_review', groups[0]['blockers'])
+        self.execution({field: snapshot(plans[1])[field] for field in key()}, 1001)
+        groups = preview(date(2026, 10, 9), date(2026, 10, 9), 'injection')
         self.assertIn('below_existing_execution_review', groups[0]['blockers'])
 
     def test_candidate_uuid_display_accepts_valid_noncanonical_forms(self):

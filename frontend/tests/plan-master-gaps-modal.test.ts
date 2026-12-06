@@ -17,7 +17,7 @@ const row = (changes: Record<string, any> = {}) => ({ part_no: 'SYN-PART', sourc
 const data = (rows = [row()]) => ({ checked_at: '2026-10-10T17:00:00+08:00', rows });
 function fixture(state: Record<string, any> = {}, language = 'ko') {
   let queryOptions: any, focusOptions: any, closed = 0, reads = 0, id = 0;
-  const calls: { path: string; options: any }[] = [];
+  const calls: { path: string; body: any; options: any }[] = [];
   let response: any = data();
   const dependencies: Record<string, any> = {
     react: { useId: () => `master-gap-${id++}` }, 'react-dom': { createPortal: (child: any) => child },
@@ -25,7 +25,7 @@ function fixture(state: Record<string, any> = {}, language = 'ko') {
     '@tanstack/react-query': { useQuery: (options: any) => { queryOptions = options; return {
       data: undefined, isPending: false, isFetching: false, isError: false, refetch: () => { reads += 1; }, ...state,
     }; } },
-    '@/shared/api/http': { http: { get: async (path: string, options: any) => { calls.push({ path, options }); return { data: response }; } } },
+    '@/shared/api/http': { http: { post: async (path: string, body: any, options: any) => { calls.push({ path, body, options }); return { data: response }; } } },
     '@/shared/hooks/useModalFocusTrap': { useModalFocusTrap: (options: any) => { focusOptions = options; return { current: null }; } },
     './plan-master-gaps.css': {},
   };
@@ -39,11 +39,11 @@ function fixture(state: Record<string, any> = {}, language = 'ko') {
     cells: () => nodes(tree).filter(node => node.type === 'td').map(text) };
 }
 
-test('master comparison sends one scoped injection GET and exposes only close/reload actions', async () => {
+test('master comparison sends one scoped explicit injection read POST and exposes only close/reload actions', async () => {
   const f = fixture({ data: data() }); await f.query().queryFn();
-  assert.deepEqual(f.calls, [{ path: '/production/plan-workflow/', options: { params: {
+  assert.deepEqual(f.calls, [{ path: '/production/plan-workflow/', body: {
     action: 'master_gaps', start: '2026-10-10', end: '2026-10-10', plan_type: 'injection',
-  } } }]);
+  }, options: { skipAuthRefresh: true } }]);
   assert.deepEqual(f.query().queryKey, ['production', 'plan-master-gaps', '2026-10-10', 'injection']);
   assert.equal(f.query().retry, false); assert.equal(f.query().refetchOnWindowFocus, false);
   assert.deepEqual(f.nodes().filter(node => node.type === 'button').map(node => text(node)), ['닫기', '다시 조회']);

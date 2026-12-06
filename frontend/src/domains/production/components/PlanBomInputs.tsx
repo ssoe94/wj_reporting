@@ -1,5 +1,16 @@
 import { materialRequirement } from "../plan-workflow-form";
 
+export type MaterialProvenance = { kind: "wj_confirmation" | "mes_work_order" | "bom";
+  date?: string; actor_name?: string; work_order_code?: string; same_machine?: boolean };
+
+export function materialSourceLabel(source: MaterialProvenance | undefined, ko: boolean): string {
+  if (!source) return "";
+  if (source.kind === "bom") return ko ? "BOM 기본" : "BOM默认";
+  if (source.kind === "mes_work_order") return `MES 工单 ${source.work_order_code || "—"}`;
+  return [ko ? "지난 확인" : "上次确认", source.date?.slice(0, 10).slice(5).replace("-", "/"),
+    source.actor_name, source.same_machine ? (ko ? "같은 설비" : "同设备") : ""].filter(Boolean).join(" · ");
+}
+
 export type PlanBomSourceInput = {
   source_row_id: string;
   seq: string | number;
@@ -50,6 +61,7 @@ export type PlanBomInputsProps = {
   onChange: (value: PlanBomInputSelection[]) => void;
   disabled?: boolean;
   hidePrimary?: boolean;
+  sources?: Readonly<Record<string, MaterialProvenance | undefined>>;
   ko: boolean;
 };
 
@@ -192,6 +204,7 @@ export function PlanBomInputs(props: PlanBomInputsProps) {
           {materialSelect(props, row, index)}
         </label> : <span>{row === primary ? (ko ? "원료 배합" : "原料配比") : `${index + 1}. ${materialLabel(row)}`}</span>}
         {materialAmounts(row, source, props)}
+        {props.sources?.[row.source_row_id] && <span className="plan-workflow__source">{materialSourceLabel(props.sources[row.source_row_id], ko)}</span>}
       </div>;
     })}
   </div>;

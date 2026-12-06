@@ -262,3 +262,47 @@ test('incomplete, duplicate, unrelated or unsafe batch responses cannot be accep
     assert.throws(() => service.parsePlanSendResult({ results: [result(1, 'created', patch)] }, [UID]));
   }
 });
+
+
+test('pilot allowlist and missing Part guard every selectable request independently of its server flag', () => {
+  const { data, group, request } = fixture();
+  assert.equal(service.canSendPlanRequest({ ...data, daily_order_machines: [] }, group, request, new Set()), false);
+  assert.equal(service.canSendPlanRequest({ ...data, daily_order_machines: [group.machine_name] }, group, request, new Set()), true);
+  assert.equal(service.canSendPlanRequest(data, { ...group, part_no: '' }, request, new Set()), false);
+});
+
+test('creation readback preserves distinct dispatch evidence and rejects invented downstream completion', () => {
+  const parsed = service.parsePlanSendResult({ results: [result(1, 'created', { dispatch_state: 'uncertain', dispatch_blockers: ['dispatch_readback_required'] })] }, [UID]);
+  assert.equal(parsed[0].state, 'created'); assert.equal(parsed[0].dispatch_state, 'uncertain');
+  assert.deepEqual(parsed[0].dispatch_blockers, ['dispatch_readback_required']);
+  assert.throws(() => service.parsePlanSendResult({ results: [result(1, 'created', { dispatch_state: 'complete' })] }, [UID]));
+  const data = serviceWorkflowFixture(['created']);
+  assert.equal(service.planWorkflowStage(data.preview[0], data.rows, 'created', MES_ID, 'uncertain'), 'review');
+  assert.equal(service.planWorkflowStage(data.preview[0], data.rows, 'created', MES_ID, 'confirmed'), 'created');
+});
+
+
+test('an unsent daily preparation remains creatable when downstream state defaults to not_sent', () => {
+  const data = serviceWorkflowFixture(['prepared']);
+  assert.equal(service.planWorkflowStage(data.preview[0], data.rows, 'prepared', null, 'not_sent'), 'issue');
+});
+
+
+test('later verified creation permits its first explicit dispatch, but ambiguous or attempted dispatch never replays', () => {
+  const data = serviceWorkflowFixture(['created']), group = data.preview[0], request = data.requests[0];
+  Object.assign(request, { attempt: 1, can_send: true, dispatch_state: 'not_sent', dispatch_attempt: 0, mes_id: MES_ID });
+  group.mes_id = MES_ID; data.daily_order_machines = [group.machine_name];
+  assert.equal(service.canSendPlanRequest(data, group, request, new Set()), true);
+  assert.equal(service.canReleasePlanSendAttempt(request), true);
+  assert.equal(service.canSendPlanRequest(data, group, { ...request, dispatch_state: 'blocked' }, new Set()), true);
+  for (const patch of [{ dispatch_state: 'uncertain' }, { dispatch_state: 'confirmed' }, { dispatch_state: 'rejected' },
+    { dispatch_attempt: 1 }, { dispatch_attempt: undefined }, { can_send: false }, { mes_id: null }, { state: 'uncertain' }]) {
+    const changed = { ...request, ...patch };
+    assert.equal(service.canSendPlanRequest(data, group, changed, new Set()), false, JSON.stringify(patch));
+    assert.equal(service.canReleasePlanSendAttempt(changed), false, JSON.stringify(patch));
+  }
+  assert.equal(service.canSendPlanRequest(data, group, request, new Set([request.uid])), false);
+  assert.equal(service.canSendPlanRequest({ ...data, daily_order_machines: [] }, group, request, new Set()), false);
+  assert.equal(service.canSendPlanRequest(data, { ...group, members: [...group.members, OTHER_UID] }, request, new Set()), false);
+  data.rows[0].plan_date = '2026-10-11'; assert.equal(service.canSendPlanRequest(data, group, request, new Set()), false);
+});

@@ -16,7 +16,8 @@ from .plan_workflow_read_context import order_read_context
 from .test_plan_service_transport import MISSING_ORDER, PlanServiceFixture, SCOPE, URL, WORK_ID, synthetic_response
 
 
-@override_settings(MES_PLAN_REVIEWED_CONTRACT=None, MES_PLAN_WRITES_ENABLED=True)
+@override_settings(MES_PLAN_REVIEWED_CONTRACT=None, MES_PLAN_WRITES_ENABLED=True,
+                   MES_DAILY_ORDER_MACHINES=('imm01',))
 class PlanServiceRecoveryTests(PlanServiceFixture, TransactionTestCase):
     def setUp(self):
         super().setUp()

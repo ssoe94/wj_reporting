@@ -8,33 +8,40 @@ from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from .models import ProductionPlan, PlanMesRequest, PlanMesRequestEvent, PlanMaterialDefault, PlanWorkIdentity
+from .models import ProductionPlan, PlanMesRequest, PlanMesRequestEvent, PlanMaterialDefault, PlanWorkIdentity, PlanMaterialSourceSnapshot
 from .permissions import user_can_edit_plan, user_can_view_plan
-from .plan_workflow import (lock_type, serialize_row, material_catalog,
+from .plan_workflow import (lock_type, serialize_row,
                             resolve_identity, preview, prepare, text, WorkflowConflict)
 from .plan_workflow import digest
-from .plan_workflow import (save_material_approval, decimal_text, optional_text)
-from decimal import Decimal, localcontext
+from .plan_workflow import (save_material_approval, optional_text)
 from .plan_bom import read_bom, resolve_inputs
 from .plan_workflow_transport import PlanTransportError
 from .plan_workflow_read_context import PlanWorkflowReadContext
+from .plan_daily_orders import pilot_machines, machine_allowed
+from .plan_material_batch import approve_batch, approved_setup
 from .plan_service_transport import (writes_enabled, PlanMesServiceTransport, dispatch_service_batch,
                                     recheck_service_creation, READBACK_STATES)
 
 
-def request_summary(row, current_keys, *, is_current):
+def request_summary(row, current_keys, *, is_current, context=None):
     event = row.audit_events[0] if getattr(row, 'audit_events', []) else None
     evidence = event.evidence if event else {}
     latest = {key: evidence[key] for key in ('outcome', 'mes_id', 'blockers', 'verified_scope') if key in evidence}
+    from .plan_daily_dispatch import can_dispatch, DISPATCH_READBACK_STATES
+    pilot = row.intent.get('daily_order') is True and machine_allowed(row.intent.get('machine_name'))
     return {'uid': str(row.uid), 'work_order_code': row.work_order.code,
         'operation': row.operation, 'state': row.state, 'blockers': row.blockers,
         'intent': row.intent, 'contract': row.contract, 'attempt': row.attempt,
         'mes_id': row.work_order.mes_id or evidence.get('mes_id', ''), 'last_result': latest,
-        'can_send': (is_current and row.operation == 'create' and row.state in ('disabled', 'prepared', 'failed')
+        'dispatch_state': row.work_order.dispatch_state, 'dispatch_attempt': row.work_order.dispatch_attempt,
+        'dispatch_blockers': row.work_order.dispatch_evidence.get('blockers', []),
+        'can_send': (is_current and pilot and writes_enabled() and (can_dispatch(row, context) or (
+            row.operation == 'create' and row.state in ('disabled', 'prepared', 'failed')
             and row.attempt == 0 and not row.blockers and not row.work_order.mes_id
             and row.contract.get('authentication') == 'service_app'
-            and current_keys.get(row.work_order.code) == digest(row.intent)),
-        'can_recheck': is_current and row.operation == 'create' and row.state in READBACK_STATES}
+            and current_keys.get(row.work_order.code) == digest(row.intent)))),
+        'can_recheck': is_current and row.operation == 'create' and (row.state in READBACK_STATES
+            or row.work_order.dispatch_state in DISPATCH_READBACK_STATES)}
 
 
 def selected_request(uid, start, end, plan_type):
@@ -103,22 +110,12 @@ class PlanWorkflowView(APIView):
         start, end, plan_type = scope(request.query_params)
         if not user_can_view_plan(request.user, plan_type): raise PermissionDenied()
         if request.query_params.get('action') == 'master_gaps':
-            if not request.user.is_active: raise PermissionDenied()
-            if plan_type != 'injection':
-                raise ValidationError('mes_master_injection_spec_only')
-            from .plan_master_gaps import read_master_gaps
-            plans = ProductionPlan.objects.filter(plan_type=plan_type, plan_date__range=(start, end))\
-                .order_by('part_no', 'plan_date', 'machine_name', 'id')
-            try:
-                return Response(read_master_gaps(plans, request.user.pk))
-            except PlanTransportError as error:
-                return Response({'detail': error.code}, status=502)
+            return Response({'detail': 'explicit_refresh_required'}, status=405)
         if request.query_params.get('action') == 'bom':
             plan = selected_plan(request.query_params.get('plan_id'), start, end, plan_type)
-            try:
-                return Response(bom_for_plan(plan, request.user.pk))
-            except PlanTransportError as error:
-                return Response({'detail': error.code}, status=502)
+            cached = PlanMaterialSourceSnapshot.objects.filter(plan_type=plan_type, part_no=plan.part_no).first()
+            source = cached.payload.get('bom_source') if cached else None
+            return Response(source or {'detail': 'explicit_refresh_required'}, status=200 if source else 409)
         context = PlanWorkflowReadContext(start, end, plan_type)
         groups = preview(start, end, plan_type, context)
         current_keys = {group['work_order_code']: group['key'] for group in groups
@@ -129,17 +126,45 @@ class PlanWorkflowView(APIView):
                     to_attr='audit_events')).annotate(_first_event=Min('events__id'))\
                 .order_by('-created_at', '-_first_event', '-uid')[:100]:
             is_current = current_requests.setdefault(row.work_order_id, row.pk) == row.pk
-            requests.append(request_summary(row, current_keys, is_current=is_current))
-        return Response({'write_enabled': writes_enabled(), 'rows': [serialize_row(row, context) for row in context.rows],
-            'catalog': material_catalog(), 'preview': groups,
+            requests.append(request_summary(row, current_keys, is_current=is_current, context=context))
+        context.load_display()
+        return Response({'write_enabled': writes_enabled() and bool(pilot_machines()),
+            'daily_order_machines': pilot_machines(), 'rows': [serialize_row(row, context) for row in context.rows],
+            'catalog': context.catalog, 'preview': groups,
             'can_edit': request.user.is_active and user_can_edit_plan(request.user, plan_type),
             'can_manage_defaults': request.user.is_active and request.user.is_superuser,
             'requests': requests})
 
     def post(self, request):
         start, end, plan_type = scope(request.data)
-        if not request.user.is_active or not user_can_edit_plan(request.user, plan_type): raise PermissionDenied()
         action = request.data.get('action')
+        if action == 'master_gaps':
+            if not request.user.is_active or not user_can_view_plan(request.user, plan_type): raise PermissionDenied()
+            if plan_type != 'injection': raise ValidationError('mes_master_injection_spec_only')
+            from .plan_master_gaps import read_master_gaps
+            plans = ProductionPlan.objects.filter(plan_type=plan_type, plan_date__range=(start, end))\
+                .order_by('part_no', 'plan_date', 'machine_name', 'id')
+            try:
+                return Response(read_master_gaps(plans, request.user.pk))
+            except PlanTransportError as error:
+                return Response({'detail': error.code}, status=502)
+        if not request.user.is_active or not user_can_edit_plan(request.user, plan_type): raise PermissionDenied()
+        if action in ('prepare', 'send', 'approve_batch') and start != end:
+            raise ValidationError('Select one business date.')
+        if action == 'refresh_materials':
+            from .plan_material_sources import refresh_part_source
+            plan = selected_plan(request.data.get('plan_id'), start, end, plan_type)
+            plan_version_matches(plan, request.data)
+            force = request.data.get('force', False)
+            if type(force) is not bool: raise ValidationError('Invalid refresh option.')
+            refresh_part_source(plan, request.user.pk, force=force)
+            # A plan may change while the explicit bounded provider read runs.
+            plan.refresh_from_db()
+            plan_version_matches(plan, request.data)
+            return Response(PlanWorkflowReadContext(start, end, plan_type).proposal(plan))
+        if action == 'approve_batch':
+            return Response({'results': approve_batch(start, end, plan_type, request.data.get('rows'),
+                request.data.get('reason'), request.user)})
         bom_source = bom_inputs = bom_plan = None
         if action == 'approve':
             # Provider IO must finish before acquiring the plan mutation lock.
@@ -161,7 +186,7 @@ class PlanWorkflowView(APIView):
         if action == 'send':
             if set(request.data) - {'start', 'end', 'plan_type', 'action', 'request_uids'}:
                 raise ValidationError('Unexpected send fields.')
-            if not writes_enabled():
+            if not writes_enabled() or not pilot_machines():
                 return Response({'detail': 'mes_plan_writes_disabled', 'write_enabled': False}, status=409)
             def factory(uid):
                 selected_request(uid, start, end, plan_type)
@@ -185,20 +210,12 @@ class PlanWorkflowView(APIView):
             if action == 'approve':
                 plan_version_matches(plan, request.data)
                 if (plan.part_no != bom_plan.part_no or not PlanWorkIdentity.objects.filter(
-                        uid=plan.work_uid, resolution='identified', active=True).exists()):
+                        uid=plan.work_uid, active=True).exists()):
                     raise WorkflowConflict()
-                inputs = []
-                for item in bom_inputs:
-                    with localcontext() as ctx:
-                        ctx.prec = 100
-                        required = Decimal(str(plan.planned_quantity)) * Decimal(item['numerator']) / Decimal(item['denominator'])
-                        # Float-backed integer plan quantities may carry a trailing
-                        # .0; discard insignificant zeros, never significant digits.
-                        required_text = format(required.normalize(), 'f')
-                    inputs.append({**item, 'required_quantity': decimal_text(required_text)})
-                setup = {**bom_source['setup'], 'inputs': inputs, 'bom_source': bom_source,
-                    'resource_code': text(request.data.get('resource_code')),
-                    'mold_code': optional_text(request.data.get('mold_code'))}
+                if request.data.get('resource_code') != plan.machine_name:
+                    raise ValidationError('resource_must_match_plan_machine')
+                setup = approved_setup(plan, bom_source, bom_inputs,
+                    mold_code=optional_text(request.data.get('mold_code')))
                 approval = save_material_approval(plan, setup, request.user, request.data.get('reason'))
                 return Response({'approval_id': approval.pk, 'snapshot': approval.snapshot}, status=201)
             if action == 'save_default':

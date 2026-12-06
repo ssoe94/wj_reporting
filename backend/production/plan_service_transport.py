@@ -1,9 +1,8 @@
 """Service APP factory creation; durable per-order fences and exact-code reads.
 
-Only import, base/input detail and explicit master reads are allowed. This does
-not dispatch, start, amend, report, warehouse or generate inspections. New BOM
-contracts also verify feeding controls; creation remains separate from full
-output/BOM linkage and production totals.
+Only daily-pilot import/dispatch and their explicit readbacks are allowed. There
+is no start, amend, report or warehouse writer. BOM contracts verify feeding
+controls; creation and dispatch have separate durable outcomes.
 """
 import hmac
 import uuid
@@ -21,6 +20,7 @@ from .models import PlanMesRequest, PlanMesRequestEvent, PlanMaterialApproval, P
 from .plan_workflow import WorkflowConflict, digest, lock_type, snapshot
 from .plan_workflow_contract import CREATE_PATH, build_contract
 from .plan_service_contract import approved_quality_states
+from .plan_daily_orders import machine_allowed
 from .plan_workflow_transport import ORIGINS, ROUTE_BASE, PlanTransportError
 from .permissions import user_can_edit_plan
 from .plan_request_recovery import (latest_request, payload_was_attempted,
@@ -32,7 +32,9 @@ INPUT_PATH = '/med/open/v2/work_order/input_material/_detail'
 MASTER_READ_PATHS = frozenset({
     '/med/open/v2/bom/_list', '/med/open/v2/bom/_detail',
     '/med/open/v2/process_route/_detail', '/material/open/v2/material/_list_by_codes',
+    '/med/open/v2/work_order/dispatch_info/_get', '/mfg/open/v2/produce_task/_detail',
 })
+DISPATCH_PATH = '/med/open/v2/work_order/_dispatch'
 CREATE_REQUEST_LIMIT = 3
 READBACK_STATES = frozenset({'checking', 'sending', 'uncertain', 'readback_pending', 'review', 'failed'})
 
@@ -119,6 +121,8 @@ class PlanMesServiceTransport:
         self._token = None
         self._refreshed = False
         self.attempted = False
+        self.dispatch_attempted = False
+        self._write_machine = None
 
     @sensitive_variables()
     def _credential(self, *, refresh=False):
@@ -132,9 +136,9 @@ class PlanMesServiceTransport:
 
     @sensitive_variables()
     def _post(self, path, payload, *, write=False):
-        if path not in {LIST_PATH, BASE_PATH, INPUT_PATH, CREATE_PATH, *MASTER_READ_PATHS} or write != (path == CREATE_PATH):
+        if path not in {LIST_PATH, BASE_PATH, INPUT_PATH, CREATE_PATH, DISPATCH_PATH, *MASTER_READ_PATHS} or write != (path in (CREATE_PATH, DISPATCH_PATH)):
             raise PlanTransportError('route_not_supported')
-        if write and not writes_enabled():
+        if write and (not writes_enabled() or not machine_allowed(self._write_machine)):
             raise WorkflowConflict('MES plan writer is disabled.')
         if self._token is None:
             self._credential()
@@ -144,13 +148,13 @@ class PlanMesServiceTransport:
                     params={'access_token': self._token}, data=encode_exact_json(payload),
                     headers={'Content-Type': 'application/json'}, timeout=(3, 15 if write else 7),
                     allow_redirects=False)
-                return _body(response, create_response=write, exact_code_lookup=(path == LIST_PATH
+                return _body(response, create_response=(path == CREATE_PATH), exact_code_lookup=(path == LIST_PATH
                     and type(payload.get('exactWorkOrderCode')) is str
                     and bool(payload['exactWorkOrderCode'].strip())))
             except PlanTransportError as error:
-                # Only explicit 401 proves an authentication rejection. An
-                # uncertain HTTP result or timeout never retries a write.
-                if error.code != 'app_authentication_rejected' or self._refreshed or attempt == 1:
+                # Reads may refresh an explicitly rejected token once. Every
+                # write attempt is fenced; no automatic write retry, even 401.
+                if write or error.code != 'app_authentication_rejected' or self._refreshed or attempt == 1:
                     raise
                 self._refreshed = True
                 self._credential(refresh=True)
@@ -187,12 +191,22 @@ class PlanMesServiceTransport:
 
     def send_create(self, contract):
         if (self.attempted or contract.get('path') != CREATE_PATH
-                or contract.get('authentication') != 'service_app' or not writes_enabled()):
+                or contract.get('authentication') != 'service_app' or not writes_enabled()
+                or not machine_allowed(contract.get('daily_machine'))
+                or contract.get('payload', {}).get('resourceCode') != contract.get('daily_machine')):
             raise WorkflowConflict('Create replay or disabled writer.')
         self.attempted = True
+        self._write_machine = contract['daily_machine']
         # Import data/id is optional in the official contract; exact code
         # lookup supplies the durable MES identity independently of the ACK.
         return self._post(CREATE_PATH, contract['payload'], write=True)
+
+    def send_dispatch(self, payload, machine_name):
+        if self.dispatch_attempted or not writes_enabled() or not machine_allowed(machine_name):
+            raise WorkflowConflict('Dispatch replay or disabled pilot.')
+        self.dispatch_attempted = True
+        self._write_machine = machine_name
+        return self._post(DISPATCH_PATH, payload, write=True)
 
     def read_inputs(self, code, work_order_id):
         return self._post(INPUT_PATH, {'workOrderCode': code,
@@ -233,10 +247,12 @@ def _current(req):
         raise WorkflowConflict('This provider payload was already attempted.')
     if digest(req.work_order.approved_snapshot) != digest(req.intent):
         raise WorkflowConflict('Stale work order snapshot.')
+    if req.intent.get('setup', {}).get('resource_code') != req.intent.get('machine_name'):
+        raise WorkflowConflict('Resource must match the daily pilot machine.')
     for uid, version in req.intent['versions'].items():
         plan = ProductionPlan.objects.filter(work_uid=uid, work_version=version).first()
         if plan is None or not PlanWorkRevision.objects.filter(work_id=uid, version=version,
-                fingerprint=digest(snapshot(plan)), work__active=True, work__resolution='identified').exists():
+                fingerprint=digest(snapshot(plan)), work__active=True).exists():
             raise WorkflowConflict('Stale plan version.')
     for approval_id in req.intent['approval_ids']:
         approval = PlanMaterialApproval.objects.select_related('revision').get(pk=approval_id)
@@ -257,6 +273,8 @@ def _claim(uid, actor_id, *, creation=False, reservation_id=None):
         req = PlanMesRequest.objects.select_for_update().select_related('work_order').get(uid=uid)
         if not writes_enabled():
             raise WorkflowConflict('MES plan writer is disabled.')
+        if req.intent.get('daily_order') is not True or not machine_allowed(req.intent.get('machine_name')):
+            raise WorkflowConflict('Daily pilot machine required.')
         actor = get_user_model().objects.filter(pk=actor_id, is_active=True).first()
         if actor is None or not user_can_edit_plan(actor, req.work_order.plan_type):
             raise WorkflowConflict('Current plan editor required.')
@@ -346,6 +364,9 @@ def public_result(req):
     return {'uid': str(req.uid), 'work_order_code': req.work_order.code, 'state': req.state,
         'mes_id': req.work_order.mes_id or evidence.get('mes_id', ''), 'attempt': req.attempt,
         'blockers': evidence.get('blockers', req.blockers),
+        'dispatch_state': req.work_order.dispatch_state,
+        'dispatch_attempt': req.work_order.dispatch_attempt,
+        'dispatch_blockers': req.work_order.dispatch_evidence.get('blockers', []),
         'verified_scope': evidence.get('verified_scope'), 'material_assignment_verified': False}
 
 
@@ -510,7 +531,16 @@ def dispatch_service_batch(request_uids, transport_factory):
     results = []
     for uid in values:
         try:
-            result = dispatch_service_create(uid, transport_factory(uid))
+            from .plan_daily_dispatch import dispatch_daily_order
+            transport = transport_factory(uid)
+            req = PlanMesRequest.objects.select_related('work_order').get(uid=uid)
+            result = public_result(req) if req.state in ('created', 'already_exists') else dispatch_service_create(uid, transport)
+            if result['state'] in ('created', 'already_exists'):
+                try:
+                    result = dispatch_daily_order(uid, transport)
+                except (WorkflowConflict, PlanTransportError):
+                    req.refresh_from_db()
+                    result = {**public_result(req), 'dispatch_blockers': ['current_daily_pilot_required']}
         except (WorkflowConflict, PlanTransportError, PlanMesRequest.DoesNotExist):
             result = {'uid': uid, 'state': 'blocked', 'mes_id': '', 'blockers': ['request_scope_or_replay_rejected']}
         results.append(result)
@@ -518,6 +548,7 @@ def dispatch_service_batch(request_uids, transport_factory):
 
 
 def recheck_service_creation(request_uid, transport):
+    from .plan_daily_dispatch import DISPATCH_READBACK_STATES, recheck_daily_dispatch
     checking = PlanMesRequestEvent.objects.filter(request_id=OuterRef('pk'), state='checking',
         evidence__create_reserved=False).order_by('-id').values('pk')[:1]
     # Pin state, attempt and lookup generation in one DB snapshot before IO.
@@ -525,6 +556,8 @@ def recheck_service_creation(request_uid, transport):
         _reservation_id=Subquery(checking)).get(uid=request_uid)
     if latest_request(req.work_order).pk != req.pk:
         raise WorkflowConflict('Only the latest request can be rechecked.')
+    if req.state in ('created', 'already_exists') and req.work_order.dispatch_state in DISPATCH_READBACK_STATES:
+        return recheck_daily_dispatch(request_uid, transport)
     if req.operation != 'create' or req.state not in READBACK_STATES:
         raise WorkflowConflict('Only unresolved creation requests can be rechecked.')
     if req.contract.get('authentication') != 'service_app':
