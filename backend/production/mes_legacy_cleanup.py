@@ -213,6 +213,11 @@ def digest(orders):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def plan_digest(orders, force_finish=False):
+    require(type(force_finish) is bool, 'invalid_force_finish')
+    return digest({'orders': orders, 'force_finish': force_finish})
+
+
 def load_scope():
     """Only this checked-in, digest-verified A3 manifest authorizes an order."""
     try:
@@ -251,7 +256,8 @@ def _plan_counts(orders):
             'state_counts': {str(state): sum(row['status'] == state for row in tasks) for state in range(1, 6)}}
 
 
-def discover(send):
+def discover(send, *, force_finish=False):
+    require(type(force_finish) is bool, 'invalid_force_finish')
     started = monotonic()
     scope = load_scope()
     orders, blockers = [], []
@@ -260,7 +266,7 @@ def discover(send):
         try:
             group = read_group(send, code, expected_id=approved['work_order_id'])
             _scope_identity(group, approved)
-            # Lists can lag A3 writes. Read direct states for a current A4 plan.
+            # Lists can lag previous writes. Read direct states for a current plan.
             for row in group['tasks']:
                 row['status'] = read_task_state(send, row, group['work_order_id'])['status']
                 row['action'] = action_for_status(row['status'])
@@ -280,7 +286,8 @@ def discover(send):
     return {'mode': 'dry_run', 'cutoff': CUTOFF, 'reason': REASON, 'scope_digest': SCOPE_DIGEST,
             'task_count': sum(len(group['tasks']) for group in orders), 'order_count': len(orders),
             'orders': orders, **_plan_counts(orders), 'excluded': [], 'blockers': blockers,
-            'apply_allowed': not blockers, 'digest': digest(orders), 'reverse_close_path': REVERSE_CLOSE}
+            'apply_allowed': not blockers, 'force_finish': force_finish,
+            'digest': plan_digest(orders, force_finish), 'reverse_close_path': REVERSE_CLOSE}
 
 
 def _safe_failure_reason(value):
@@ -318,7 +325,8 @@ def _rejection_fields(payload):
     code = payload.get('code')
     return {'mes_code': code if type(code) is int else None,
             'mes_sub_code': _safe_failure_reason(payload.get('subCode'))[:80],
-            'mes_message': _safe_failure_reason(payload.get('message'))[:80]}
+            'mes_message': _safe_failure_reason(payload.get('message'))[:80],
+            **({'mes_need_check': 1} if type(payload.get('needCheck')) is int and payload['needCheck'] == 1 else {})}
 
 
 def _same_manifest_group(fresh, expected):
@@ -336,15 +344,15 @@ def _same_manifest_group(fresh, expected):
         # fences each write's current state.
 
 
-def _task_step(send, group, row, step, before, emit, expected_digest):
+def _task_step(send, group, row, step, before, emit, expected_digest, force_finish):
     body = {'taskId': int(row['task_id'])}
     if step in ('resume', 'finish'):
         body['operateTime'] = int(datetime.now(SHANGHAI).timestamp() * 1000)
     if step == 'finish':
-        body['forceFinish'] = False
+        body['forceFinish'] = force_finish
     emit({'event': 'task_sending', 'task_id': row['task_id'], 'task_code': row['task_code'],
           'work_order_code': row['work_order_code'], 'action': row['action'], 'step': step,
-          'digest': expected_digest})
+          'digest': expected_digest, 'force_finish': force_finish})
     ack, error_fields, ack_error = None, {}, None
     try:
         ack = send({'resume': RESUME, 'finish': FINISH, 'cancel': CANCEL}[step], body)
@@ -356,25 +364,30 @@ def _task_step(send, group, row, step, before, emit, expected_digest):
         ack_error = _diagnostic(error, 'task_result_unavailable')
     fields = error_fields or _rejection_fields(ack)
     denied = fields.get('mes_code') == 3500060 or bool(ack_error and ack_error.endswith(':no_permission'))
-    need_check = isinstance(ack, dict) and ack.get('needCheck') == 1
+    need_check = fields.get('mes_need_check') == 1 or isinstance(ack, dict) and ack.get('needCheck') == 1
     rejected = denied or need_check or fields.get('mes_code') not in (None, 200)
     try:
         after = read_task_state(send, row, group['work_order_id'])
     except Exception as error:
+        if need_check:
+            return {'step': step, **fields, 'outcome': 'rejected', 'reason': 'mes_confirmation_required',
+                    'readback_error': _diagnostic(error, 'readback_unavailable')}
         return {'step': step, **fields, 'outcome': 'uncertain',
                 'reason': _diagnostic(error, 'readback_unavailable')}
     desired = {'resume': 2, 'finish': 4, 'cancel': 5}[step]
-    if after['status'] == desired and not need_check and not (step == 'resume' and rejected):
+    if need_check:
+        outcome, reason = 'rejected', 'mes_confirmation_required'
+    elif after['status'] == desired and not (step == 'resume' and rejected):
         outcome, reason = 'confirmed', 'running_state_observed' if step == 'resume' else 'final_state_observed'
     elif rejected and after == before:
         outcome = 'rejected'
-        reason = 'no_permission' if denied else 'mes_confirmation_required' if need_check else 'mes_rejected'
+        reason = 'no_permission' if denied else 'mes_rejected'
     else:
         outcome, reason = 'uncertain', ack_error or 'task_state_unverified'
     return {'step': step, **fields, 'outcome': outcome, 'reason': reason, 'readback': after}
 
 
-def _finalize_task(send, group, row, emit, expected_digest):
+def _finalize_task(send, group, row, emit, expected_digest, force_finish):
     result = {key: row[key] for key in ('task_id', 'task_code', 'work_order_code', 'action')}
     result['status_before'] = row['status']
     try:
@@ -393,7 +406,7 @@ def _finalize_task(send, group, row, emit, expected_digest):
     steps = ('resume', 'finish') if row['action'] == 'resume_finish' else (row['action'],)
     step_results = []
     for step in steps:
-        observed = _task_step(send, group, row, step, before, emit, expected_digest)
+        observed = _task_step(send, group, row, step, before, emit, expected_digest, force_finish)
         step_results.append(observed)
         if observed['outcome'] != 'confirmed':
             break
@@ -402,7 +415,7 @@ def _finalize_task(send, group, row, emit, expected_digest):
             'step_results': step_results}
 
 
-def _close_groups(send, orders, emit, expected_digest):
+def _close_groups(send, orders, emit, expected_digest, *, allowed_codes=None):
     results = []
     for offset in range(0, len(orders), BATCH_SIZE):
         batch, eligible = orders[offset:offset + BATCH_SIZE], []
@@ -415,12 +428,16 @@ def _close_groups(send, orders, emit, expected_digest):
                             and row['reported_quantity'] == expected[row['task_id']]['reported_quantity']
                             for row in fresh['tasks']), 'preflight_changed')
                 states = [read_task_state(send, row, fresh['work_order_id']) for row in fresh['tasks']]
-                if not all(row['status'] in (4, 5) for row in states):
-                    result = {'work_order_code': fresh['work_order_code'], 'outcome': 'skipped_tasks_not_final',
-                              'reason': 'skipped_tasks_not_final', 'task_states': states}
-                elif fresh['status'] == 5:
+                final = all(row['status'] in (4, 5) for row in states)
+                if fresh['status'] == 5 and final:
                     result = {'work_order_code': fresh['work_order_code'], 'outcome': 'already_closed',
                               'reason': 'already_closed', 'task_states': states}
+                elif allowed_codes is not None and fresh['work_order_code'] not in allowed_codes:
+                    result = {'work_order_code': fresh['work_order_code'], 'outcome': 'not_attempted',
+                              'reason': 'max_tasks', 'task_states': states}
+                elif not final:
+                    result = {'work_order_code': fresh['work_order_code'], 'outcome': 'skipped_tasks_not_final',
+                              'reason': 'skipped_tasks_not_final', 'task_states': states}
                 else:
                     eligible.append((fresh, states))
                     continue
@@ -469,11 +486,14 @@ def _close_groups(send, orders, emit, expected_digest):
     return results
 
 
-def apply_cleanup(send, snapshot, expected_digest, emit):
+def apply_cleanup(send, snapshot, expected_digest, emit, *, force_finish=False, max_tasks=None):
+    require(type(force_finish) is bool, 'invalid_force_finish')
+    require(max_tasks is None or type(max_tasks) is int and max_tasks > 0, 'invalid_max_tasks')
+    require(snapshot.get('force_finish') is force_finish, 'dry_run_options_changed')
     require(snapshot['apply_allowed'], 'dry_run_gate_failed')
     require(isinstance(expected_digest, str) and re.fullmatch(r'[a-f0-9]{64}', expected_digest)
             and hmac.compare_digest(snapshot['digest'], expected_digest)
-            and hmac.compare_digest(digest(snapshot['orders']), expected_digest), 'dry_run_digest_changed')
+            and hmac.compare_digest(plan_digest(snapshot['orders'], force_finish), expected_digest), 'dry_run_digest_changed')
     orders = snapshot['orders']
     scope = {group['work_order_code']: group for group in load_scope()}
     require(len(orders) == len(scope) and {group['work_order_code'] for group in orders} == set(scope),
@@ -485,13 +505,15 @@ def apply_cleanup(send, snapshot, expected_digest, emit):
         require(group['status'] != 5 or all(row['status'] in (4, 5) for row in group['tasks']),
                 'closed_order_has_open_tasks')
     targets = [(group, row) for group in orders for row in group['tasks'] if row['action'] != 'none']
+    selected = targets if max_tasks is None else targets[:max_tasks]
+    selected_ids = {row['task_id'] for _, row in selected}
     task_results = [{**{key: row[key] for key in ('task_id', 'task_code', 'work_order_code', 'action')},
                      'status_before': row['status'], 'outcome': 'already_final', 'reason': 'already_final'}
                     for group in orders for row in group['tasks'] if row['action'] == 'none']
     stop_reason = None
     signature, same_rejections, started = None, 0, monotonic()
-    for offset in range(0, len(targets), BATCH_SIZE):
-        batch = targets[offset:offset + BATCH_SIZE]
+    for offset in range(0, len(selected), BATCH_SIZE):
+        batch = selected[offset:offset + BATCH_SIZE]
         try:
             groups = {group['work_order_code']: group for group, _ in batch}
             for code, expected in groups.items():
@@ -504,7 +526,7 @@ def apply_cleanup(send, snapshot, expected_digest, emit):
                 task_results.append(result); emit({'event': 'task_result', **result})
             break
         for group, row in batch:
-            result = _finalize_task(send, group, row, emit, expected_digest)
+            result = _finalize_task(send, group, row, emit, expected_digest, force_finish)
             task_results.append(result); emit({'event': 'task_result', **result})
             if result['outcome'] == 'rejected':
                 current = tuple(result.get(key) for key in ('reason', 'mes_code', 'mes_sub_code', 'mes_message'))
@@ -515,20 +537,29 @@ def apply_cleanup(send, snapshot, expected_digest, emit):
             if result['outcome'] in ('uncertain', 'not_sent', 'blocked') or same_rejections >= 10:
                 stop_reason = 'consecutive_rejections' if same_rejections >= 10 else result['reason']
                 break
-        print(json.dumps({'event': 'task_progress', 'processed': sum(row['action'] != 'none' for row in task_results), 'total': len(targets),
+        print(json.dumps({'event': 'task_progress', 'processed': sum(row['action'] != 'none' for row in task_results), 'total': len(selected),
                           'elapsed_seconds': round(monotonic() - started, 1)}), file=sys.stderr, flush=True)
         if stop_reason:
             break
     attempted = {row['task_id'] for row in task_results}
     task_results.extend({**{key: row[key] for key in ('task_id', 'task_code', 'work_order_code', 'action')},
-                         'status_before': row['status'], 'outcome': 'not_sent', 'reason': 'earlier_stage_stopped'}
+                         'status_before': row['status'],
+                         'outcome': 'not_sent' if row['task_id'] in selected_ids else 'not_attempted',
+                         'reason': 'earlier_stage_stopped' if row['task_id'] in selected_ids else 'max_tasks'}
                         for _, row in targets if row['task_id'] not in attempted)
     # A task-stage stop does not strand work orders whose tasks are already final.
-    results = _close_groups(send, orders, emit, expected_digest)
+    # A bounded trial must not close another, unselected work order either.
+    allowed_codes = None if max_tasks is None else {group['work_order_code'] for group, _ in selected}
+    results = _close_groups(send, orders, emit, expected_digest, allowed_codes=allowed_codes)
     attempted_orders = {row['work_order_code'] for row in results}
-    results.extend({'work_order_code': group['work_order_code'], 'outcome': 'not_sent'}
+    results.extend({'work_order_code': group['work_order_code'],
+                    **({'outcome': 'not_attempted', 'reason': 'max_tasks'}
+                       if allowed_codes is not None and group['work_order_code'] not in allowed_codes
+                       else {'outcome': 'not_sent'})}
                    for group in orders if group['work_order_code'] not in attempted_orders)
-    return {'mode': 'apply', 'digest': expected_digest, 'results': results,
+    return {'mode': 'apply', 'digest': expected_digest, 'force_finish': force_finish,
+            'max_tasks': max_tasks, 'selected_task_count': len(selected), 'limit_reached': len(selected) < len(targets),
+            'results': results,
             'counts': dict(Counter(row['outcome'] for row in results)),
             'task_results': task_results, 'task_counts': dict(Counter(row['outcome'] for row in task_results)),
             **_plan_counts(orders),
