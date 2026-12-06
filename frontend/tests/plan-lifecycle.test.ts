@@ -187,3 +187,76 @@ test("start requires the latest server key and capability; an old key never send
   await f.api.runPlanLifecycle(scope, intent, "금형 교체", new Set());
   assert.deepEqual(f.calls.find(row => row.method === "POST")!.body, { ...scope, ...intent, reason: "금형 교체" });
 });
+
+const removed = (key: string, order = "removed-order"): contract.LifecycleChange => ({
+  key, kind: "removed", order_uid: order, plan_uid: null, machine_name: "850T-1", part_no: "P1",
+  can_execute: true, blockers: [],
+});
+const changed = (...changes: contract.LifecycleChange[]) => ({ ...snapshot(), changes });
+
+test("removed change advances only a confirmed stage with a fresh key on the same order", async () => {
+  const f = fixture();
+  f.gets.push(changed(removed("cancel")), changed(removed("other", "unrelated"), removed("close")), changed());
+  f.posts.push(result({ more: true, code: "cancelled" }), result({ code: "closed" }));
+  const outcome = await f.api.runPlanLifecycle(scope, {action: "apply_change", key: "cancel"}, "마감 확인", new Set());
+  assert.equal(outcome.steps, 2);
+  assert.deepEqual(f.calls.filter(row => row.method === "POST").map(row => row.body.key), ["cancel", "close"]);
+
+  for (const next of [changed(removed("other", "unrelated")), changed({ ...removed("new"), kind: "quantity" }), changed(removed("cancel"))]) {
+    const blocked = fixture();
+    blocked.gets.push(changed(removed("cancel")), next);
+    blocked.posts.push(result({ more: true }));
+    assert.equal((await blocked.api.runPlanLifecycle(scope, {action: "apply_change", key: "cancel"}, "마감", new Set())).stopped, true);
+    assert.equal(blocked.calls.filter(row => row.method === "POST").length, 1);
+  }
+
+  const uncertain = fixture();
+  uncertain.gets.push(changed(removed("resume")), changed(removed("finish")));
+  uncertain.posts.push(result({ state: "uncertain", more: true }));
+  assert.equal((await uncertain.api.runPlanLifecycle(scope, {action: "apply_change", key: "resume"}, "마감", new Set())).uncertain, true);
+  assert.equal(uncertain.calls.filter(row => row.method === "POST").length, 1);
+});
+
+test("reported removal approval requires its own target capability and sends only one step", async () => {
+  const change: contract.LifecycleChange = { ...removed("change"), can_execute: false, blockers: ["reported_removed_order"],
+    review: { key: "review", action_uid: "approval-action", task_code: "TASK", reason_code: "reported_removed_order", reported_quantity: "0.005" } };
+  const intent = { action: "approve_removed", key: "review", order_uid: change.order_uid!, action_uid: "approval-action" } as const;
+  const f = fixture();
+  f.gets.push(changed(change), changed(removed("close"))); f.posts.push(result({ more: true }));
+  const outcome = await f.api.runPlanLifecycle(scope, intent, "실적 확인", new Set());
+  assert.equal(outcome.steps, 1);
+  assert.deepEqual(f.calls.filter(row => row.method === "POST").map(row => row.body), [{ ...scope, ...intent, reason: "실적 확인" }]);
+  for (const falseIntent of [{ ...intent, order_uid: "elsewhere" }, { ...intent, action_uid: "stale" }]) {
+    const denied = fixture(); denied.gets.push(changed(change));
+    assert.equal((await denied.api.runPlanLifecycle(scope, falseIntent, "실적 확인", new Set())).reason, "unavailable");
+    assert.equal(denied.calls.filter(row => row.method === "POST").length, 0);
+  }
+});
+
+test("future write capabilities permit only an exact tomorrow change with the option enabled", async () => {
+  const tomorrow = { ...scope, date: "2026-12-07" };
+  const data = { ...changed({ ...removed("change-1"), kind: "quantity" }), business_date: tomorrow.date };
+  const change = { action: "apply_change", key: "change-1" } as const;
+  assert.equal(contract.canRunLifecycle(data, tomorrow, change), false);
+  const on = { ...data, next_day_changes_enabled: true };
+  assert.equal(contract.canRunLifecycle(on, tomorrow, shift), false);
+  assert.equal(contract.canRunLifecycle(on, tomorrow, { action: "approve_removed", key: "change-1" }), false);
+  assert.equal(contract.canRunLifecycle({ ...on, current_business_date: "2026-12-05" }, tomorrow, change), false);
+  assert.equal(contract.canRunLifecycle({ ...on, changes: [{ ...on.changes[0], can_execute: false }] }, tomorrow, change), false);
+  const f = fixture(); f.gets.push(on, on); f.posts.push(result());
+  assert.equal((await f.api.runPlanLifecycle(tomorrow, change, "익일 수량 확인", new Set())).steps, 1);
+  assert.equal(f.calls.find(row => row.method === "POST")?.body.date, tomorrow.date);
+  assert.equal(contract.isNextLifecycleDay("2027-01-01", "2026-12-31"), true);
+  assert.equal(contract.isNextLifecycleDay("2026-03-02", "2026-02-30"), false);
+});
+
+test("reported removal review is a known result and stops before any subsequent write", async () => {
+  const f = fixture(), data = changed(removed("initial"));
+  f.gets.push(data, changed({ ...removed("review-required"), can_execute: false, blockers: ["reported_removed_order"] }));
+  f.posts.push(result({ state: "review", code: "reported_removed_order", action_uid: "review-action", more: true }));
+  const outcome = await f.api.runPlanLifecycle(scope, { action: "apply_change", key: "initial" }, "마감", new Set());
+  assert.equal(outcome.reason, "result");
+  assert.equal(outcome.result?.state, "review");
+  assert.equal(outcome.uncertain, false);
+  assert.equal(f.calls.filter(row => row.method === "POST").length, 1);
+});

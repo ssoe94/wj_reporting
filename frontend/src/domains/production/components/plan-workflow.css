@@ -32,6 +32,15 @@
 .plan-lifecycle__backlog-order time, .plan-lifecycle__backlog-reason small { color: var(--wj-muted); }
 .plan-lifecycle__review { grid-column: 1 / -1; }
 .plan-lifecycle__review > span { overflow-wrap: anywhere; }
+.plan-lifecycle__preparation { border-top: 1px solid var(--wj-border); margin-top: 8px; padding: 8px 0; }
+.plan-lifecycle__preparation header, .plan-lifecycle__preparation-order, .plan-lifecycle__preparation-status {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; overflow-wrap: anywhere; }
+.plan-lifecycle__preparation h5, .plan-lifecycle__preparation p, .plan-lifecycle__preparation ul { margin: 0; }
+.plan-lifecycle__preparation header > span, .plan-lifecycle__preparation-order small { color: var(--wj-muted); }
+.plan-lifecycle__preparation ul { padding: 0; list-style: none; }
+.plan-lifecycle__preparation li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, max-content);
+  align-items: baseline; gap: 4px 12px; padding: 6px 0; border-bottom: 1px solid var(--wj-border); }
+.plan-lifecycle__preparation li > p { grid-column: 1 / -1; }
 @media (max-width: 760px) {
   .plan-lifecycle table.plan-lifecycle__table { display: block; min-width: 0; }
   .plan-lifecycle__table thead { display: none; }
@@ -43,7 +52,7 @@
   .plan-lifecycle__action-pair { width: 100%; }
   .plan-lifecycle__action-pair select { flex: 1; min-width: 0; }
   .plan-lifecycle__controls .plan-lifecycle__ack { width: 100%; }
-  .plan-lifecycle__backlog li { grid-template-columns: minmax(0, 1fr); }
+  .plan-lifecycle__backlog li, .plan-lifecycle__preparation li { grid-template-columns: minmax(0, 1fr); }
 }
 .plan-workflow h4 { font-size: 15px; margin: 0; }
 .plan-workflow p { margin: 4px 0; line-height: 1.5; }

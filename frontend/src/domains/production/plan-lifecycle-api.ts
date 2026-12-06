@@ -15,8 +15,9 @@ export async function getPlanLifecycle(scope: LifecycleScope, owner?: string | n
 export type LifecycleRun = { result: LifecycleResult | null; snapshot: LifecycleData | null; steps: number;
   warnings?: string[];
   stopped: boolean; uncertain: boolean; reason: "result" | "network" | "fenced" | "unavailable" | "limit" | "unchanged_key" };
-const persistentNotices = new Set(["zero_report_force_finished", "approved_force_finished", "previous_close_failed", "auto_start_disabled"]);
-/** A manual shift advances with a fresh server key after confirmation or a definite, nonblocking close rejection. */
+const persistentNotices = new Set(["zero_report_force_finished", "approved_force_finished", "previous_close_failed",
+  "auto_start_disabled", "task_quantity_not_updated", "task_quantity_unverified"]);
+/** A shift or removal advances with a fresh server key for the same target. */
 export async function runPlanLifecycle(scope: LifecycleScope, initial: LifecycleIntent, reason: string,
   attempts: Set<string>, onStep?: (result: LifecycleResult, steps: number) => void): Promise<LifecycleRun> {
   const fixedScope = { ...scope }, intent = { ...initial }, owner = getAuthSessionSnapshot().id;
@@ -28,6 +29,8 @@ export async function runPlanLifecycle(scope: LifecycleScope, initial: Lifecycle
     stopped: why !== "result" || !result || !["confirmed", "complete"].includes(result.state), uncertain, reason: why });
   try {
     snapshot = await getPlanLifecycle(fixedScope, owner);
+    const initialRemoval = intent.action === "apply_change"
+      ? snapshot.changes.find(row => row.kind === "removed" && row.key === intent.key && !!row.order_uid) : undefined;
     for (let step = 0; step < 50; step += 1) {
       const fence = lifecycleFence(fixedScope, intent);
       if (intent.action !== "recheck" && attempts.has(fence)) return finish("fenced", true);
@@ -45,12 +48,14 @@ export async function runPlanLifecycle(scope: LifecycleScope, initial: Lifecycle
       admitted = false;
       const closeRejected = result.state === "rejected" && result.code === "close_rejected"
         && result.warnings?.includes("previous_close_failed");
-      if (!result.more || intent.action !== "shift" || (result.state !== "confirmed" && !closeRejected)) {
-        snapshot = await getPlanLifecycle(fixedScope, owner);
-        return finish("result", result.state === "uncertain");
-      }
+      const continueShift = intent.action === "shift" && (result.state === "confirmed" || closeRejected);
+      const continueRemoval = initialRemoval && result.state === "confirmed";
       snapshot = await getPlanLifecycle(fixedScope, owner);
-      const next = snapshot.shift.machines.find(row => row.machine_name === intent.machine_name);
+      if (!result.more || (!continueShift && !continueRemoval)) return finish("result", result.state === "uncertain");
+      const next = continueShift
+        ? snapshot.shift.machines.find(row => row.machine_name === intent.machine_name)
+        : initialRemoval && snapshot.changes.find(row => row.kind === "removed" && row.order_uid === initialRemoval.order_uid
+          && row.machine_name === initialRemoval.machine_name && row.part_no === initialRemoval.part_no);
       if (!next) return finish("unavailable");
       if (next.key === intent.key) return finish("unchanged_key");
       intent.key = next.key;

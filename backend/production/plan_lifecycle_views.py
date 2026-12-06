@@ -1,9 +1,10 @@
 """DB-only tracking GET; explicit, bounded lifecycle commands on POST."""
-from datetime import date
+from datetime import date, time, timedelta
 from decimal import Decimal
 from uuid import UUID
 
 from django.conf import settings
+from django.utils import timezone
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -13,12 +14,14 @@ from .models import PlanOrderAction, PlanWorkOrder, ProductionPlan
 from .permissions import user_can_edit_plan, user_can_view_plan
 from .plan_daily_orders import machine_allowed, pilot_machines
 from .plan_lifecycle import (PENDING, MAX_SCOPE, approve_finish, auto_start_enabled, business_date,
-    can_approve_finish, desired_intent, execute_order_action, finish_approval_key, orders_for,
-    prior_order_query, recheck_action, same_target, shift_key_data, shift_step)
+    can_approve_finish, change_day_allowed, desired_intent, execute_order_action, finish_approval_key,
+    next_day_changes_enabled, orders_for, prior_order_query, recheck_action, same_target, shift_key_data, shift_step)
+from .plan_lifecycle_changes import approve_removed, can_approve_removed, removed_approval_key, removed_step
+from .plan_lifecycle_transport import PlanLifecycleTransport
 from .plan_lifecycle_report_sync import late_report_order_ids, report_sync_ready_order_ids
 from .plan_lifecycle_tracking import read_tracking_rows
 from .plan_service_transport import PlanMesServiceTransport, dispatch_service_batch, writes_enabled
-from .plan_workflow import WorkflowConflict, digest, prepare, preview, snapshot, text
+from .plan_workflow import SHANGHAI, WorkflowConflict, digest, prepare, preview, snapshot, text
 from .plan_workflow_read_context import PlanWorkflowReadContext
 from .plan_workflow_transport import PlanTransportError
 
@@ -37,6 +40,84 @@ def _action_key(order, actions, plans):
     return digest({'order': str(order.pk), 'version': order.version,
         'plans': [(str(plan.work_uid), plan.work_version) for plan in plans if str(plan.work_uid) in order.members],
         'actions': [(str(action.pk), action.state, action.updated_at.isoformat()) for action in actions]})
+
+
+def _start_recovery(plan, orders):
+    if plan is None:
+        return None
+    matching = [order for order in orders if str(plan.work_uid) in order.members
+                and order.approved_snapshot.get('sequence') == plan.sequence]
+    slot = [order for order in orders if order.approved_snapshot.get('sequence') == plan.sequence]
+    if any(order.mes_id and same_target(plan, order.approved_snapshot)
+           and order.approved_snapshot.get('versions', {}).get(str(plan.work_uid)) == plan.work_version
+           for order in matching):
+        return None
+    if any(order.mes_id for order in slot + matching):
+        return 'plan_changed'
+    return None
+
+
+def _next_day_preparation(day, plan_type, selected_context, selected_orders, *, now=None):
+    now = (now or timezone.now()).astimezone(SHANGHAI)
+    current = business_date(now)
+    tomorrow = current + timedelta(days=1)
+    if day not in (current, tomorrow):
+        return None
+    cutoff = getattr(settings, 'MES_NEXT_DAY_PREPARATION_WARN_AT', '07:30')
+    try:
+        warn_at = time.fromisoformat(cutoff)
+        if warn_at.tzinfo is not None or warn_at >= time(8):
+            raise ValueError
+    except (ValueError, TypeError):
+        warn_at = time(7, 30)
+    context = selected_context if day == tomorrow else PlanWorkflowReadContext(tomorrow, tomorrow, plan_type)
+    orders = selected_orders if day == tomorrow else orders_for(tomorrow, plan_type)
+    machines = {}
+    by_machine = {}
+    for order in orders:
+        by_machine.setdefault(order.approved_snapshot['machine_name'], []).append(order)
+    for plan in sorted(context.plans, key=lambda row: (row.machine_name, row.sequence, row.pk)):
+        machines.setdefault(plan.machine_name, plan)
+    rows = []
+    for machine, plan in machines.items():
+        related = by_machine.get(machine, [])
+        candidates = [order for order in related if str(plan.work_uid) in order.members
+                      and same_target(plan, order.approved_snapshot)]
+        order = max(candidates, key=lambda item: (item.created_at, str(item.pk)), default=None)
+        material = context.approval(plan) is not None
+        created = bool(order and order.mes_id)
+        dispatched = bool(created and order.dispatch_state == 'confirmed')
+        recovery = _start_recovery(plan, related)
+        rows.append({'machine_name': machine, 'sequence': plan.sequence, 'part_no': plan.part_no,
+            'work_order_code': order.code if order else None, 'material_confirmed': material,
+            'order_created': created, 'dispatch_confirmed': dispatched,
+            'warning': now.date() == tomorrow and now.time() >= warn_at and (not dispatched or not material or bool(recovery)),
+            'recovery_code': recovery})
+    return {'business_date': tomorrow.isoformat(), 'warning_after': warn_at.strftime('%H:%M'), 'rows': rows}
+
+
+def _next_day_replace_guard(day, plan_type, group, actor_id):
+    if day == business_date():
+        return
+    if not change_day_allowed(day):
+        raise WorkflowConflict('current_business_date_required')
+    base_code = group['daily_code']
+    # A generated replacement suffix belongs to the same physical slot.
+    prefix = base_code.rsplit('-R', 1)[0] if base_code.rsplit('-R', 1)[-1].isdigit() else base_code
+    for old in orders_for(day, plan_type):
+        same_slot = old.code == prefix or old.code.startswith(prefix + '-R')
+        if not (same_slot or set(old.members) & set(group['members'])):
+            continue
+        if not old.mes_id and not old.requests.filter(attempt__gt=0).exists():
+            continue
+        if not old.mes_id:
+            raise WorkflowConflict('lifecycle_readback_required')
+        transport = PlanLifecycleTransport(actor_id=actor_id)
+        core = transport.read_core(old)
+        targets = transport.read_finalize_tasks(old)
+        if (not core.get('schedule_matches') or core.get('order_status') != 5 or not core.get('all_outputs_zero_report')
+                or any(row['task_status'] != 5 for row in targets)):
+            raise WorkflowConflict('next_day_task_not_pending')
 
 
 def tracking_payload(day, plan_type, user):
@@ -64,6 +145,7 @@ def tracking_payload(day, plan_type, user):
     write_enabled = writes_enabled() and bool(pilot_machines())
     task_enabled = getattr(settings, 'MES_TASK_ACTIONS_ENABLED', False) is True
     current = day == business_date()
+    can_change_day = change_day_allowed(day)
     late = late_report_order_ids(orders + previous)
     synced = report_sync_ready_order_ids(previous)
     backlog = []
@@ -113,28 +195,39 @@ def tracking_payload(day, plan_type, user):
         blockers = []
         if matching is None and order.mes_id:
             kind = 'removed'
-            if row['reported_quantity'] is not None and Decimal(row['reported_quantity']) > 0:
-                blockers.append('reported_removed_order')
+            if not current and (row['stage'] in ('started', 'finished')
+                                or row['reported_quantity'] is not None and Decimal(row['reported_quantity']) > 0):
+                blockers.append('next_day_task_not_pending')
         elif matching is not None and order.mes_id and Decimal(snapshot(matching)['planned_quantity']) != Decimal(order.approved_snapshot['quantity']):
             kind = 'quantity'
             if context.approval(matching) is None:
                 blockers.append('material_confirmation')
         if kind:
-            if pending:
+            if pending and (kind != 'removed' or pending.state in PENDING):
                 blockers.append('lifecycle_readback_required')
             if kind == 'removed' and not task_enabled:
                 blockers.append('task_actions_disabled')
-            if not current:
+            if not can_change_day:
                 blockers.append('current_business_date_required')
             if not write_enabled or not machine_allowed(row['machine_name']):
                 blockers.append('pilot_disabled')
             if kind == 'removed' and row['stage'] in ('closed', 'complete'):
                 continue
+            review = None
+            if kind == 'removed' and current and editable and not blockers:
+                approval = next((item for item in history if can_approve_removed(item, history)), None)
+                if approval:
+                    target = approval.intent.get('task') or {}
+                    review = {'action_uid': str(approval.pk), 'key': removed_approval_key(approval),
+                        'task_code': target.get('task_code') or order.code, 'reason_code': 'reported_removed_order',
+                        'reported_quantity': approval.evidence.get('after', {}).get('reported_quantity')}
+                    blockers.append('reported_removed_order')
             changes.append({'key': digest({'order': key, 'kind': kind}), 'kind': kind,
                 'order_uid': str(order.pk), 'plan_uid': str(matching.work_uid) if matching else None,
                 'expected_versions': {str(matching.work_uid): matching.work_version} if matching else {},
                 'machine_name': row['machine_name'], 'part_no': row['part_no'],
-                'can_execute': editable and not blockers, 'blockers': blockers})
+                'can_execute': editable and not blockers, 'blockers': blockers, 'review': review,
+                'action_uid': row['action_uid'], 'can_recheck': row['can_recheck']})
     for plan in plans:
         candidates = [order for order in orders if str(plan.work_uid) in order.members and same_target(plan, order.approved_snapshot)]
         if candidates:
@@ -148,7 +241,7 @@ def tracking_payload(day, plan_type, user):
             'first_qc': None, 'patrol': None, 'warnings': list(group['blockers']), 'observed_at': None,
             'can_start': False, 'start_key': '', 'can_recheck': False, 'action_uid': None})
         blockers = list(group['blockers'])
-        if not current:
+        if not can_change_day:
             blockers.append('current_business_date_required')
         if not write_enabled or not machine_allowed(plan.machine_name):
             blockers.append('pilot_disabled')
@@ -175,14 +268,19 @@ def tracking_payload(day, plan_type, user):
         else:
             machine_ids = {order.pk for order in machine_orders}
             machine_actions = [action for action in actions if action.order_id in machine_ids]
-        shift_machines.append({'machine_name': machine, 'key': shift_key_data(machine_orders,
-            [plan for plan in plans if plan.machine_name == machine], machine_actions),
-            'can_execute': editable and not blockers, 'blockers': blockers})
+        machine_plans = [plan for plan in plans if plan.machine_name == machine]
+        first = min(machine_plans, key=lambda plan: (plan.sequence, plan.pk), default=None)
+        shift_machines.append({'machine_name': machine, 'key': shift_key_data(machine_orders, machine_plans, machine_actions),
+            'can_execute': editable and not blockers, 'blockers': blockers,
+            'start_recovery_code': _start_recovery(first, [order for order in orders
+                if order.approved_snapshot['machine_name'] == machine]) if current else None})
     return {'business_date': day.isoformat(), 'current_business_date': business_date().isoformat(),
         'can_operate': editable, 'write_enabled': write_enabled, 'task_actions_enabled': task_enabled,
         'automation_enabled': getattr(settings, 'MES_SHIFT_AUTOMATION_ENABLED', False) is True,
         'rows': sorted(rows, key=lambda row: (row['machine_name'], row['sequence'], row['uid'])),
         'auto_start_enabled': auto_start_enabled(),
+        'next_day_changes_enabled': next_day_changes_enabled(),
+        'next_day_preparation': _next_day_preparation(day, plan_type, context, orders),
         'shift': {'machines': shift_machines}, 'changes': changes,
         'backlog': {'count': backlog_count, 'oldest_date': backlog[0]['business_date'] if backlog else None,
                     'rows': backlog, 'truncated': backlog_count > len(backlog)}}
@@ -201,8 +299,7 @@ def apply_change(day, plan_type, key, actor, reason):
                 raise WorkflowConflict('plan_changed')
             return execute_order_action(order, 'update_quantity', actor.pk, reason,
                 context={'date': day.isoformat(), 'mode': 'quantity'}, wanted=wanted)
-        return execute_order_action(order, 'close', actor.pk, reason,
-            context={'date': day.isoformat(), 'mode': 'removed'})
+        return removed_step(order, day, actor.pk, reason)
     groups = preview(day, day, plan_type)
     group = next((group for group in groups if group['members'] == [item['plan_uid']]), None)
     if group is None:
@@ -210,6 +307,11 @@ def apply_change(day, plan_type, key, actor, reason):
     uid = item['plan_uid']
     if digest({'plan': uid, 'version': group['versions'][uid], 'preview': group['key']}) != key:
         raise WorkflowConflict('plan_changed')
+    try:
+        _next_day_replace_guard(day, plan_type, group, actor.pk)
+    except (PlanTransportError, WorkflowConflict) as error:
+        code = error.code if isinstance(error, PlanTransportError) else str(error.detail)
+        return {'state': 'blocked', 'code': code, 'action_uid': None, 'more': False}
     rows = prepare(day, day, plan_type, [group['key']], actor)
     if len(rows) != 1 or not rows[0].get('uid') or rows[0].get('blockers'):
         return {'state': 'blocked', 'code': 'material_confirmation', 'action_uid': None, 'more': False}
@@ -255,19 +357,20 @@ class PlanLifecycleView(APIView):
                 raise WorkflowConflict('Action is outside the selected date.') from None
             return Response(recheck_action(record, request.user.pk))
         reason = text(request.data.get('reason'), 500)
-        if day != business_date():
+        if day != business_date() and not (action == 'apply_change' and change_day_allowed(day)):
             raise WorkflowConflict('current_business_date_required')
         if action == 'shift':
             return Response(shift_step(day, plan_type, text(request.data.get('machine_name')),
                 request.data.get('key'), request.user.pk, reason))
-        if action == 'approve_finish':
+        if action in ('approve_finish', 'approve_removed'):
             try:
                 record = PlanOrderAction.objects.select_related('order').get(
                     pk=UUID(request.data.get('action_uid', '')), order__plan_type=plan_type)
             except (ValueError, TypeError, AttributeError, PlanOrderAction.DoesNotExist):
                 raise WorkflowConflict('plan_changed') from None
-            return Response(approve_finish(record, request.data.get('order_uid'), day,
-                                           request.data.get('key'), request.user.pk, reason))
+            approve = approve_removed if action == 'approve_removed' else approve_finish
+            return Response(approve(record, request.data.get('order_uid'), day,
+                                    request.data.get('key'), request.user.pk, reason))
         if action == 'apply_change':
             return Response(apply_change(day, plan_type, request.data.get('key'), request.user, reason))
         if action == 'start':

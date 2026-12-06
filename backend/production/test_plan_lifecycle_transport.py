@@ -1,13 +1,16 @@
 """Exact public MES shapes exercised through a wholly synthetic transport."""
 from copy import deepcopy
 from decimal import Decimal
+from unittest.mock import patch
 
 from django.test import TransactionTestCase, override_settings
 from requests.exceptions import Timeout
 
 from .mes_execution_contract import parse_json_exact
+from .models import PlanOrderAction
+from .plan_lifecycle import execute_order_action, recheck_action
 from .plan_lifecycle_transport import PlanLifecycleTransport
-from .plan_workflow import WorkflowConflict
+from .plan_workflow import WorkflowConflict, digest
 from .plan_workflow_transport import PlanTransportError
 from .test_plan_service_transport import (
     APP_TOKEN, ORIGIN, ROUTE_BASE, WORK_ID, PlanServiceFixture, synthetic_response,
@@ -192,6 +195,92 @@ class PlanLifecycleTransportTests(PlanServiceFixture, TransactionTestCase):
                               ('reported_quantity', '10.125'), ('inbound_quantity', '9.125')]:
             self.assertEqual(Decimal(str(result[key])), Decimal(expected))
         self.assertFalse(result['all_outputs_zero_report'])
+
+    def test_update_confirmation_checks_the_bound_task_amount_after_the_order_amount(self):
+        self.outputs[0]['plannedAmount'] = self.amount('1200.125')
+        for task_amount, verification, warnings in (
+            ('1200.1250', 'matched', []),
+            ('1000.125', 'mismatch', ['task_quantity_not_updated']),
+        ):
+            with self.subTest(verification=verification):
+                self.task_rows[0]['progressReportOpenVO']['plannedAmount']['amount'] = Decimal(task_amount)
+                self.calls.clear()
+                result = self.service().read_core(self.order, quantity_readback='1200.125')
+                self.assertEqual(result['planned_quantity'], '1200.125')
+                self.assertEqual(Decimal(result['task_planned_quantity']), Decimal(task_amount))
+                self.assertEqual(result['task_quantity_verification'], verification)
+                self.assertEqual(result['task_quantity_source'], 'bound_task_list')
+                self.assertEqual(result['warnings'], warnings)
+                self.assertEqual(self.paths(), [BASE, OUTPUT, TASK, TASK_LIST])
+                self.assertEqual(self.calls[-1]['payload'], {'page': 1, 'size': 25,
+                    'workOrderIdList': [int(WORK_ID)], 'taskIdList': [int(TASK_ID)]})
+
+    def test_update_confirmation_skips_task_read_when_order_quantity_is_not_observed(self):
+        result = self.service().read_core(self.order, quantity_readback='1200.125')
+        self.assertEqual(result['planned_quantity'], '1000')
+        self.assertNotIn('task_quantity_verification', result)
+        self.assertEqual(self.paths(), [BASE, OUTPUT])
+
+    def test_update_confirmation_preserves_independent_order_read_when_task_is_unverified(self):
+        self.outputs[0]['plannedAmount'] = self.amount('1200.125')
+        initial_detail, initial_rows = deepcopy(self.task_detail), deepcopy(self.task_rows)
+        for failure in ('detail_denied', 'foreign_material', 'missing_amount', 'wrong_unit'):
+            with self.subTest(failure=failure):
+                self.task_detail, self.task_rows = deepcopy(initial_detail), deepcopy(initial_rows)
+                self.response_overrides.clear()
+                progress = self.task_rows[0]['progressReportOpenVO']
+                if failure == 'detail_denied':
+                    self.response_overrides[TASK] = synthetic_response({'code': 3500060})
+                elif failure == 'foreign_material':
+                    progress['materialInfo']['baseInfo']['code'] = 'OTHER-PART'
+                elif failure == 'missing_amount':
+                    del progress['plannedAmount']
+                else:
+                    progress['plannedAmount']['unit']['id'] = self.unit_id + 1
+                result = self.service().read_core(self.order, quantity_readback='1200.125')
+                self.assertEqual(result['planned_quantity'], '1200.125')
+                self.assertIsNone(result['task_planned_quantity'])
+                self.assertEqual(result['task_quantity_verification'], 'unverified')
+                self.assertEqual(result['warnings'], ['task_quantity_unverified'])
+                self.assertNotIn('task_quantity_source', result)
+
+    def test_read_only_quantity_recheck_records_mismatch_without_resending(self):
+        self.outputs[0]['plannedAmount'] = self.amount('1200.125')
+        record = PlanOrderAction.objects.create(
+            order=self.order, kind='update_quantity', business_date=self.plan.plan_date,
+            actor=self.user, state='uncertain', attempt=1, dedupe_key='synthetic-quantity-recheck',
+            intent={'order_version': self.order.version, 'order_digest': digest(self.order.approved_snapshot),
+                    'wanted': {**self.order.approved_snapshot, 'quantity': '1200.125'}},
+            evidence={'reservation': 'synthetic', 'code': 'lifecycle_readback_required'},
+        )
+        result = recheck_action(record, self.user.pk, transport_factory=lambda **_: self.service())
+        record.refresh_from_db()
+        self.assertEqual(result['state'], 'confirmed')
+        self.assertEqual(result['warnings'], ['task_quantity_not_updated'])
+        self.assertEqual(record.evidence['after']['task_planned_quantity'], '1000')
+        self.assertEqual(record.evidence['after']['task_quantity_verification'], 'mismatch')
+        self.assertEqual(record.order.approved_snapshot['quantity'], '1200.125')
+        self.assertEqual(self.paths(), [BASE, OUTPUT, TASK, TASK_LIST])
+
+    def test_quantity_write_confirms_order_and_records_task_plan_without_redispatch(self):
+        def sender(url, **kwargs):
+            response = self.sender(url, **kwargs)
+            if url.endswith(UPDATE):
+                self.outputs[0]['plannedAmount'] = self.amount('1200.125')
+            return response
+
+        day = self.plan.plan_date
+        with patch('production.plan_lifecycle.business_date', return_value=day):
+            result = execute_order_action(self.order, 'update_quantity', self.user.pk, 'SYNTHETIC quantity change',
+                context={'date': day.isoformat(), 'mode': 'quantity'},
+                wanted={**self.order.approved_snapshot, 'quantity': '1200.125'},
+                transport_factory=lambda **_: self.service(sender=sender))
+        action = PlanOrderAction.objects.get(pk=result['action_uid'])
+        self.assertEqual((result['state'], action.attempt), ('confirmed', 1))
+        self.assertEqual(result['warnings'], ['task_quantity_not_updated'])
+        self.assertEqual(action.evidence['after']['task_planned_quantity'], '1000')
+        self.assertEqual(action.evidence['after']['task_quantity_verification'], 'mismatch')
+        self.assertEqual(self.paths(), [BASE, OUTPUT, TASK, TASK_LIST, UPDATE, BASE, OUTPUT, TASK, TASK_LIST])
 
     def task_history(self, statuses):
         return [{**deepcopy(self.task_rows[0]), 'taskId': int(TASK_ID) + index,

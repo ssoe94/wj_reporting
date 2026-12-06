@@ -11,6 +11,7 @@ from django.test import SimpleTestCase, TransactionTestCase, override_settings
 from .models import PlanMesRequest, PlanOrderAction, PlanWorkOrder, PlanWorkflowLock, ProductionPlan
 from .plan_lifecycle import (approve_finish, business_date, finish_approval_key, desired_intent, execute_order_action, recheck_action,
                              run_automatic_shift, shift_key, shift_step)
+from .plan_lifecycle_changes import approve_removed, removed_approval_key, removed_step
 from .plan_workflow import (WorkflowConflict, approve_materials, lock_type, prepare, preview,
                             replace_uploaded_plans, retire, snapshot, _record)
 from .plan_workflow_transport import PlanTransportError
@@ -94,7 +95,7 @@ class DailyLifecycleTests(TransactionTestCase):
         self.factory_calls.append(actor_id)
         owner = self
         class Transport:
-            def read_core(self, order):
+            def read_core(self, order, *, quantity_readback=None):
                 owner.assertFalse(connection.in_atomic_block)
                 owner.calls.append(('read_core', order.pk))
                 if owner.read_error and (not owner.read_error_after_write or owner.writes()):
@@ -634,6 +635,131 @@ class DailyLifecycleTests(TransactionTestCase):
         result = self.execute(order, 'update_quantity', wanted=desired_intent(order))
         self.assertEqual((result['state'], result['code']), ('blocked', 'below_produced_or_inbound'))
         self.assertEqual(self.writes(), [])
+
+    def remove_plan(self, order):
+        with transaction.atomic():
+            lock_type('injection')
+            retire(self.plans[order.pk], self.user)
+            self.plans[order.pk].delete()
+
+    def remove_step(self, order, day=DAY):
+        return removed_step(order, day, self.user.pk, 'SYNTHETIC removal', transport_factory=self.factory)
+
+    def approve_removal(self, order, result, *, key=None):
+        source = PlanOrderAction.objects.get(pk=result['action_uid'])
+        return approve_removed(source, order.pk, DAY, key or removed_approval_key(source),
+            self.user.pk, 'SYNTHETIC positive report reviewed', transport_factory=self.factory)
+
+    def test_removed_zero_report_follows_all_active_states_before_close(self):
+        for sequence, (state, expected) in enumerate([
+            (1, ['cancel', 'close']), (2, ['force_finish', 'close']), (3, ['resume', 'force_finish', 'close'])
+        ], 1):
+            order = self.make_order(sequence=sequence)
+            self.remove_plan(order)
+            self.cores[order.pk]['task_status'] = state
+            self.report_ready.return_value = 'report_sync_pending'
+            before = len(self.writes())
+            for index, action in enumerate(expected):
+                with self.subTest(task_status=state, action=action):
+                    result = self.remove_step(order)
+                    self.assertEqual(result['state'], 'confirmed')
+                    self.assertEqual(result['more'], index < len(expected) - 1)
+            sent = self.writes()[before:]
+            self.assertEqual([item[1] for item in sent], expected)
+            self.assertTrue(all(item[3]['forceFinish'] is True for item in sent if item[1] == 'force_finish'))
+
+    def test_removed_paused_task_requires_successful_resume_before_finishing_or_closing(self):
+        order = self.make_order()
+        self.remove_plan(order)
+        self.cores[order.pk]['task_status'] = 3
+        self.unverified_resume = True
+        self.assertEqual(self.remove_step(order)['state'], 'uncertain')
+        self.assertEqual(self.remove_step(order)['state'], 'uncertain')
+        self.assertEqual([row[1] for row in self.writes()], ['resume'])
+
+    def test_removed_positive_report_requires_bound_approval_and_then_closes(self):
+        order = self.make_order()
+        self.remove_plan(order)
+        self.cores[order.pk].update(task_status=3, reported_quantity='12.5', all_outputs_zero_report=False)
+        reviewed = self.remove_step(order)
+        self.assertEqual((reviewed['state'], reviewed['code']), ('review', 'reported_removed_order'))
+        self.assertFalse(self.writes())
+        old_key = removed_approval_key(PlanOrderAction.objects.get(pk=reviewed['action_uid']))
+        self.assertEqual(self.approve_removal(order, reviewed, key=old_key)['code'], 'resumed')
+        with self.assertRaises(WorkflowConflict):
+            self.approve_removal(order, reviewed, key=old_key)
+        self.assertEqual(self.approve_removal(order, reviewed)['code'], 'approved_force_finished')
+        with self.assertRaises(WorkflowConflict):
+            self.approve_removal(order, reviewed)
+        self.assertEqual(self.remove_step(order)['state'], 'confirmed')
+        self.assertEqual([row[1] for row in self.writes()], ['resume', 'force_finish', 'close'])
+
+    def test_removed_review_rejects_changed_report_quantity_and_guards_finished_order(self):
+        order = self.make_order()
+        self.remove_plan(order)
+        self.cores[order.pk].update(task_status=4, reported_quantity='12.5', all_outputs_zero_report=False)
+        reviewed = self.remove_step(order)
+        self.assertEqual(reviewed['state'], 'review')
+        self.cores[order.pk]['reported_quantity'] = '13'
+        self.assertEqual(self.approve_removal(order, reviewed)['code'], 'report_quantity_changed')
+        self.assertFalse(self.writes())
+        refreshed = self.remove_step(order)
+        self.assertEqual(self.approve_removal(order, refreshed)['state'], 'confirmed')
+        self.assertEqual([row[1] for row in self.writes()], ['close'])
+
+    def test_next_day_removed_needs_opt_in_and_only_zero_waiting_tasks(self):
+        tomorrow = DAY + timedelta(days=1)
+        order = self.make_order(day=9)
+        self.remove_plan(order)
+        with self.assertRaises(WorkflowConflict):
+            self.remove_step(order, tomorrow)
+        self.assertFalse(self.calls)
+        with override_settings(MES_NEXT_DAY_CHANGES_ENABLED=True):
+            for state, quantity in ((2, '0'), (3, '0'), (1, '5')):
+                self.cores[order.pk].update(task_status=state, reported_quantity=quantity)
+                self.assertEqual(self.remove_step(order, tomorrow)['code'], 'next_day_task_not_pending')
+            self.assertFalse(self.writes())
+            self.cores[order.pk].update(task_status=1, reported_quantity='0')
+            self.assertEqual(self.remove_step(order, tomorrow)['code'], 'cancelled')
+            self.assertEqual(self.remove_step(order, tomorrow)['state'], 'confirmed')
+        self.assertEqual([row[1] for row in self.writes()], ['cancel', 'close'])
+
+    def test_next_day_quantity_needs_opt_in_and_no_started_sibling(self):
+        order = self.make_order(day=9)
+        self.change_quantity(order, 1500)
+        with self.assertRaises(WorkflowConflict):
+            desired_intent(order)
+        context = {'date': (DAY + timedelta(days=1)).isoformat(), 'mode': 'quantity'}
+        with override_settings(MES_NEXT_DAY_CHANGES_ENABLED=True):
+            wanted = desired_intent(order)
+            self.extra_task_states[order.pk] = [2]
+            self.assertEqual(self.execute(order, 'update_quantity', context=context, wanted=wanted)['code'],
+                             'next_day_task_not_pending')
+            self.assertFalse(self.writes())
+            self.extra_task_states.clear()
+            self.assertEqual(self.execute(order, 'update_quantity', context=context, wanted=wanted)['state'], 'confirmed')
+        self.assertEqual([row[1] for row in self.writes()], ['update_quantity'])
+
+    def test_next_day_create_and_replacement_cannot_bypass_previous_order_guard(self):
+        from .plan_lifecycle_views import _next_day_replace_guard
+        order = self.make_order(day=9)
+        tomorrow = DAY + timedelta(days=1)
+        group = {'daily_code': order.code + '-R2', 'members': order.members}
+        with self.assertRaises(WorkflowConflict):
+            _next_day_replace_guard(tomorrow, 'injection', group, self.user.pk)
+        self.assertFalse(self.calls)
+        with override_settings(MES_NEXT_DAY_CHANGES_ENABLED=True), patch(
+                'production.plan_lifecycle_views.PlanLifecycleTransport', side_effect=self.factory) as transport:
+            _next_day_replace_guard(tomorrow, 'injection',
+                {'daily_code': 'SYNTHETIC-NEW-SLOT', 'members': []}, self.user.pk)
+            transport.assert_not_called()
+            for state, task in ((3, 1), (3, 2), (5, 4)):
+                self.cores[order.pk].update(order_status=state, task_status=task)
+                with self.assertRaisesRegex(WorkflowConflict, 'next_day_task_not_pending'):
+                    _next_day_replace_guard(tomorrow, 'injection', group, self.user.pk)
+            self.cores[order.pk].update(order_status=5, task_status=5)
+            _next_day_replace_guard(tomorrow, 'injection', group, self.user.pk)
+        self.assertFalse(self.writes())
 
     def test_removed_order_with_reports_is_blocked_and_never_closed(self):
         order = self.make_order()

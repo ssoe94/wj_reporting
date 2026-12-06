@@ -193,7 +193,7 @@ class PlanLifecycleViewTests(PlanServiceFixture, TransactionTestCase):
                 self.assertIn(warning, row['warnings'])
                 self.assertNotIn(row['stage'], ('closed', 'complete'))
 
-    def test_removed_plan_close_api_blocks_waiting_secondary_task_before_writer(self):
+    def test_removed_plan_api_still_rechecks_all_tasks_before_close(self):
         with transaction.atomic():
             lock_type('injection')
             retire(self.plan, self.user)
@@ -208,15 +208,45 @@ class PlanLifecycleViewTests(PlanServiceFixture, TransactionTestCase):
             'unfinished_task_count': 0, 'warnings': ['waiting_tasks_block_close']}
         with patch('production.plan_lifecycle_transport.PlanLifecycleTransport.read_core',
                    return_value=core) as read_core, \
+                patch('production.plan_lifecycle_transport.PlanLifecycleTransport.read_finalize_tasks',
+                      return_value=[{'task_status': 4}]), \
                 patch('production.plan_lifecycle_transport.PlanLifecycleTransport.read_close_state',
                       return_value=closure) as read_close:
             response = self.post('apply_change', key=change['key'])
         self.assertEqual(response.status_code, 200, response.data)
         self.assertEqual((response.data['state'], response.data['code']), ('blocked', 'waiting_tasks_block_close'))
-        read_core.assert_called_once()
+        self.assertEqual(read_core.call_count, 2)
         read_close.assert_called_once()
         self.assertEqual(read_close.call_args.args[0].pk, self.order.pk)
         self.assertEqual(PlanOrderAction.objects.get(pk=response.data['action_uid']).attempt, 0)
+
+    def test_next_day_preparation_uses_first_sequence_and_configured_warning_clock(self):
+        first = new_plan(day=9, machine='imm01', sequence=1, actor=self.user)
+        new_plan(day=9, machine='imm01', sequence=2, actor=self.user)
+        local = ZoneInfo('Asia/Shanghai')
+        for minute, warning in ((29, False), (30, True)):
+            with self.subTest(warning=warning), patch(
+                    'production.plan_lifecycle_views.timezone.now',
+                    return_value=datetime(2026, 10, 9, 7, minute, tzinfo=local)):
+                response = self.get_rows()
+                self.assertEqual(response.status_code, 200, response.data)
+                block = response.data['next_day_preparation']
+                self.assertEqual(block['business_date'], '2026-10-09')
+                self.assertEqual(block['warning_after'], '07:30')
+                row = block['rows'][0]
+                self.assertEqual((row['sequence'], row['part_no']), (1, first.part_no))
+                self.assertEqual(row['warning'], warning)
+                self.assertFalse(row['material_confirmed'])
+        with override_settings(MES_NEXT_DAY_PREPARATION_WARN_AT='07:45'), patch(
+                'production.plan_lifecycle_views.timezone.now',
+                return_value=datetime(2026, 10, 9, 7, 40, tzinfo=local)):
+            self.assertFalse(self.get_rows().data['next_day_preparation']['rows'][0]['warning'])
+
+    def test_shift_row_exposes_recovery_for_stale_first_order(self):
+        self.order.approved_snapshot['versions'][str(self.plan.work_uid)] = self.plan.work_version + 1
+        self.order.save(update_fields=['approved_snapshot'])
+        response = self.get_rows()
+        self.assertEqual(response.data['shift']['machines'][0]['start_recovery_code'], 'plan_changed')
 
     def test_stale_start_key_rejects_after_order_version_changed(self):
         row = self.row(self.get_rows())

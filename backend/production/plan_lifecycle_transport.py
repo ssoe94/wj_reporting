@@ -169,7 +169,7 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
                     raise PlanCloseRejected(entry.get('failedReason'))
         return ack
 
-    def read_core(self, order, *, tracking=False):
+    def read_core(self, order, *, tracking=False, quantity_readback=None):
         intent, expected = order.approved_snapshot, order.dispatch_evidence
         if intent.get('daily_order') is not True or not order.mes_id:
             _fail()
@@ -223,42 +223,83 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
                     if getattr(error, 'code', '') == 'permission_required':
                         result['warnings'].append('permission_required')
                 return result
-            if not expected.get('task_code'):
+            if quantity_readback is not None:
+                # A task read cannot make an independently confirmed order
+                # quantity uncertain; record it as a separate observation.
+                if schedule_matches and quantities['planned_quantity'] is not None and (
+                        Decimal(quantities['planned_quantity']) == Decimal(quantity_readback)):
+                    self._check_task_quantity_after_update(order, result)
                 return result
-            task = self._post(TASK_PATH, {'taskCode': expected['task_code']}).get('data')
-            if (not isinstance(task, dict) or task.get('taskCode') != expected['task_code']
-                    or _id(task['relatedWorkOrderId']) != order.mes_id
-                    or task.get('relatedWorkOrderCode') != order.code
-                    or task.get('relatedProcessCode') != setup['process_code']
-                    or task.get('relatedProcessNum') != setup['process_num']
-                    or task['workOrderMainOutputMaterial'].get('code') != intent['part_no']
-                    or _id(task['workOrderMainOutputMaterial']['id']) != material_id
-                    or _status(task.get('taskStatus')) not in (1, 2, 3, 4, 5)):
-                _fail()
-            equipments = task.get('equipments')
-            if (not isinstance(equipments, list) or len(equipments) != 1
-                    or _id(equipments[0]['id']) != expected['resource_id']
-                    or equipments[0].get('code') not in (None, expected['resource_code'])
-                    or expected['resource_code'] != intent['machine_name']):
-                _fail()
-            task_id = _id(task['taskId'])
-            if expected.get('task_id') not in (None, task_id):
-                _fail()
-            task_rows, total = _page(self._post(TASK_LIST_PATH, {'workOrderIdList': [mes_id(order.mes_id)],
-                'taskIdList': [mes_id(task_id)], 'page': 1, 'size': 25}), 1)
-            if (total != 1 or _id(task_rows[0]['taskId']) != task_id
-                    or task_rows[0].get('taskCode') != expected['task_code']
-                    or _id(task_rows[0]['workOrderId']) != order.mes_id
-                    or task_rows[0].get('workOrderCode') != order.code):
-                _fail()
-            task_quantity = _amount((task_rows[0].get('progressReportOpenVO') or {}).get('plannedAmount'), unit_id, nested_unit=True)
-            result.update(task_status=_status(task['taskStatus']), task_id=task_id,
-                task_code=task['taskCode'], task_planned_quantity=task_quantity)
-            if task_quantity is None or quantities['planned_quantity'] is None or Decimal(task_quantity) != Decimal(quantities['planned_quantity']):
+            if expected.get('task_code'):
+                self._read_primary_task(order, result)
+            task_quantity = result['task_planned_quantity']
+            if expected.get('task_code') and (task_quantity is None or quantities['planned_quantity'] is None
+                    or Decimal(task_quantity) != Decimal(quantities['planned_quantity'])):
                 result['warnings'].append('task_quantity_mismatch')
             return result
         except (KeyError, ValueError, TypeError, IndexError, InvalidOperation):
             _fail()
+
+    def _read_primary_task(self, order, result, *, verify_quantity=False):
+        intent, expected = order.approved_snapshot, order.dispatch_evidence
+        setup, unit_id, material_id = intent['setup'], result['unit_id'], result['material_id']
+        task = self._post(TASK_PATH, {'taskCode': expected['task_code']}).get('data')
+        if (not isinstance(task, dict) or task.get('taskCode') != expected['task_code']
+                or _id(task['relatedWorkOrderId']) != order.mes_id
+                or task.get('relatedWorkOrderCode') != order.code
+                or task.get('relatedProcessCode') != setup['process_code']
+                or task.get('relatedProcessNum') != setup['process_num']
+                or task['workOrderMainOutputMaterial'].get('code') != intent['part_no']
+                or _id(task['workOrderMainOutputMaterial']['id']) != material_id
+                or _status(task.get('taskStatus')) not in (1, 2, 3, 4, 5)):
+            _fail()
+        equipments = task.get('equipments')
+        if (not isinstance(equipments, list) or len(equipments) != 1
+                or _id(equipments[0]['id']) != expected['resource_id']
+                or equipments[0].get('code') not in (None, expected['resource_code'])
+                or expected['resource_code'] != intent['machine_name']):
+            _fail()
+        task_id = _id(task['taskId'])
+        if expected.get('task_id') not in (None, task_id):
+            _fail()
+        result.update(task_status=_status(task['taskStatus']), task_id=task_id, task_code=task['taskCode'])
+        task_rows, total = _page(self._post(TASK_LIST_PATH, {'workOrderIdList': [mes_id(order.mes_id)],
+            'taskIdList': [mes_id(task_id)], 'page': 1, 'size': 25}), 1)
+        if (total != 1 or _id(task_rows[0]['taskId']) != task_id
+                or task_rows[0].get('taskCode') != expected['task_code']
+                or _id(task_rows[0]['workOrderId']) != order.mes_id
+                or task_rows[0].get('workOrderCode') != order.code):
+            _fail()
+        row = task_rows[0]
+        progress = row.get('progressReportOpenVO') or {}
+        if verify_quantity and (not isinstance(progress, dict)
+                or row.get('processCode') != setup['process_code']):
+            _fail()
+        if verify_quantity:
+            material = progress['materialInfo']['baseInfo']
+            if _id(material['id']) != material_id or material.get('code') != intent['part_no']:
+                _fail()
+        result['task_planned_quantity'] = _amount(progress.get('plannedAmount'), unit_id, nested_unit=True)
+
+    def _check_task_quantity_after_update(self, order, result):
+        # MES v2 task detail binds the current task, but its documented
+        # response does not provide planned quantity. Read the exact bound
+        # task's quantity from the one-row produce_task/_list response.
+        if order.dispatch_evidence.get('task_code'):
+            try:
+                self._read_primary_task(order, result, verify_quantity=True)
+            except (PlanTransportError, KeyError, ValueError, TypeError, IndexError, AttributeError) as error:
+                result['task_quantity_read_error'] = getattr(error, 'code', 'lifecycle_binding_unverified')
+        observed = result['task_planned_quantity']
+        if observed is None:
+            result['task_quantity_verification'] = 'unverified'
+            result['warnings'].append('task_quantity_unverified')
+            return
+        result['task_quantity_source'] = 'bound_task_list'
+        matched = Decimal(observed) == Decimal(result['planned_quantity'])
+        result['task_quantity_verification'] = 'matched' if matched else 'mismatch'
+        if not matched:
+            result['warnings'].append('task_quantity_not_updated')
 
     def _order_task_rows(self, order, *, allow_undispatched_empty=False):
         # Never filter by the selected task: close requires every task in this

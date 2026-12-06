@@ -481,6 +481,8 @@ MES_TASK_ACTIONS_ENABLED = config('MES_TASK_ACTIONS_ENABLED', default=False, cas
 # A later explicitly approved pilot may opt in. Deployment never enables shifts.
 MES_SHIFT_AUTOMATION_ENABLED = config('MES_SHIFT_AUTOMATION_ENABLED', default=False, cast=bool)
 MES_SHIFT_AUTO_START = config('MES_SHIFT_AUTO_START', default=True, cast=bool)
+MES_NEXT_DAY_CHANGES_ENABLED = config('MES_NEXT_DAY_CHANGES_ENABLED', default=False, cast=bool)
+MES_NEXT_DAY_PREPARATION_WARN_AT = config('MES_NEXT_DAY_PREPARATION_WARN_AT', default='07:30')
 MES_ZERO_REPORT_FORCE_FINISH = config('MES_ZERO_REPORT_FORCE_FINISH', default=True, cast=bool)
 MES_SHIFT_AUTOMATION_ACTOR_ID = config('MES_SHIFT_AUTOMATION_ACTOR_ID', default=0, cast=int)
 # Optional MES user ID recorded as the operator on pause/resume (the integration account).

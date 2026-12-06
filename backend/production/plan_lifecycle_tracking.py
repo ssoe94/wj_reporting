@@ -106,8 +106,18 @@ def project_order(order, observation, actions=(), *, now=None, estimated_quantit
         warnings.add('counter_report_gap')
     if reported is not None and inbound is not None and inbound < reported:
         warnings.add('inbound_below_report')
+    update = next((action for action in actions if _get(action, 'kind') == 'update_quantity'
+        and _get(action, 'state') == 'confirmed'
+        and (_get(action, 'intent') or {}).get('order_version') == order.version - 1), None)
     if planned is not None and task_planned is not None and planned != task_planned:
-        warnings.add('task_quantity_mismatch')
+        if update is None:
+            warnings.add('task_quantity_mismatch')
+        else:
+            warnings.discard('task_quantity_mismatch')
+            warnings.add('task_quantity_not_updated')
+    elif update is not None and task_planned is None and 'task_quantity_unverified' in (
+            (_get(update, 'evidence') or {}).get('warnings') or ()):
+        warnings.add('task_quantity_unverified')
     first_qc = observed.get('first_qc') if isinstance(observed.get('first_qc'), dict) else None
     patrol = observed.get('patrol') if isinstance(observed.get('patrol'), dict) else None
     if first_qc and first_qc.get('state') == 'pending':
@@ -125,7 +135,7 @@ def project_order(order, observation, actions=(), *, now=None, estimated_quantit
         'business_date': start.astimezone(SHANGHAI_TZ).date().isoformat() if start else None,
         'plan_type': order.plan_type, 'machine_name': intent.get('machine_name'),
         'part_no': intent.get('part_no'), 'sequence': intent.get('sequence'), 'stage': stage,
-        'planned_quantity': _amount(intent.get('quantity')),
+        'planned_quantity': _amount(intent.get('quantity')), 'task_planned_quantity': _amount(task_planned),
         'reported_quantity': _amount(reported), 'inbound_quantity': _amount(inbound),
         'estimated_quantity': _amount(estimate), 'first_qc': first_qc, 'patrol': patrol,
         'inbound_record_verified': observed.get('inbound_record_verified') is True,

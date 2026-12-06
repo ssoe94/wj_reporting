@@ -237,3 +237,53 @@ test("forced finish review requires a separate acknowledgement of the exact task
   assert.equal(f.button("투입 기록 검토").props.disabled, true);
   assert.equal(f.calls.length, 1);
 });
+
+test("D+1 preparation and plan mismatch recovery stay visible with writes off in both languages", () => {
+  const f = fixture(), data = snapshot(); data.write_enabled = false;
+  data.next_day_preparation = { business_date: "2026-12-07", warning_after: "07:35", rows: [
+    { machine_name: "850T-1", sequence: 1, part_no: "P-READY", work_order_code: "WO-1",
+      material_confirmed: true, order_created: true, dispatch_confirmed: true, warning: false },
+    { machine_name: "1400T-4", sequence: 1, part_no: "P-BLOCKED", work_order_code: null,
+      material_confirmed: false, order_created: false, dispatch_confirmed: false, warning: true, recovery_code: "plan_changed" },
+  ] };
+  f.setData(contract.parseLifecycleData(data));
+  const preparation = () => nodes(f.tree).find(node => node.props.className === "plan-lifecycle__preparation");
+  const readiness = () => nodes(preparation()).filter(node => node.type === "li");
+  assert.match(text(preparation()), /D\+1 준비2026-12-07.*07:35/);
+  assert.match(text(readiness()[0]), /P-READY.*工单 생성 확인.*下发 확인/);
+  assert.match(text(readiness()[1]), /P-BLOCKED.*원료 확정 대기.*08:00 开工 준비 미완료.*새 工单/);
+  f.setLanguage("zh");
+  assert.match(text(readiness()[1]), /待确认原料.*08:00 开工准备未完成.*创建并下发新工单/);
+  assert.equal(f.calls.length, 0);
+});
+
+test("reported removal has a separate affirmative review even if ordinary change is blocked", async () => {
+  const f = fixture(), data = snapshot();
+  data.changes = [{ key: "change", kind: "removed", order_uid: "order-3", plan_uid: null, part_no: "P3", machine_name: "850T-1",
+    can_execute: false, blockers: ["reported_removed_order"], review: { key: "review-key", action_uid: "pending-approval",
+      reason_code: "reported_removed_order", task_code: "TASK-3", reported_quantity: "0.005" } }];
+  f.setData(contract.parseLifecycleData(data)); f.acknowledge();
+  f.button("报工 검토").props.onClick(); f.render();
+  assert.match(text(f.tree), /TASK-3 · 报工 0\.005/);
+  assert.equal(f.button("完工 처리 승인").props.disabled, true);
+  const review = nodes(f.tree).find(node => node.props.className === "plan-lifecycle__review")!;
+  nodes(review).find(node => node.type === "input")!.props.onChange({ target: { checked: true } });
+  f.render(); f.button("完工 처리 승인").props.onClick();
+  assert.deepEqual(f.calls[0].intent, { action: "approve_removed", key: "review-key", order_uid: "order-3", action_uid: "pending-approval" });
+  f.resolve({ result: { state: "confirmed", code: "finished", action_uid: "confirmed-approval", more: true }, snapshot: data,
+    steps: 1, stopped: false, uncertain: false, reason: "result" });
+  await new Promise(resolve => setImmediate(resolve)); f.render();
+  assert.match(text(f.tree), /당일 변경 반영에서 工单 마감을 계속/);
+  f.setData({ ...data, write_enabled: false });
+  assert.match(text(f.tree), /빠진 계획에 报工 있음/);
+  assert.equal(f.button("报工 검토"), undefined);
+});
+
+test("quantity readback mismatch visibly retains both verified values", () => {
+  const f = fixture(), data = snapshot(); data.rows[4].warnings = ["counter_report_gap", "task_quantity_not_updated"];
+  data.rows[4].planned_quantity = "150"; data.rows[4].task_planned_quantity = "125";
+  f.setData(data);
+  assert.match(text(nodes(f.tree).filter(node => node.type === "tr")[5]), /任务 수량 불일치.*工单 150 · 任务 125/);
+  f.setLanguage("zh");
+  assert.match(text(nodes(f.tree).filter(node => node.type === "tr")[5]), /任务数量不一致.*工单 150 · 任务 125/);
+});

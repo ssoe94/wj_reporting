@@ -69,6 +69,23 @@ def auto_start_enabled():
     return getattr(settings, 'MES_SHIFT_AUTO_START', True) is True
 
 
+def next_day_changes_enabled():
+    return getattr(settings, 'MES_NEXT_DAY_CHANGES_ENABLED', False) is True
+
+
+def change_day_allowed(day):
+    current = business_date()
+    return day == current or next_day_changes_enabled() and day == current + timedelta(days=1)
+
+
+def verify_next_day_pending(transport, order, core):
+    targets = transport.read_finalize_tasks(order)
+    if (not core.get('all_outputs_zero_report') or not targets
+            or any(row['task_status'] != 1 or _report_quantity(row) != 0
+                   for row in (transport.read_finalize_task(order, target) for target in targets))):
+        raise WorkflowConflict('next_day_task_not_pending')
+
+
 def _day(order):
     return date.fromisoformat(order.approved_snapshot['planned_start'][:10])
 
@@ -111,7 +128,7 @@ def same_target(plan, intent):
 
 def desired_intent(order):
     plan = current_plan(order)
-    if plan is None or plan.plan_date != business_date():
+    if plan is None or not change_day_allowed(plan.plan_date):
         raise WorkflowConflict('current_business_date_required')
     previous = order.approved_snapshot
     if not same_target(plan, previous):
@@ -141,7 +158,10 @@ def _plan_matches(intent):
 
 def _validate_context(order, kind, context, wanted):
     selected = date.fromisoformat(context['date'])
-    if selected != business_date():
+    mode = context.get('mode')
+    next_day_action = ((mode == 'quantity' and kind == 'update_quantity')
+                       or (mode == 'removed' and kind in ('cancel', 'close')))
+    if selected != business_date() and not (next_day_action and change_day_allowed(selected)):
         raise WorkflowConflict('current_business_date_required')
     if context.get('plan_scope') is not None and context['plan_scope'] != plan_scope(
             selected, order.plan_type, context.get('machine_name', order.approved_snapshot['machine_name'])):
@@ -170,7 +190,7 @@ def _reserve(order, kind, actor_id, reason, context, wanted, *, target=None, sou
         actor = _authority(actor_id, order, kind)
         _validate_context(order, kind, context, wanted)
         if source_uid is not None:
-            _validate_force_source(order, target, source_uid, context)
+            _validate_task_approval(order, target, source_uid, context)
         target_key = wanted if kind == 'update_quantity' else target['task_id'] if target else 'once'
         key = digest({'order': str(order.pk), 'kind': kind, 'target': target_key})
         existing = PlanOrderAction.objects.filter(dedupe_key=key).first()
@@ -240,14 +260,16 @@ def _write_reserve(action, payload, before):
         if (current.state != 'checking' or current.attempt or current.evidence.get('reservation') != action.evidence['reservation']
                 or order.version != current.intent['order_version'] or digest(order.approved_snapshot) != current.intent['order_digest']):
             raise WorkflowConflict('plan_changed')
-        if current.intent.get('task') is not None:
+        context = current.intent['context']
+        if current.intent.get('task') is not None and context.get('mode') == 'shift':
             from .plan_lifecycle_report_sync import report_sync_blocker
             blocker = report_sync_blocker(order)
             if blocker:
                 raise WorkflowConflict(blocker)
-            if current.kind == 'force_finish':
-                _validate_force_source(order, current.intent['task'], current.intent['source_uid'],
-                                       current.intent['context'])
+        if current.intent.get('source_uid') is not None:
+            _validate_task_approval(order, current.intent.get('task'), current.intent['source_uid'], context)
+        if context.get('close_review_uid'):
+            _validate_task_approval(order, None, context['close_review_uid'], context)
         current.attempt, current.state = 1, 'sending'
         current.evidence = {**current.evidence, 'code': 'sending', 'payload': payload, 'before': before}
         current.save(update_fields=['attempt', 'state', 'evidence', 'updated_at'])
@@ -257,9 +279,20 @@ def _write_reserve(action, payload, before):
 
 def _desired(action, core):
     if action.kind == 'update_quantity':
-        return core.get('planned_quantity') is not None and Decimal(core['planned_quantity']) == Decimal(action.intent['wanted']['quantity'])
+        return (core.get('schedule_matches') is True and core.get('planned_quantity') is not None
+                and Decimal(core['planned_quantity']) == Decimal(action.intent['wanted']['quantity']))
     return {'start': core.get('task_status') == 2, 'finish': core.get('task_status') in (4, 5),
             'close': core.get('order_status') == 5}[action.kind]
+
+
+def _read_action_confirmation(action, transport):
+    if action.kind == 'update_quantity':
+        return transport.read_core(action.order, quantity_readback=action.intent['wanted']['quantity'])
+    return transport.read_core(action.order)
+
+
+def _quantity_confirmation_warnings(core):
+    return set(core.get('warnings', ())) & {'task_quantity_not_updated', 'task_quantity_unverified'}
 
 
 def _start_prerequisites(order, transport, mode):
@@ -347,8 +380,9 @@ def execute_order_action(order, kind, actor_id, reason, *, context, wanted=None,
             payload = _task_body(ActionItem('start', core['task_id'], core['task_code'], 0, 1,
                 order.code, wanted['part_no']), reason, '', None, int(timezone.now().timestamp() * 1000))
         elif kind == 'close':
-            if context.get('mode') == 'removed' and not core.get('all_outputs_zero_report'):
-                raise WorkflowConflict('reported_removed_order')
+            if context.get('mode') == 'removed':
+                from .plan_lifecycle_changes import verify_removed_close
+                verify_removed_close(action.order, core, context)
             # A finished primary task is insufficient: another process/sequence
             # can still be waiting. Fresh, complete WO-scoped readback is required.
             closure = transport.read_close_state(action.order)
@@ -360,6 +394,8 @@ def execute_order_action(order, kind, actor_id, reason, *, context, wanted=None,
                 return _public(_settle(action, 'blocked', code, core))
             payload = {'workOrderCodeList': [order.code], 'operateReason': reason[:200]}
         else:
+            if date.fromisoformat(context['date']) > business_date():
+                verify_next_day_pending(transport, action.order, core)
             if core.get('order_status') == 5 or any(core.get(field) is None for field in ('reported_quantity', 'inbound_quantity')):
                 raise WorkflowConflict('quantity_update_requires_review')
             if Decimal(wanted['quantity']) < max(Decimal(core['reported_quantity']), Decimal(core['inbound_quantity'])):
@@ -379,9 +415,10 @@ def execute_order_action(order, kind, actor_id, reason, *, context, wanted=None,
                 details={'failed_reason': failed_reason} if failed_reason else None))
         _settle(action, 'uncertain', code)
     try:
-        after = transport.read_core(action.order)
+        after = _read_action_confirmation(action, transport)
         if _desired(action, after):
-            return _public(_settle(action, 'confirmed', 'confirmed', after, details={'warnings': warnings}))
+            combined = sorted(set(warnings) | _quantity_confirmation_warnings(after))
+            return _public(_settle(action, 'confirmed', 'confirmed', after, details={'warnings': combined}))
         return _public(_settle(action, 'uncertain', 'lifecycle_readback_required', after))
     except (PlanTransportError, WorkflowConflict) as error:
         code = 'permission_required' if getattr(error, 'code', '') == 'permission_required' else 'lifecycle_readback_required'
@@ -432,6 +469,13 @@ def can_approve_finish(action):
             intent__task__task_id=target['task_id'], attempt__gt=0).exists())
 
 
+def _validate_task_approval(order, target, source_uid, context):
+    if context.get('mode') == 'removed':
+        from .plan_lifecycle_changes import validate_removed_approval
+        return validate_removed_approval(order, target, source_uid, context)
+    return _validate_force_source(order, target, source_uid, context)
+
+
 def _final_task_result(action, state, code, core=None, *, details=None):
     return _public(_settle(action, state, code, core, details=details, project=False))
 
@@ -455,7 +499,10 @@ def finalize_task(order, kind, target, actor_id, reason, *, context, transport_f
             return _final_task_result(action, 'confirmed', 'already_observed', core)
         if core['task_status'] != before_state:
             raise WorkflowConflict('plan_changed')
-        if kind == 'force_finish':
+        if context.get('mode') == 'removed':
+            from .plan_lifecycle_changes import verify_removed_task
+            verify_removed_task(action.order, kind, target, core, context, source_uid)
+        elif kind == 'force_finish':
             expected = _validate_force_source(action.order, target, source_uid, context)
             if _report_quantity(core) != expected:
                 raise WorkflowConflict('report_quantity_changed')
@@ -481,7 +528,7 @@ def finalize_task(order, kind, target, actor_id, reason, *, context, transport_f
         return _final_task_result(action, 'rejected', ack_error, after)
     if after is not None and after['task_status'] == after_state:
         code = {'cancel': 'cancelled', 'resume': 'resumed', 'finish': 'confirmed',
-                'force_finish': 'zero_report_force_finished' if context.get('force_mode') == 'zero_report'
+                'force_finish': 'zero_report_force_finished' if context.get('force_mode') in ('zero_report', 'removed_zero')
                 else 'approved_force_finished'}[kind]
         return _final_task_result(action, 'confirmed', code, after)
     if ack_error == 'material_input_required' and kind == 'finish' and after and after['task_status'] == 2:
@@ -525,9 +572,11 @@ def recheck_action(action, actor_id, *, transport_factory=PlanLifecycleTransport
             if action.state == 'rejected':
                 return _public(action)
             return _final_task_result(action, 'uncertain', 'lifecycle_readback_required', core)
-        core = transport.read_core(action.order)
+        core = _read_action_confirmation(action, transport)
         state = 'confirmed' if _desired(action, core) else 'uncertain'
-        return _public(_settle(action, state, 'confirmed' if state == 'confirmed' else 'lifecycle_readback_required', core))
+        warnings = sorted(_quantity_confirmation_warnings(core))
+        return _public(_settle(action, state, 'confirmed' if state == 'confirmed' else 'lifecycle_readback_required',
+            core, details={'warnings': warnings} if state == 'confirmed' and warnings else None))
     except PlanTransportError as error:
         if action.state == 'rejected':
             return _public(action)
@@ -642,7 +691,12 @@ def shift_step(day, plan_type, machine, key, actor_id, reason, *, transport_fact
     candidates = [order for order in orders_for(day, plan_type, machine) if str(plans[0].work_uid) in order.members]
     order = max(candidates, key=lambda row: row.created_at) if candidates else None
     if order is None or not order.mes_id:
-        return _response('blocked', 'current_order_not_dispatched')
+        stale = any(row.mes_id and row.approved_snapshot.get('sequence') == plans[0].sequence
+                    for row in orders_for(day, plan_type, machine))
+        return _response('blocked', 'plan_changed' if stale else 'current_order_not_dispatched')
+    if (not same_target(plans[0], order.approved_snapshot)
+            or order.approved_snapshot.get('versions', {}).get(str(plans[0].work_uid)) != plans[0].work_version):
+        return _response('blocked', 'plan_changed')
     if PlanOrderAction.objects.filter(order=order, kind='start', state='confirmed').exists():
         return _response('complete', 'shift_complete')
     result = execute_order_action(order, 'start', actor_id, reason,
