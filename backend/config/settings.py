@@ -478,6 +478,13 @@ MES_INSPECTION_ENABLED = config('MES_INSPECTION_ENABLED', default=False, cast=bo
 # Operator-requested MES production task start/resume/pause and work-order close.
 # Off by default; enabling it lets the production board change live MES state.
 MES_TASK_ACTIONS_ENABLED = config('MES_TASK_ACTIONS_ENABLED', default=False, cast=bool)
+# A later explicitly approved pilot may opt in. Deployment never enables shifts.
+MES_SHIFT_AUTOMATION_ENABLED = config('MES_SHIFT_AUTOMATION_ENABLED', default=False, cast=bool)
+MES_SHIFT_AUTO_START = config('MES_SHIFT_AUTO_START', default=True, cast=bool)
+MES_NEXT_DAY_CHANGES_ENABLED = config('MES_NEXT_DAY_CHANGES_ENABLED', default=False, cast=bool)
+MES_NEXT_DAY_PREPARATION_WARN_AT = config('MES_NEXT_DAY_PREPARATION_WARN_AT', default='07:30')
+MES_ZERO_REPORT_FORCE_FINISH = config('MES_ZERO_REPORT_FORCE_FINISH', default=True, cast=bool)
+MES_SHIFT_AUTOMATION_ACTOR_ID = config('MES_SHIFT_AUTOMATION_ACTOR_ID', default=0, cast=int)
 # Optional MES user ID recorded as the operator on pause/resume (the integration account).
 MES_TASK_ACTION_OPERATOR_ID = config('MES_TASK_ACTION_OPERATOR_ID', default=0, cast=int) or None
 MES_INSPECTION_CONTRACT = config('MES_INSPECTION_CONTRACT', default='')

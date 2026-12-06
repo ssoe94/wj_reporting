@@ -494,6 +494,7 @@ class MesTaskActionLog(models.Model):
         ("start", "Start"),
         ("resume", "Resume"),
         ("pause", "Pause"),
+        ("finish", "Finish"),
         ("close_work_order", "Close work order"),
     ]
     OUTCOME_CHOICES = [
@@ -629,6 +630,38 @@ class PlanMesRequest(models.Model):
     actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+
+
+class PlanOrderObservation(models.Model):
+    """Bounded MES read projection. GET never refreshes this snapshot."""
+    order = models.OneToOneField(PlanWorkOrder, on_delete=models.PROTECT, related_name='tracking_snapshot')
+    order_version = models.PositiveIntegerField()
+    payload = models.JSONField(default=dict)
+    checked_at = models.DateTimeField(auto_now=True, db_index=True)
+
+
+class PlanOrderAction(models.Model):
+    """Durable one-shot lifecycle reservation; uncertainty is readback-only."""
+    uid = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    order = models.ForeignKey(PlanWorkOrder, on_delete=models.PROTECT, related_name='lifecycle_actions')
+    business_date = models.DateField(db_index=True)
+    kind = models.CharField(max_length=24)
+    dedupe_key = models.CharField(max_length=64, unique=True)
+    state = models.CharField(max_length=24, default='checking', db_index=True)
+    attempt = models.PositiveSmallIntegerField(default=0)
+    intent = models.JSONField(default=dict)
+    evidence = models.JSONField(default=dict)
+    actor = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
+    reason = models.CharField(max_length=500)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class PlanOrderActionEvent(models.Model):
+    action = models.ForeignKey(PlanOrderAction, on_delete=models.PROTECT, related_name='events')
+    state = models.CharField(max_length=24)
+    evidence = models.JSONField(default=dict)
+    created_at = models.DateTimeField(auto_now_add=True)
 
 
 class PlanMesRequestEvent(models.Model):

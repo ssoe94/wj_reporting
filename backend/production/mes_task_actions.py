@@ -1,6 +1,6 @@
 """Operator-requested MES production-task state changes.
 
-Only four operations exist: start, resume and pause a production task, and close
+Operations start, resume, pause or finish a production task, and close
 the work orders of selected tasks. Every task is re-read immediately before the
 write and checked against what the operator saw (status, machine, task code). The
 write is sent once; there is no automatic retry. The result is confirmed only by
@@ -25,9 +25,12 @@ TASK_ACTIONS = {
     'start': ('/mfg/open/v2/produce_task/_start', {1}, 2),
     'resume': ('/mfg/open/v2/produce_task/_resume', {3}, 2),
     'pause': ('/mfg/open/v2/produce_task/_pause', {2}, 3),
+    'finish': ('/mfg/open/v2/produce_task/_finish', {2}, 4),
+    'cancel': ('/mfg/open/v1/produce_task/_cancel', {1}, 5),
 }
 CLOSE_ACTION = 'close_work_order'
-ALLOWED_ACTIONS = {*TASK_ACTIONS, CLOSE_ACTION}
+# Cancellation is irreversible and only exposed by the durable daily-order lifecycle.
+ALLOWED_ACTIONS = {*TASK_ACTIONS, CLOSE_ACTION} - {'cancel'}
 MAX_ITEMS = 30
 MAX_REASON = 200
 MESSAGE_LIMIT = 200
@@ -37,6 +40,10 @@ Sender = Callable[[str, dict[str, Any]], dict[str, Any]]
 
 class ActionRequestError(ValueError):
     """The request itself is invalid; nothing was read or sent."""
+
+
+class _PermissionRequired(ValueError):
+    """A fixed provider denial; never carry raw provider text."""
 
 
 @dataclass(frozen=True)
@@ -105,21 +112,36 @@ def _machine(detail: dict[str, Any]) -> int | None:
     return numbers.pop() if len(numbers) == 1 and None not in numbers else None
 
 
-def _safe_message(payload: Any) -> str:
-    message = payload.get('message') if isinstance(payload, dict) else None
+def safe_mes_message(message: Any) -> str:
     if not isinstance(message, str):
         return ''
-    # Provider messages may echo identifiers or tokens; keep a short, single-line text.
-    message = re.sub(r'(?i)(access_?token|app_?secret|app_?key)\S*', '[redacted]', message)
+    message = re.sub(r'[\x00-\x1f\x7f]', ' ', message[:4000])
+    message = re.sub(r'(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>"\']+', '[redacted]', message)
+    message = re.sub(r'(?i)\b(?:Bearer|Basic)\s+[^\s,;，；"\']+', '[redacted]', message)
+    message = re.sub(
+        r'''(?ix)\b(?:access[_-]?token|refresh[_-]?token|app[_-]?(?:token|secret|key)|
+            api[_-]?key|client[_-]?secret|token|secret|password|authorization|cookie)\b
+            \s*["']?\s*(?:[:=]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;，；]+)''',
+        '[redacted]', message)
     return ' '.join(message.split())[:MESSAGE_LIMIT]
+
+
+def _safe_message(payload: Any) -> str:
+    return safe_mes_message(payload.get('message') if isinstance(payload, dict) else None)
 
 
 def _ok(payload: Any) -> bool:
     return isinstance(payload, dict) and payload.get('code') == 200
 
 
+def _permission_denied(payload: Any) -> bool:
+    return isinstance(payload, dict) and type(payload.get('code')) is int and payload['code'] == 3500060
+
+
 def _read_detail(send: Sender, task_id: str) -> dict[str, Any] | None:
     payload = send(DETAIL_PATH, {'taskId': int(task_id)})
+    if _permission_denied(payload):
+        raise _PermissionRequired('permission_required')
     if not _ok(payload) or not isinstance(payload.get('data'), dict):
         return None
     return payload['data']
@@ -153,9 +175,9 @@ def _result(item: ActionItem, outcome: str, **extra: Any) -> dict[str, Any]:
 
 def _task_body(item: ActionItem, reason: str, actor_label: str, operator_id: int | None, now_ms: int) -> dict[str, Any]:
     body: dict[str, Any] = {'taskId': int(item.task_id)}
-    if item.action in {'pause', 'resume'}:
+    if item.action in {'pause', 'resume', 'finish'}:
         body['operateTime'] = now_ms
-        if operator_id is not None:
+        if operator_id is not None and item.action != 'finish':
             body['operatorId'] = operator_id
     if item.action == 'pause':
         body['operateReason'] = reason
@@ -164,6 +186,8 @@ def _task_body(item: ActionItem, reason: str, actor_label: str, operator_id: int
 
 
 def _mes_fields(payload: Any) -> dict[str, Any]:
+    if _permission_denied(payload):
+        return {'mes_code': 3500060, 'mes_sub_code': '', 'mes_message': '', 'need_check': None}
     data = payload if isinstance(payload, dict) else {}
     sub_code = data.get('subCode')
     need_check = data.get('needCheck')
@@ -185,6 +209,9 @@ def execute_actions(
     for item in items:
         try:
             detail = _read_detail(send, item.task_id)
+        except _PermissionRequired:
+            results.append(_result(item, 'blocked', reason='permission_required', **_mes_fields({'code': 3500060})))
+            continue
         except Exception:
             detail = None
         if detail is None:
@@ -207,10 +234,14 @@ def execute_actions(
             continue
         fields = _mes_fields(payload)
         if not _ok(payload):
-            results.append(_result(item, 'rejected', reason='mes_rejected', **fields))
+            results.append(_result(item, 'rejected',
+                reason='permission_required' if _permission_denied(payload) else 'mes_rejected', **fields))
             continue
         try:
             after = _read_detail(send, item.task_id)
+        except _PermissionRequired:
+            results.append(_result(item, 'uncertain', reason='permission_required', **_mes_fields({'code': 3500060})))
+            continue
         except Exception:
             after = None
         status_after = _status_code(after)
@@ -235,6 +266,8 @@ def _close_work_orders(items: list[ActionItem], reason: str, send: Sender) -> li
     except Exception:
         return [_result(item, 'uncertain', reason='write_outcome_unknown') for item in items]
     fields = _mes_fields(payload)
+    if _permission_denied(payload):
+        return [_result(item, 'rejected', reason='permission_required', **fields) for item in items]
     data = payload.get('data') if isinstance(payload, dict) else None
     failed: dict[str, str] = {}
     for entry in (data.get('failResults') if isinstance(data, dict) else None) or []:

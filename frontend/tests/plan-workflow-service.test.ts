@@ -31,6 +31,14 @@ test('queue never treats an old MES ID as completion after plan or material chan
   assert.equal(service.planWorkflowStage(group, data.rows, 'created', MES_ID), 'plan');
   assert.equal(service.planConfirmationTime('2026-10-09T23:00:00Z'), '2026-10-10 07:00');
 });
+
+test('dispatch permission denial cannot release a send fence even when a stale capability says can_send', () => {
+  const request: WorkflowRequest = { uid: UID, work_order_code: 'SYNTHETIC', operation: 'create',
+    state: 'created', blockers: [], attempt: 1, mes_id: MES_ID, can_send: true,
+    dispatch_state: 'blocked', dispatch_attempt: 0, dispatch_blockers: ['permission_required'] };
+  assert.equal(service.canResumePlanDispatch(request), false);
+  assert.equal(service.canReleasePlanSendAttempt(request), false);
+});
 function uid(index: number) { return `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`; }
 
 function fixture() {

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
 import {
-  buildMachineBoardRows, currentPlanParts, MACHINE_BOARD_GROUPS, machineMesEmptyLabel, recommendTaskActions, SPORADIC_SHOT_LIMIT, summarizeMachineStops,
+  buildMachineBoardRows, canSelectDailyTaskStart, currentPlanParts, MACHINE_BOARD_GROUPS, machineMesEmptyLabel, recommendTaskActions, SPORADIC_SHOT_LIMIT, summarizeMachineStops,
 } from "../src/domains/production/injection-machine-board.ts";
 import type { MesTaskReconciliation } from "../src/domains/production/mes-task-reconciliation.ts";
 import type { InjectionTransitionAnalysis, InjectionTransitionEvent } from "../src/domains/production/injection-transition-analysis.ts";
@@ -202,6 +202,21 @@ function machineWithTasks(tasks: Array<{ id: string; part: string; status: 1 | 2
 test("current plan parts are the in-progress segment plus parts shot together with it", () => {
   const row = machineWithTasks([]);
   assert.deepEqual([...currentPlanParts(row, fixture.business_date)].sort(), ["PART-02", "PART-02B"]);
+});
+
+test("later-sequence start requires a waiting task explicitly matched to today's pilot plan", () => {
+  const row = machineWithTasks([{ id: "later-task", part: "PART-03", status: 1 }]);
+  const task = row.mesMachine!.tasks[0];
+  const plan = { ...row.mesMachine!.plans[0], plan_date: fixture.business_date, part_no: "PART-03", sequence: 3,
+    matching_task_ids: [task.task_id], group_incomplete: false };
+  row.mesMachine!.plans = [plan];
+  assert.equal(canSelectDailyTaskStart(row, task, fixture.business_date, ["850T-1"]), true);
+  assert.equal(canSelectDailyTaskStart(row, task, fixture.business_date, []), false);
+  assert.equal(canSelectDailyTaskStart(row, task, fixture.business_date, ["850T-2"]), false);
+  assert.equal(canSelectDailyTaskStart(row, { ...task, status: 2 }, fixture.business_date, ["850T-1"]), false);
+  assert.equal(canSelectDailyTaskStart(row, task, "2026-12-31", ["850T-1"]), false);
+  plan.matching_task_ids = [];
+  assert.equal(canSelectDailyTaskStart(row, task, fixture.business_date, ["850T-1"]), false);
 });
 
 test("only the current plan part is started or resumed; running tasks for other parts are paused", () => {

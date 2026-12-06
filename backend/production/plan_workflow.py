@@ -416,13 +416,33 @@ def preview(start, end, plan_type, context=None):
         group['planned_end'] = datetime.combine(date.fromisoformat(group['last_date']) + timedelta(days=1), time(8), SHANGHAI).isoformat()
         overlaps = list({order.uid: order for uid in group['members']
                          for order in by_member.get(uid, ())}.values())
+        # Daily replacements keep every old order and receive a new readable
+        # generation code. Only the newest same-target generation is reusable.
+        if overlaps and all(order.approved_snapshot.get('daily_order') for order in overlaps):
+            newest = max(overlaps, key=lambda order: (order.created_at, str(order.uid)))
+            same_target = all(group.get(key) == newest.approved_snapshot.get(key)
+                              for key in ('part_no', 'machine_name', 'lot_no', 'planned_start', 'sequence'))
+            overlaps = [newest] if same_target else []
         group['operation'] = 'create'
         group['work_order_code'] = None
         group['mes_id'] = None
         group['reported_quantity'], group['inbound_quantity'] = None, None
         slot_order = by_code.get(group['daily_code'])
         if slot_order and slot_order not in overlaps:
-            group['blockers'].append('daily_order_code_conflict')
+            prefix = group['daily_code'] + '-R'
+            generations = [order for code, order in by_code.items()
+                           if code == group['daily_code'] or code.startswith(prefix)]
+            if any(order.uid in unresolved or order.dispatch_state in ('checking', 'sending', 'uncertain')
+                   for order in generations):
+                group['blockers'].append('readback_required')
+            else:
+                for generation in range(2, 1000):
+                    candidate = f'{prefix}{generation}'
+                    if candidate not in by_code:
+                        group['daily_code'] = candidate
+                        break
+                else:
+                    group['blockers'].append('daily_order_code_conflict')
         if overlaps:
             if any(not order.approved_snapshot.get('daily_order') for order in overlaps):
                 group['blockers'].append('legacy_order_read_only')
@@ -498,6 +518,12 @@ def prepare(start, end, plan_type, keys, actor, *, contract_builder=None):
             results.append({'key': key, 'state': 'unchanged', 'work_order_code': group['work_order_code']})
             continue
         intent = _intent(group)
+        if group['operation'] == 'update':
+            # C applies the fresh-verified quantity update without replacing the
+            # last verified MES intent before the provider confirms it.
+            results.append({'key': key, 'state': 'blocked', 'blockers': ['daily_change_action_required'],
+                            'work_order_code': group['work_order_code']})
+            continue
         if group['work_order_code']:
             order = PlanWorkOrder.objects.get(code=group['work_order_code'])
         else:

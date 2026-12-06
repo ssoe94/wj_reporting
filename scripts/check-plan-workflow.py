@@ -5,6 +5,7 @@
 --preview: local synthetic API fixture at 127.0.0.1:8029.
 --preview-port=8030: optional local preview port; the default remains 8029.
 --daily-fixture: use the 2026-12-07 daily-order/material-source fixture (with --preview).
+--lifecycle-fixture: add stored lifecycle states to the daily fixture; no live actions.
 """
 from pathlib import Path
 import sys
@@ -23,7 +24,8 @@ import decouple
 decouple.config = decouple.Config(decouple.RepositoryEmpty())
 from django.conf import settings
 preview = '--preview' in sys.argv
-daily_fixture = '--daily-fixture' in sys.argv
+lifecycle_fixture = '--lifecycle-fixture' in sys.argv
+daily_fixture = '--daily-fixture' in sys.argv or lifecycle_fixture
 if daily_fixture and (not preview or '--review-fixture' in sys.argv):
     raise SystemExit('--daily-fixture requires --preview and cannot be combined with --review-fixture.')
 preview_port = 8029
@@ -47,6 +49,7 @@ settings.configure(
     CLOUDINARY_STORAGE={'CLOUD_NAME': 'synthetic', 'API_KEY': 'synthetic', 'API_SECRET': 'synthetic'},
     MEDIA_ROOT=fixture_dir.name,
     MES_PLAN_WRITES_ENABLED=False, MES_TASK_ACTIONS_ENABLED=False, MES_DAILY_ORDER_MACHINES=(),
+    MES_SHIFT_AUTOMATION_ENABLED=False,
 )
 import django
 django.setup()
@@ -73,6 +76,9 @@ elif preview:
     from production.plan_workflow_views import PlanWorkflowView
     from production.views import ProductionPlanListView
     PlanWorkflowView.authentication_classes = [SyntheticAuthentication]
+    if lifecycle_fixture:
+        from production.plan_lifecycle_views import PlanLifecycleView
+        PlanLifecycleView.authentication_classes = [SyntheticAuthentication]
     ProductionPlanListView.authentication_classes = [SyntheticAuthentication]
     from production.test_plan_workflow import seed_catalog, new_plan, approval_data
     from production.test_plan_bom import FixtureReader
@@ -103,6 +109,8 @@ elif preview:
             ('850T-9', 1, 'ABJ76755301', '27V70Q', 930, 'bom_missing'),
             ('1200T-17', 1, '', '65UA95', 360, 'missing_part'),
         ]
+        if lifecycle_fixture:
+            daily_rows[-1] = ('1200T-17', 1, 'ACQ30601402', '65UA95', 360, 'bom')
         daily_plans, daily_cases = [], {}
         with transaction.atomic():
             lock_type('injection')
@@ -303,6 +311,62 @@ elif preview:
                 'previous_confirmation': {'date': '2026-12-03', 'part_no': previous_plan.part_no},
             }, ensure_ascii=False, indent=2, default=str) + '\n')
             print('Daily fixture ready: 2026-12-07 / 8 rows / empty pilot allowlist / MES writes 0', flush=True)
+            if lifecycle_fixture:
+                from datetime import timedelta
+                from production.models import PlanWorkOrder, PlanOrderObservation, PlanOrderAction
+                from production.plan_daily_orders import daily_code
+                from production.plan_workflow import digest
+                stages = ['draft', 'material', 'created', 'dispatched', 'started', 'finished', 'closed', 'complete']
+                lifecycle_orders = []
+                for index, (plan, stage) in enumerate(zip(daily_plans, stages)):
+                    setup = {} if stage == 'draft' else {'resource_code': plan.machine_name}
+                    intent = {'daily_order': True, 'plan_type': plan.plan_type,
+                        'machine_name': plan.machine_name, 'part_no': plan.part_no, 'sequence': plan.sequence, 'lot_no': plan.lot_no or '',
+                        'quantity': str(plan.planned_quantity), 'members': [str(plan.work_uid)],
+                        'versions': {str(plan.work_uid): plan.work_version}, 'approval_ids': [], 'setup': setup, 'setup_fingerprint': digest(setup),
+                        'planned_start': f'{plan.plan_date}T08:00:00+08:00',
+                        'planned_end': f'{plan.plan_date + timedelta(days=1)}T08:00:00+08:00'}
+                    order = PlanWorkOrder.objects.create(code=daily_code(plan.plan_type, plan.machine_name, plan.plan_date, plan.sequence),
+                        plan_type=plan.plan_type, members=intent['members'], setup_fingerprint=digest(setup),
+                        approved_snapshot=intent, mes_id=str(17000000000200000 + index) if index >= 2 else '',
+                        dispatch_state='confirmed' if index >= 3 else 'not_sent', dispatch_attempt=1 if index >= 3 else 0)
+                    lifecycle_orders.append({'uid': str(order.uid), 'stage': stage, 'part_no': plan.part_no})
+                    if index == 2:
+                        order.dispatch_state = 'blocked'
+                        order.dispatch_evidence = {'blockers': ['permission_required']}
+                        order.save(update_fields=['dispatch_state', 'dispatch_evidence'])
+                    if index >= 2:
+                        quantities = {2: (None, None), 3: ('0', '0'), 4: ('560', '400'), 5: ('1280', '1080'), 6: ('0', '0'), 7: ('360', '360')}
+                        reported, inbound = quantities[index]
+                        PlanOrderObservation.objects.create(order=order, order_version=order.version, payload={
+                            'order_status': 5 if index >= 6 else 4 if index == 5 else 3 if index == 4 else 2 if index == 3 else 1,
+                            'task_status': 4 if index >= 5 else 2 if index == 4 else 1,
+                            'task_id': str(17000000000300000 + index), 'task_code': f'SYNTHETIC-TASK-{index}',
+                            'planned_quantity': str(plan.planned_quantity), 'task_planned_quantity': str(plan.planned_quantity),
+                            'reported_quantity': reported, 'inbound_quantity': inbound,
+                            'inbound_record_verified': stage == 'complete',
+                            'first_qc': None if index == 2 else {'state': 'pending' if index == 3 else 'passed',
+                                'result': None if index == 3 else 'passed', 'done': 0 if index == 3 else 1, 'total': 1},
+                            'patrol': None if index == 2 else {'done': max(0, index - 3), 'total': 4},
+                            'warnings': ['qc_incomplete'] if index == 3 else ['waiting_tasks_block_close'] if index == 5
+                                else ['zero_report_at_close'] if index == 6 else []})
+                    if index == 3:
+                        PlanOrderAction.objects.create(order=order, business_date=plan.plan_date,
+                            kind='start', dedupe_key=digest({'synthetic': str(order.uid), 'kind': 'start'}),
+                            state='uncertain', attempt=1, intent={'task_id': str(17000000000300000 + index)},
+                            evidence={'code': 'lifecycle_readback_required'}, actor=user,
+                            reason='SYNTHETIC lost start response; local preview only')
+                    if index == 4:
+                        PlanOrderAction.objects.create(order=order, business_date=plan.plan_date,
+                            kind='finish', dedupe_key=digest({'synthetic': str(order.uid), 'kind': 'finish'}),
+                            state='rejected', attempt=1, intent={}, evidence={'code': 'permission_required'},
+                            actor=user, reason='SYNTHETIC permission denial; local preview only')
+                (output / 'lifecycle-preview-seed.json').write_text(json.dumps({
+                    'synthetic': True, 'date': '2026-12-07', 'pilot_machines': [],
+                    'automation_enabled': False, 'mes_writes': 0, 'orders': lifecycle_orders,
+                }, ensure_ascii=False, indent=2) + '\n')
+                print('Lifecycle fixture ready: 8 stages / unknown values / uncertain action / MES writes 0', flush=True)
+
         if review_fixture:
             import json
             from rest_framework.test import APIClient

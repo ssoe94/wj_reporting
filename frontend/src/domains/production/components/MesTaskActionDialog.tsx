@@ -2,8 +2,10 @@ import { useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useMutation } from "@tanstack/react-query";
 import { useLang } from "@/i18n";
+import { getAuthSessionSnapshot } from "@/domains/auth/auth-storage";
 import {
   postMesTaskActions,
+  mesTaskActionFence,
   type MesTaskActionItem,
   type MesTaskActionResult,
 } from "@/domains/production/mes-task-actions-api";
@@ -11,34 +13,38 @@ import {
 type MesTaskActionDialogProps = {
   title: string;
   items: MesTaskActionItem[];
+  attempts: Set<string>;
   onClose: (changed: boolean) => void;
 };
 
 const REASON_PRESETS = ["planOutside", "partChange", "productionDone", "planStart"] as const;
 
-export function MesTaskActionDialog({ title, items, onClose }: MesTaskActionDialogProps) {
+export function MesTaskActionDialog({ title, items, attempts, onClose }: MesTaskActionDialogProps) {
   const { t } = useLang();
   const text = (key: string) => t(`machineBoard.action.${key}`);
   const mesText = (key: string) => t(`mesTasks.${key}`);
   const titleId = useId();
   const dialogRef = useRef<HTMLElement>(null);
+  const owner = useRef(getAuthSessionSnapshot().id);
+  const submitted = useRef(false);
   const [preset, setPreset] = useState<(typeof REASON_PRESETS)[number] | "other">(
     items.every((item) => item.action === "start" || item.action === "resume") ? "planStart" : "planOutside",
   );
   const [otherReason, setOtherReason] = useState("");
   const [acknowledged, setAcknowledged] = useState(false);
   const mutation = useMutation({
-    mutationFn: (reason: string) => postMesTaskActions(items, reason),
+    mutationFn: (reason: string) => postMesTaskActions(items, reason, owner.current, attempts),
   });
   const results = mutation.data?.results;
   const reason = preset === "other" ? otherReason.trim() : text(`reason.${preset}`);
   const closesWorkOrders = items.some((item) => item.action === "close_work_order");
-  const canSubmit = Boolean(reason) && reason.length <= 200 && acknowledged && !mutation.isPending && !results;
+  const canSubmit = Boolean(reason) && reason.length <= 200 && acknowledged && !mutation.isPending && !results
+    && !submitted.current && !items.some(item => attempts.has(mesTaskActionFence(item)));
 
   useEffect(() => {
     dialogRef.current?.focus();
     function onKey(event: KeyboardEvent) {
-      if (event.key === "Escape" && !mutation.isPending) onClose(Boolean(results));
+      if (event.key === "Escape" && !mutation.isPending) onClose(Boolean(results) || submitted.current);
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -58,7 +64,7 @@ export function MesTaskActionDialog({ title, items, onClose }: MesTaskActionDial
   }
 
   return createPortal(
-    <div className="modal-backdrop machine-action-backdrop" role="presentation" onClick={() => !mutation.isPending && onClose(Boolean(results))}>
+    <div className="modal-backdrop machine-action-backdrop" role="presentation" onClick={() => !mutation.isPending && onClose(Boolean(results) || submitted.current)}>
       <section
         aria-labelledby={titleId}
         aria-modal="true"
@@ -86,6 +92,7 @@ export function MesTaskActionDialog({ title, items, onClose }: MesTaskActionDial
             <tbody>
               {items.map((item) => {
                 const result = resultFor(item);
+                const resultReason = result?.mes_code === 3500060 ? "permission_required" : result?.reason;
                 return (
                   <tr key={item.task_id}>
                     <td>{item.machine_number}{mesText("machineUnit")}</td>
@@ -101,8 +108,7 @@ export function MesTaskActionDialog({ title, items, onClose }: MesTaskActionDial
                         <span className={`machine-board__badge machine-board__badge--${result?.outcome === "confirmed" ? "ok" : "warning"}`}>
                           {result ? text(`outcome.${result.outcome}`) : text("outcome.uncertain")}
                         </span>
-                        {result?.reason ? <small>{text(`why.${result.reason}`)}</small> : null}
-                        {result?.mes_message ? <small>MES: {result.mes_message}</small> : null}
+                        {resultReason ? <small>{text(`why.${resultReason}`)}</small> : null}
                       </td>
                     ) : null}
                   </tr>
@@ -141,18 +147,18 @@ export function MesTaskActionDialog({ title, items, onClose }: MesTaskActionDial
               <input checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} type="checkbox" />
               {text("acknowledge")}
             </label>
-            {mutation.isError ? <p className="machine-board__notice" role="alert">{errorText()}</p> : null}
+            {mutation.isError ? <p className="machine-board__notice" role="alert">{errorText()} {text("uncertainHint")}</p> : null}
           </div>
         ) : (
           <p className="machine-board__muted">{text("uncertainHint")}</p>
         )}
 
         <footer className="machine-action-dialog__footer">
-          <button className="button button--ghost" disabled={mutation.isPending} onClick={() => onClose(Boolean(results))} type="button">
+          <button className="button button--ghost" disabled={mutation.isPending} onClick={() => onClose(Boolean(results) || submitted.current)} type="button">
             {results ? text("close") : text("cancel")}
           </button>
           {!results ? (
-            <button className="button button--primary" disabled={!canSubmit} onClick={() => mutation.mutate(reason)} type="button">
+            <button className="button button--primary" disabled={!canSubmit} onClick={() => { if (!canSubmit) return; submitted.current = true; mutation.mutate(reason); }} type="button">
               {mutation.isPending ? text("running") : `${text("run")} (${items.length})`}
             </button>
           ) : null}

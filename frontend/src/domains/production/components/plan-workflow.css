@@ -1,4 +1,59 @@
 .plan-workflow { font-size: 14px; padding: 10px 12px; min-width: 0; }
+.plan-lifecycle { border-top: 1px solid var(--wj-border); margin-top: 12px; padding-top: 8px; }
+.plan-lifecycle__heading, .plan-lifecycle__controls, .plan-lifecycle__action-pair, .plan-lifecycle__notice { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.plan-lifecycle__heading > span { color: var(--wj-muted); }
+.plan-lifecycle__heading > button { margin-left: auto; }
+.plan-lifecycle__controls { margin-top: 6px; }
+.plan-lifecycle label.plan-lifecycle__reason, .plan-lifecycle label.plan-lifecycle__ack { flex-direction: row; align-items: center; }
+.plan-lifecycle__reason { flex: 1 1 280px; }
+.plan-lifecycle__reason > span { white-space: nowrap; }
+.plan-lifecycle__action-pair { flex-wrap: nowrap; }
+.plan-lifecycle__action-pair select { max-width: 330px; }
+.plan-lifecycle__action-pair button { white-space: nowrap; }
+.plan-lifecycle table.plan-lifecycle__table { min-width: 1000px; table-layout: auto; }
+.plan-lifecycle__table th, .plan-lifecycle__table td { padding: 6px 8px; }
+.plan-lifecycle__table th:nth-child(1) { width: 25%; }
+.plan-lifecycle__table th:nth-child(3) { width: 20%; }
+.plan-lifecycle__table th:nth-child(n+4) { white-space: nowrap; }
+.plan-lifecycle__quantity { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.plan-lifecycle__stage { font-weight: 650; }
+.plan-lifecycle__steps { display: flex; gap: 3px; max-width: 152px; margin: 4px 0; }
+.plan-lifecycle__steps i { display: block; flex: 1; height: 3px; background: var(--wj-border); border-radius: 2px; }
+.plan-lifecycle__steps .is-current { background: var(--wj-accent-strong); }
+.plan-lifecycle__backlog { border-top: 1px solid var(--wj-border); margin-top: 8px; padding: 8px 0; }
+.plan-lifecycle__backlog header, .plan-lifecycle__review { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+.plan-lifecycle__backlog h5, .plan-lifecycle__backlog p, .plan-lifecycle__backlog ul { margin: 0; }
+.plan-lifecycle__backlog header > span, .plan-lifecycle__backlog p { color: var(--wj-muted); }
+.plan-lifecycle__backlog ul { padding: 0; list-style: none; }
+.plan-lifecycle__backlog li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: start;
+  gap: 4px 12px; padding: 6px 0; border-bottom: 1px solid var(--wj-border); }
+.plan-lifecycle__backlog-order, .plan-lifecycle__backlog-reason { display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: 2px 8px; overflow-wrap: anywhere; }
+.plan-lifecycle__backlog-order time, .plan-lifecycle__backlog-reason small { color: var(--wj-muted); }
+.plan-lifecycle__review { grid-column: 1 / -1; }
+.plan-lifecycle__review > span { overflow-wrap: anywhere; }
+.plan-lifecycle__preparation { border-top: 1px solid var(--wj-border); margin-top: 8px; padding: 8px 0; }
+.plan-lifecycle__preparation header, .plan-lifecycle__preparation-order, .plan-lifecycle__preparation-status {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; overflow-wrap: anywhere; }
+.plan-lifecycle__preparation h5, .plan-lifecycle__preparation p, .plan-lifecycle__preparation ul { margin: 0; }
+.plan-lifecycle__preparation header > span, .plan-lifecycle__preparation-order small { color: var(--wj-muted); }
+.plan-lifecycle__preparation ul { padding: 0; list-style: none; }
+.plan-lifecycle__preparation li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) minmax(0, max-content);
+  align-items: baseline; gap: 4px 12px; padding: 6px 0; border-bottom: 1px solid var(--wj-border); }
+.plan-lifecycle__preparation li > p { grid-column: 1 / -1; }
+@media (max-width: 760px) {
+  .plan-lifecycle table.plan-lifecycle__table { display: block; min-width: 0; }
+  .plan-lifecycle__table thead { display: none; }
+  .plan-lifecycle__table tbody, .plan-lifecycle__table tr { display: block; }
+  .plan-lifecycle__table tr { border-bottom: 1px solid var(--wj-border); padding: 5px 0; }
+  .plan-lifecycle__table td { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px 10px; border: 0; }
+  .plan-lifecycle__table td::before { content: attr(data-label); color: var(--wj-muted); margin-right: auto; }
+  .plan-lifecycle__table td > small { flex-basis: 100%; text-align: right; }
+  .plan-lifecycle__action-pair { width: 100%; }
+  .plan-lifecycle__action-pair select { flex: 1; min-width: 0; }
+  .plan-lifecycle__controls .plan-lifecycle__ack { width: 100%; }
+  .plan-lifecycle__backlog li, .plan-lifecycle__preparation li { grid-template-columns: minmax(0, 1fr); }
+}
 .plan-workflow h4 { font-size: 15px; margin: 0; }
 .plan-workflow p { margin: 4px 0; line-height: 1.5; }
 .plan-workflow__heading, .plan-workflow__filters { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }

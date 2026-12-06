@@ -118,7 +118,7 @@ export const workflowLabels: Record<string, [string, string]> = {
   prepare: ["기존 준비안 변경", "修改现有准备方案"], unchanged: ["변경 없음", "无变更"],
   complete_creation_readback_required: ["생성 결과를 다시 조회하세요. 재전송하지 마세요", "请复查创建结果，不要重复发送"],
   connection_or_read_authority_required: ["MES 연결을 확인한 뒤 다시 조회하세요", "确认MES连接后再复查"],
-  permission_required: ["조회 권한을 MES 담당자에게 요청하세요", "请向MES负责人申请查询权限"],
+  permission_required: ["MES 권한 필요", "需开通 MES 权限"],
   prepared: ["준비 저장됨 · MES 전송 전", "准备已保存 · 尚未发送MES"],
   success: ["생성 성공", "创建成功"], already_exists: ["기존 工单 확인됨", "已确认现有工单"],
   created: ["생성 성공", "创建成功"],
