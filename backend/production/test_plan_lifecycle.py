@@ -260,8 +260,8 @@ class DailyLifecycleTests(TransactionTestCase):
 
     def test_shift_finishes_all_then_closes_all_then_starts_only_first_current_sequence(self):
         previous = [self.make_order(day=7, sequence=sequence) for sequence in (1, 2)]
-        for order, state in zip(previous, (2, 3)):
-            self.cores[order.pk]['task_status'] = state
+        for order in previous:
+            self.cores[order.pk]['task_status'] = 2
         first, later = self.make_order(sequence=1), self.make_order(sequence=2)
         results = []
         for _ in range(6):
@@ -275,6 +275,38 @@ class DailyLifecycleTests(TransactionTestCase):
         self.assertEqual(self.cores[later.pk]['task_status'], 1)
         self.assertEqual(results[-1]['state'], 'complete')
         self.assertEqual(PlanOrderAction.objects.filter(kind='start').count(), 1)
+
+    def test_shift_waiting_or_paused_task_blocks_all_writes_until_reviewed_as_running(self):
+        previous = self.make_order(day=7)
+        today = self.make_order()
+        action_uid = None
+        for state in (1, 3):
+            self.cores[previous.pk]['task_status'] = state
+            for attempt in range(2):
+                with self.subTest(state=state, attempt=attempt):
+                    result = shift_step(DAY, 'injection', MACHINE, shift_key(DAY, 'injection', MACHINE),
+                        self.user.pk, 'SYNTHETIC reviewed shift', transport_factory=self.factory)
+                    self.assertEqual((result['state'], result['code']), ('blocked', 'task_finish_requires_review'))
+                    self.assertFalse(result['more'])
+                    action = PlanOrderAction.objects.get(pk=result['action_uid'])
+                    self.assertEqual((action.kind, action.attempt), ('finish', 0))
+                    if action_uid is None:
+                        action_uid = result['action_uid']
+                    self.assertEqual(result['action_uid'], action_uid)
+                    self.assertEqual(self.writes(), [])
+                    self.assertFalse(PlanOrderAction.objects.filter(kind__in=['close', 'start']).exists())
+                    self.assertEqual(self.cores[previous.pk]['order_status'], 2)
+                    self.assertEqual(self.cores[today.pk]['task_status'], 1)
+        # The operator has independently reviewed MES and it is now executing.
+        self.cores[previous.pk]['task_status'] = 2
+        result = shift_step(DAY, 'injection', MACHINE, shift_key(DAY, 'injection', MACHINE),
+            self.user.pk, 'SYNTHETIC reviewed shift', transport_factory=self.factory)
+        self.assertEqual((result['state'], result['action_uid']), ('confirmed', action_uid))
+        action = PlanOrderAction.objects.get(pk=action_uid)
+        self.assertEqual(action.attempt, 1)
+        self.assertEqual([call[1] for call in self.writes()], ['finish'])
+        self.assertFalse(PlanOrderAction.objects.filter(kind__in=['close', 'start']).exists())
+        self.assertEqual(self.cores[today.pk]['task_status'], 1)
 
     def test_later_sequence_cannot_start_while_earlier_task_is_active(self):
         earlier, later = self.make_order(sequence=1), self.make_order(sequence=2)
@@ -322,14 +354,17 @@ class DailyLifecycleTests(TransactionTestCase):
         self.assertEqual(PlanOrderAction.objects.get(pk=result['action_uid']).attempt, 0)
         self.assertEqual(self.writes(), [])
 
-    def test_cancelled_finish_is_already_observed_without_write(self):
-        order = self.make_order(day=7)
-        self.cores[order.pk]['task_status'] = 5
-        result = self.execute(order, 'finish', context={'date': DAY.isoformat(), 'mode': 'shift'})
-        self.assertEqual((result['state'], result['code']), ('confirmed', 'already_observed'))
-        self.assertEqual(PlanOrderAction.objects.get(pk=result['action_uid']).attempt, 0)
-        self.assertEqual(self.calls, [('read_core', order.pk)])
-        self.assertEqual(self.writes(), [])
+    def test_finished_or_cancelled_finish_is_already_observed_without_write(self):
+        for state in (4, 5):
+            with self.subTest(state=state):
+                order = self.make_order(day=7, sequence=state)
+                self.cores[order.pk]['task_status'] = state
+                before = len(self.calls)
+                result = self.execute(order, 'finish', context={'date': DAY.isoformat(), 'mode': 'shift'})
+                self.assertEqual((result['state'], result['code']), ('confirmed', 'already_observed'))
+                self.assertEqual(PlanOrderAction.objects.get(pk=result['action_uid']).attempt, 0)
+                self.assertEqual(self.calls[before:], [('read_core', order.pk)])
+                self.assertEqual(self.writes(), [])
 
     def test_shift_does_not_close_or_start_today_when_extra_task_is_waiting(self):
         order = self.make_order(day=7)

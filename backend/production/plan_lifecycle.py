@@ -267,7 +267,7 @@ def execute_order_action(order, kind, actor_id, reason, *, context, wanted=None,
             payload = _task_body(ActionItem('start', core['task_id'], core['task_code'], 0, 1,
                 order.code, wanted['part_no']), reason, '', None, int(timezone.now().timestamp() * 1000))
         elif kind == 'finish':
-            if core.get('task_status') not in (1, 2, 3):
+            if core.get('task_status') != 2:
                 raise WorkflowConflict('task_finish_requires_review')
             payload = _task_body(ActionItem('finish', core['task_id'], core['task_code'], 0, core['task_status'],
                 order.code, wanted['part_no']), reason, '', None, int(timezone.now().timestamp() * 1000))

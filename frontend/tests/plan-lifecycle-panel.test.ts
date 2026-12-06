@@ -171,7 +171,10 @@ test("permission and closure blockers lead the tooltip without hiding either beh
   assert.ok(warning.props.title.indexOf("대기 任务 남음") < warning.props.title.indexOf("보고·카운터 차이 큼"));
 });
 test("shift closure denials show the exact reason and do not resubmit or claim a closed order", async () => {
-  for (const [code, ko, zh] of closureCases) {
+  const denialCases = [...closureCases,
+    ["task_finish_requires_review", "실행 중 任务만 完工 가능 · MES 상태 확인 필요", "仅执行中任务可完工，请核对 MES 状态"],
+  ];
+  for (const [code, ko, zh] of denialCases) {
     const f = fixture();
     nodes(f.tree).find(node => node.type === "select" && node.props["aria-label"] === "교대 설비")!
       .props.onChange({ target: { value: "850T-1" } }); f.render(); f.acknowledge();

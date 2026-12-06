@@ -1,6 +1,6 @@
 """Operator-requested MES production-task state changes.
 
-Only four operations exist: start, resume and pause a production task, and close
+Operations start, resume, pause or finish a production task, and close
 the work orders of selected tasks. Every task is re-read immediately before the
 write and checked against what the operator saw (status, machine, task code). The
 write is sent once; there is no automatic retry. The result is confirmed only by
@@ -25,7 +25,7 @@ TASK_ACTIONS = {
     'start': ('/mfg/open/v2/produce_task/_start', {1}, 2),
     'resume': ('/mfg/open/v2/produce_task/_resume', {3}, 2),
     'pause': ('/mfg/open/v2/produce_task/_pause', {2}, 3),
-    'finish': ('/mfg/open/v2/produce_task/_finish', {1, 2, 3}, 4),
+    'finish': ('/mfg/open/v2/produce_task/_finish', {2}, 4),
 }
 CLOSE_ACTION = 'close_work_order'
 ALLOWED_ACTIONS = {*TASK_ACTIONS, CLOSE_ACTION}

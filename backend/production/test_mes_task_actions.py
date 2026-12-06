@@ -100,11 +100,12 @@ class ParseTests(SimpleTestCase):
             with self.subTest(payload=payload), self.assertRaises(ActionRequestError):
                 parse_items(payload)
 
-    def test_finish_requires_an_open_task_state(self):
-        for status in (1, 2, 3):
-            with self.subTest(status=status):
-                items, _ = parse_items({'reason': 'SYNTHETIC shift', 'items': [item('finish', status=status)]})
-                self.assertEqual((items[0].action, items[0].expected_status), ('finish', status))
+    def test_finish_requires_executing_state_and_rejects_waiting_or_paused_before_read(self):
+        items, _ = parse_items({'reason': 'SYNTHETIC shift', 'items': [item('finish', status=2)]})
+        self.assertEqual((items[0].action, items[0].expected_status), ('finish', 2))
+        for status in (1, 3):
+            with self.subTest(status=status), self.assertRaises(ActionRequestError):
+                parse_items({'reason': 'SYNTHETIC shift', 'items': [item('finish', status=status)]})
 
 
 class ExecuteTests(SimpleTestCase):
@@ -148,6 +149,15 @@ class ExecuteTests(SimpleTestCase):
                 mes = FakeMes([response])
                 [result] = self.run_items(mes, item())
                 self.assertEqual((result['outcome'], result['reason']), ('blocked', reason))
+                self.assertEqual(mes.write_paths(), [])
+
+    def test_finish_blocks_waiting_or_paused_readback_without_any_followup_write(self):
+        for status in (1, 3):
+            with self.subTest(status=status):
+                mes = FakeMes([detail(status=status)])
+                [result] = self.run_items(mes, item('finish', status=2))
+                self.assertEqual((result['outcome'], result['reason']), ('blocked', 'status_changed'))
+                self.assertEqual(mes.calls, [(DETAIL_PATH, {'taskId': 101})])
                 self.assertEqual(mes.write_paths(), [])
 
     def test_rejection_keeps_mes_message_without_secrets(self):
