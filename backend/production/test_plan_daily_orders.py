@@ -112,7 +112,7 @@ class DailyPlanOrderTests(TestCase):
         self.assertFalse(PlanWorkOrder.objects.exists())
         self.assertFalse(PlanMesRequest.objects.exists())
 
-    def test_replaced_uid_cannot_reuse_existing_code_even_after_closed_readback(self):
+    def test_replaced_uid_gets_one_new_generation_and_preserves_closed_order_evidence(self):
         plan = new_plan(machine='850T-17', actor=self.user)
         self.approve(plan)
         self.prepare_all()
@@ -127,14 +127,46 @@ class DailyPlanOrderTests(TestCase):
         PlanMesRequestEvent.objects.create(request=request, state='confirmed', evidence={
             'complete': True, 'work_order_code': order.code, 'status': 5,
         })
+        original_order = PlanWorkOrder.objects.filter(pk=order.pk).values().get()
+        original_request = PlanMesRequest.objects.filter(pk=request.pk).values().get()
+        original_history = list(request.events.order_by('id').values())
         replacement = self.upload(plan, part_no='SYNTHETIC-REPLACEMENT')
         self.assertNotEqual(replacement.work_uid, plan.work_uid)
         self.approve(replacement)
         result = self.prepare_all()[0]
-        self.assertEqual(result['state'], 'blocked')
-        self.assertIn('daily_order_code_conflict', result['blockers'])
-        self.assertEqual(PlanWorkOrder.objects.get().code, 'WJ-ZS-20261008-17-1')
-        self.assertEqual(PlanWorkOrder.objects.get().members, [str(plan.work_uid)])
+        self.assertEqual(result['work_order_code'], 'WJ-ZS-20261008-17-1-R2')
+        self.assertEqual(result['state'], 'disabled')
+        generated = PlanWorkOrder.objects.exclude(pk=order.pk).get()
+        self.assertEqual(generated.members, [str(replacement.work_uid)])
+        self.assertEqual(generated.approved_snapshot['part_no'], 'SYNTHETIC-REPLACEMENT')
+        repeated = self.prepare_all()[0]
+        self.assertEqual((repeated['state'], repeated['work_order_code']), ('unchanged', generated.code))
+        self.assertEqual(PlanWorkOrder.objects.filter(pk=order.pk).values().get(), original_order)
+        self.assertEqual(PlanMesRequest.objects.filter(pk=request.pk).values().get(), original_request)
+        self.assertEqual(list(request.events.order_by('id').values()), original_history)
+        self.assertEqual(PlanWorkOrder.objects.count(), 2)
+        self.assertEqual(PlanMesRequest.objects.count(), 2)
+
+    def test_unresolved_attempted_request_blocks_replacement_generation(self):
+        plan = new_plan(machine='850T-17', actor=self.user)
+        self.approve(plan)
+        self.prepare_all()
+        order = PlanWorkOrder.objects.get()
+        original_order = PlanWorkOrder.objects.filter(pk=order.pk).values().get()
+        request = PlanMesRequest.objects.get()
+        request.state, request.attempt = 'uncertain', 1
+        request.save(update_fields=['state', 'attempt'])
+        PlanMesRequestEvent.objects.create(request=request, state='uncertain', evidence={'code': 'result_unverified'})
+        original_history = list(request.events.order_by('id').values())
+        replacement = self.upload(plan, part_no='SYNTHETIC-REPLACEMENT')
+        self.approve(replacement)
+        for _ in range(2):
+            result = self.prepare_all()[0]
+            self.assertEqual(result['state'], 'blocked')
+            self.assertIn('readback_required', result['blockers'])
+        self.assertEqual(PlanWorkOrder.objects.filter(pk=order.pk).values().get(), original_order)
+        self.assertEqual(list(request.events.order_by('id').values()), original_history)
+        self.assertEqual(PlanWorkOrder.objects.count(), 1)
         self.assertEqual(PlanMesRequest.objects.count(), 1)
 
     def test_missing_part_is_skipped_while_valid_unresolved_identity_can_prepare(self):

@@ -39,6 +39,7 @@ class DailyDispatchTests(PlanServiceFixture, TransactionTestCase):
         self.dispatch_timeout = False
         self.mutate_info = None
         self.after_info = None
+        self.response_overrides = {}
 
     def info(self):
         setup = self.req.intent['setup']
@@ -90,6 +91,8 @@ class DailyDispatchTests(PlanServiceFixture, TransactionTestCase):
         self.assertEqual(kwargs['params']['access_token'], APP_TOKEN)
         payload = parse_json_exact(kwargs['data'])
         self.calls.append({'path': path, 'payload': payload, 'token': APP_TOKEN})
+        if path in self.response_overrides:
+            return self.response_overrides[path]
         if path == INFO_PATH:
             self.assertEqual(payload, {'workOrderCodeList': [self.req.work_order.code]})
             data = self.info()
@@ -218,6 +221,42 @@ class DailyDispatchTests(PlanServiceFixture, TransactionTestCase):
         result = dispatch_daily_order(self.req.uid, self.service())
         self.assertEqual(result['dispatch_state'], 'blocked')
         self.assert_dispatch_not_written()
+
+    def test_dispatch_preflight_permission_denial_is_preserved_without_write(self):
+        self.mark_created()
+        self.response_overrides[INFO_PATH] = synthetic_response({'code': 3500060, 'message': 'private-provider-text'})
+        result = dispatch_daily_order(self.req.uid, self.service())
+        self.assertEqual((result['dispatch_state'], result['dispatch_blockers']), ('blocked', ['permission_required']))
+        self.assertEqual(self.paths().count(INFO_PATH), 1)
+        self.assert_dispatch_not_written()
+        self.assertNotIn('private-provider-text', str(result))
+
+    def test_dispatch_write_permission_denial_is_rejected_without_readback_or_replay(self):
+        self.mark_created()
+        self.response_overrides[DISPATCH_PATH] = synthetic_response({'code': 3500060, 'message': 'private-provider-text'})
+        result = dispatch_daily_order(self.req.uid, self.service())
+        self.assertEqual((result['dispatch_state'], result['dispatch_blockers']), ('rejected', ['permission_required']))
+        self.assertEqual(self.paths().count(DISPATCH_PATH), 1)
+        self.assertNotIn(TASK_PATH, self.paths())
+        before = list(self.calls)
+        with self.assertRaises(WorkflowConflict):
+            dispatch_daily_order(self.req.uid, self.service())
+        self.assertEqual(self.calls, before)
+        self.assertNotIn('private-provider-text', str(result))
+
+    def test_dispatch_readback_permission_denial_stays_visible_on_readonly_recheck(self):
+        self.mark_created()
+        self.response_overrides[TASK_PATH] = synthetic_response({'code': 3500060, 'message': 'private-provider-text'})
+        result = dispatch_daily_order(self.req.uid, self.service())
+        self.assertEqual((result['dispatch_state'], result['dispatch_blockers']), ('uncertain', ['permission_required']))
+        self.assertEqual(self.paths().count(TASK_PATH), 1)
+        self.assertEqual(self.paths().count(DISPATCH_PATH), 1)
+        before = len(self.calls)
+        with override_settings(MES_PLAN_WRITES_ENABLED=False, MES_DAILY_ORDER_MACHINES=[]):
+            result = recheck_daily_dispatch(self.req.uid, self.service())
+        self.assertEqual((result['dispatch_state'], result['dispatch_blockers']), ('uncertain', ['permission_required']))
+        self.assertEqual(self.paths()[before:], [TASK_PATH])
+        self.assertNotIn('private-provider-text', str(result))
 
     def test_dispatch_info_quantity_mismatch_is_blocked_before_write(self):
         self.mark_created()

@@ -70,7 +70,9 @@ class RouteTransportTests(SimpleTestCase):
         items, reason = parse_items({'reason': '상태 확인', 'items': [item()]})
         results = execute_actions(items, reason, send=mes, actor_label='test')
         self.assertEqual(results[0]['outcome'], 'blocked')
-        self.assertEqual(results[0]['reason'], 'mes_read_failed')
+        self.assertEqual(results[0]['reason'], 'permission_required')
+        self.assertEqual(results[0]['mes_code'], 3500060)
+        self.assertEqual(len(mes.calls), 1)
         self.assertEqual(mes.write_paths(), [])
 
 
@@ -84,7 +86,9 @@ class ParseTests(SimpleTestCase):
         bad = [
             None, {'items': [item()]}, {'reason': ' ', 'items': [item()]}, {'reason': 'x' * 201, 'items': [item()]},
             {'reason': 'r', 'items': []}, {'reason': 'r', 'items': [item()] * 31},
-            {'reason': 'r', 'items': [item(action='finish')]},
+            {'reason': 'r', 'items': [item(action='scrap')]},
+            {'reason': 'r', 'items': [item('cancel', status=1)]},  # requires the daily-order lifecycle
+            {'reason': 'r', 'items': [item(action='finish', status=4)]},
             {'reason': 'r', 'items': [item(task_id='12a')]},
             {'reason': 'r', 'items': [item(machine=18)]},
             {'reason': 'r', 'items': [item(status=4)]},
@@ -96,6 +100,13 @@ class ParseTests(SimpleTestCase):
         for payload in bad:
             with self.subTest(payload=payload), self.assertRaises(ActionRequestError):
                 parse_items(payload)
+
+    def test_finish_requires_executing_state_and_rejects_waiting_or_paused_before_read(self):
+        items, _ = parse_items({'reason': 'SYNTHETIC shift', 'items': [item('finish', status=2)]})
+        self.assertEqual((items[0].action, items[0].expected_status), ('finish', 2))
+        for status in (1, 3):
+            with self.subTest(status=status), self.assertRaises(ActionRequestError):
+                parse_items({'reason': 'SYNTHETIC shift', 'items': [item('finish', status=status)]})
 
 
 class ExecuteTests(SimpleTestCase):
@@ -141,6 +152,15 @@ class ExecuteTests(SimpleTestCase):
                 self.assertEqual((result['outcome'], result['reason']), ('blocked', reason))
                 self.assertEqual(mes.write_paths(), [])
 
+    def test_finish_blocks_waiting_or_paused_readback_without_any_followup_write(self):
+        for status in (1, 3):
+            with self.subTest(status=status):
+                mes = FakeMes([detail(status=status)])
+                [result] = self.run_items(mes, item('finish', status=2))
+                self.assertEqual((result['outcome'], result['reason']), ('blocked', 'status_changed'))
+                self.assertEqual(mes.calls, [(DETAIL_PATH, {'taskId': 101})])
+                self.assertEqual(mes.write_paths(), [])
+
     def test_rejection_keeps_mes_message_without_secrets(self):
         mes = FakeMes([detail()], [{'code': 400, 'subCode': 'E1', 'needCheck': 1,
                                     'message': 'access_token=abc 任务状态不允许暂停'}])
@@ -149,6 +169,53 @@ class ExecuteTests(SimpleTestCase):
         self.assertEqual(result['need_check'], 1)
         self.assertNotIn('abc', result['mes_message'])
         self.assertIn('任务状态不允许暂停', result['mes_message'])
+
+    def assert_permission_result(self, result, outcome):
+        self.assertEqual((result['outcome'], result['reason'], result['mes_code']),
+                         (outcome, 'permission_required', 3500060))
+        self.assertEqual((result['mes_sub_code'], result['mes_message'], result['need_check']), ('', '', None))
+        self.assertNotIn('private-provider-value', str(result))
+
+    def permission_denial(self):
+        return {'code': 3500060, 'subCode': 'private-provider-value', 'needCheck': 1,
+                'message': 'https://private-provider-value.invalid arbitrary-secret private-provider-value'}
+
+    def test_preflight_permission_denial_blocks_task_and_close_without_any_write(self):
+        for action in ('pause', 'close_work_order'):
+            with self.subTest(action=action):
+                mes = FakeMes([self.permission_denial()])
+                [result] = self.run_items(mes, item(action))
+                self.assert_permission_result(result, 'blocked')
+                self.assertEqual(mes.calls, [(DETAIL_PATH, {'taskId': 101})])
+
+    def test_task_write_permission_denial_is_rejected_once_without_readback(self):
+        for action, status in (('start', 1), ('resume', 3), ('pause', 2), ('finish', 2)):
+            with self.subTest(action=action):
+                mes = FakeMes([detail(status=status)], [self.permission_denial()])
+                [result] = self.run_items(mes, item(action, status=status))
+                self.assert_permission_result(result, 'rejected')
+                self.assertEqual(len(mes.calls), 2)
+                self.assertEqual(mes.write_paths(), [f'/mfg/open/v2/produce_task/_{action}'])
+
+    def test_postwrite_permission_denial_is_uncertain_without_repeating_write(self):
+        for action, status in (('start', 1), ('resume', 3), ('pause', 2), ('finish', 2)):
+            with self.subTest(action=action):
+                mes = FakeMes([detail(status=status), self.permission_denial()], [{'code': 200}])
+                [result] = self.run_items(mes, item(action, status=status))
+                self.assert_permission_result(result, 'uncertain')
+                self.assertIsNone(result['status_after'])
+                self.assertEqual(len(mes.calls), 3)
+                self.assertEqual(mes.write_paths(), [f'/mfg/open/v2/produce_task/_{action}'])
+
+    def test_batch_close_permission_denial_rejects_every_item_without_repeat(self):
+        mes = FakeMes([detail('1', 2), detail('2', 2, code='C2', work_order='GD-2')], [self.permission_denial()])
+        results = self.run_items(mes, item('close_work_order', '1'),
+                                 item('close_work_order', '2', code='C2', work_order='GD-2'))
+        self.assertEqual(len(results), 2)
+        for result in results:
+            self.assert_permission_result(result, 'rejected')
+        self.assertEqual(len(mes.calls), 3)
+        self.assertEqual(mes.write_paths(), [CLOSE_PATH])
 
     def test_unknown_write_outcome_is_uncertain_and_never_retried(self):
         mes = FakeMes([detail()], [RuntimeError('connection reset')])
@@ -218,20 +285,21 @@ class ActionViewTests(TestCase):
         self.assertEqual(response.status_code, 409)
         request = self.factory.get('/api/production/mes-task-actions/')
         force_authenticate(request, user=self.staff)
-        self.assertEqual(MesTaskActionView.as_view()(request).data, {'enabled': False, 'permitted': True})
+        self.assertEqual(MesTaskActionView.as_view()(request).data,
+                         {'enabled': False, 'permitted': True, 'daily_order_machines': []})
         self.assertFalse(MesTaskActionLog.objects.exists())
 
-    @override_settings(MES_TASK_ACTIONS_ENABLED=True)
+    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_DAILY_ORDER_MACHINES=['850T-17'])
     def test_requires_plan_edit_permission(self):
         self.assertEqual(self.post(self.viewer, {'reason': 'r', 'items': [item()]}).status_code, 403)
 
-    @override_settings(MES_TASK_ACTIONS_ENABLED=True)
+    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_DAILY_ORDER_MACHINES=['850T-17'])
     def test_invalid_request_writes_nothing(self):
         response = self.post(self.staff, {'reason': '', 'items': [item()]})
         self.assertEqual(response.status_code, 400)
         self.assertFalse(MesTaskActionLog.objects.exists())
 
-    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_TASK_ACTION_OPERATOR_ID=None)
+    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_DAILY_ORDER_MACHINES=['850T-17'], MES_TASK_ACTION_OPERATOR_ID=None)
     def test_logs_every_result_with_the_server_actor_and_clears_task_cache(self):
         mes = FakeMes([detail(status=2), detail(status=3), detail('5', 3)], [{'code': 200}])
         original = MesTaskActionView.sender
@@ -256,3 +324,34 @@ class ActionViewTests(TestCase):
         self.assertEqual((log.actor, log.action, log.outcome, log.status_after), (self.staff, 'pause', 'confirmed', 3))
         self.assertEqual(log.request_id, response.data['request_id'])
         self.assertIsNone(cache.get(TASK_LIST_CACHE_KEY))
+
+    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_DAILY_ORDER_MACHINES=[])
+    def test_default_empty_pilot_blocks_before_provider_or_log_and_get_exposes_empty_scope(self):
+        with patch.object(MesTaskActionView, 'sender') as send, \
+                patch('production.plan_lifecycle.execute_order_action') as lifecycle:
+            response = self.post(self.staff, {'reason': 'SYNTHETIC pause', 'items': [item()]})
+            self.assertEqual((response.status_code, response.data['code']), (409, 'pilot_disabled'))
+            request = self.factory.get('/api/production/mes-task-actions/')
+            force_authenticate(request, user=self.staff)
+            availability = MesTaskActionView.as_view()(request)
+        self.assertEqual(availability.data, {'enabled': True, 'permitted': True, 'daily_order_machines': []})
+        self.assertEqual(availability['Cache-Control'], 'no-store')
+        send.assert_not_called()
+        lifecycle.assert_not_called()
+        self.assertFalse(MesTaskActionLog.objects.exists())
+        self.assertIsNotNone(cache.get(TASK_LIST_CACHE_KEY))
+
+    @override_settings(MES_TASK_ACTIONS_ENABLED=True, MES_DAILY_ORDER_MACHINES=['850T-17'])
+    def test_one_outside_pilot_item_blocks_entire_batch_before_provider(self):
+        with patch.object(MesTaskActionView, 'sender') as send, \
+                patch('production.plan_lifecycle.execute_order_action') as lifecycle:
+            response = self.post(self.staff, {'reason': 'SYNTHETIC batch',
+                'items': [item(), item(task_id='102', machine=16)]})
+            request = self.factory.get('/api/production/mes-task-actions/')
+            force_authenticate(request, user=self.staff)
+            availability = MesTaskActionView.as_view()(request)
+        self.assertEqual((response.status_code, response.data['code']), (409, 'pilot_disabled'))
+        self.assertEqual(availability.data['daily_order_machines'], ['850T-17'])
+        send.assert_not_called()
+        lifecycle.assert_not_called()
+        self.assertFalse(MesTaskActionLog.objects.exists())

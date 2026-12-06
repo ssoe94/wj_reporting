@@ -6,18 +6,8 @@ from django.core.management.base import BaseCommand
 from django.db import transaction
 from django.utils import timezone
 
-from production.mes_progress import (
-    extract_equipment_name,
-    extract_mes_material_name,
-    extract_qty,
-    fetch_all_progress_reports,
-    get_business_date,
-    is_machining_progress_report,
-    normalize_equipment_key,
-    normalize_mes_part_no,
-    normalize_plan_type,
-    parse_report_time,
-)
+from production.mes_progress import fetch_all_progress_reports
+from production.plan_lifecycle_report_sync import prepare_report_row
 from production.models import ProductionMesReportRecord
 
 
@@ -57,36 +47,11 @@ class Command(BaseCommand):
         prepared = []
         skipped = 0
         for row in rows:
-            report_time = parse_report_time(row.get('reportTime'))
-            plan_type = normalize_plan_type(row.get('processCode'))
-            equipment_name = extract_equipment_name(row)
-            equipment_key = normalize_equipment_key(plan_type or '', equipment_name) if plan_type else ''
-            part_no = normalize_mes_part_no(row)
-            report_qty = extract_qty(row)
-            detail_id = row.get('reportRecordDetailId') or row.get('id')
-
-            if not detail_id or not report_time or not plan_type or not equipment_key or not part_no:
+            payload = prepare_report_row(row)
+            if payload is None:
                 skipped += 1
                 continue
-            if plan_type == 'machining' and not is_machining_progress_report(row):
-                skipped += 1
-                continue
-
-            prepared.append({
-                'report_record_detail_id': int(detail_id),
-                'report_record_id': row.get('reportRecordId'),
-                'report_record_code': row.get('reportRecordCode') or '',
-                'business_date': get_business_date(report_time),
-                'plan_type': plan_type,
-                'process_code': (row.get('processCode') or '').strip().upper(),
-                'report_time': report_time,
-                'equipment_name': equipment_name,
-                'equipment_key': equipment_key,
-                'part_no': part_no,
-                'material_name': extract_mes_material_name(row),
-                'report_qty': report_qty,
-                'raw_payload': row,
-            })
+            prepared.append(payload)
 
         created = 0
         updated = 0
@@ -114,6 +79,24 @@ class Command(BaseCommand):
         # round resumes on later ticks, without delaying the next MES tick for
         # a full fleet scan. Dry runs never run the side task.
         if not dry_run:
+            try:
+                from production.plan_lifecycle_tracking import sync_daily_tracking
+                tracking = sync_daily_tracking()
+                self.stdout.write(f'[Daily order tracking] {tracking}')
+            except Exception:
+                self.stderr.write('[Daily order tracking] Deferred; MES report sync completed successfully.')
+            try:
+                from production.plan_lifecycle_report_sync import sync_due_order_reports
+                report_proof = sync_due_order_reports(now=now)
+                self.stdout.write(f'[Daily order report proof] {report_proof}')
+            except Exception:
+                self.stderr.write('[Daily order report proof] Deferred; unproven orders stay pending.')
+            try:
+                from production.plan_lifecycle import run_automatic_shift
+                shift = run_automatic_shift()
+                self.stdout.write(f'[Daily order shift] {shift}')
+            except Exception:
+                self.stderr.write('[Daily order shift] Deferred; MES report sync completed successfully.')
             try:
                 from lgent.continuous import run
                 result=run(60,min_interval_seconds=1800)

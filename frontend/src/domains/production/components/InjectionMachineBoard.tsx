@@ -10,6 +10,7 @@ import { getMesTaskReconciliation } from "@/domains/production/mes-task-reconcil
 import { assessmentTone, reconciliationQueryOptions, type ReconciliationPlan, type ReconciliationTask } from "@/domains/production/mes-task-reconciliation";
 import {
   buildMachineBoardRows,
+  canSelectDailyTaskStart,
   INJECTION_MACHINE_COUNT,
   MACHINE_BOARD_GROUPS,
   machineMesEmptyLabel,
@@ -19,7 +20,7 @@ import {
   recommendTaskActions,
   type TaskRecommendation,
 } from "@/domains/production/injection-machine-board";
-import { getMesTaskActionAvailability, type MesTaskActionItem } from "@/domains/production/mes-task-actions-api";
+import { getMesTaskActionAvailability, mesTaskActionFence, type MesTaskActionItem } from "@/domains/production/mes-task-actions-api";
 import { MesTaskActionDialog } from "@/domains/production/components/MesTaskActionDialog";
 import {
   deriveInjectionQuality,
@@ -119,6 +120,7 @@ export function InjectionMachineBoard({
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
   const [selectedTasks, setSelectedTasks] = useState<ReadonlySet<string>>(new Set());
   const [actionDialog, setActionDialog] = useState<{ title: string; items: MesTaskActionItem[] } | null>(null);
+  const taskAttempts = useRef(new Set<string>());
   const queryClient = useQueryClient();
   const availabilityQuery = useQuery({
     queryKey: ["production", "mes-task-actions", "availability"],
@@ -363,7 +365,7 @@ export function InjectionMachineBoard({
 
   function toActionItem(row: MachineBoardRow, task: ReconciliationTask, action: MesTaskActionItem["action"]): MesTaskActionItem | null {
     if (row.machineNumber === null || !task.task_code) return null;
-    return {
+    const item: MesTaskActionItem = {
       action,
       task_id: task.task_id,
       task_code: task.task_code,
@@ -372,6 +374,7 @@ export function InjectionMachineBoard({
       work_order_code: task.work_order_code,
       part_no: task.part_no,
     };
+    return taskAttempts.current.has(mesTaskActionFence(item)) ? null : item;
   }
 
   function toggleTask(taskId: string) {
@@ -406,11 +409,19 @@ export function InjectionMachineBoard({
         return task && item.action ? toActionItem(row, task, item.action) : null;
       });
     const selected = tasks.filter((task) => selectedTasks.has(task.task_id));
+    const startable = selected.filter(task => canSelectDailyTaskStart(row, task, businessDate,
+      availabilityQuery.data?.daily_order_machines || []));
     const pausable = selected.filter((task) => task.status === 2);
     const closable = selected.filter((task) => task.work_order_code);
     const disabled = !actionsEnabled;
     return (
       <div className="machine-board__action-bar">
+        <button className="button button--primary machine-board__action" type="button"
+          disabled={disabled || selected.length !== 1 || startable.length !== 1
+            || !toActionItem(row, startable[0], "start")}
+          onClick={() => openActions(`${label} · ${text("action.kind.start")}`, startable.map(task => toActionItem(row, task, "start")))}>
+          {language === "ko" ? "선택 작업 开工" : "选中任务开工"}
+        </button>
         <button
           className="button button--primary machine-board__action"
           disabled={disabled || !recommended.length}
@@ -794,7 +805,7 @@ export function InjectionMachineBoard({
         </div>
       )}
       {upcomingPlans?.[tab]}
-      {actionDialog ? <MesTaskActionDialog items={actionDialog.items} onClose={closeActions} title={actionDialog.title} /> : null}
+      {actionDialog ? <MesTaskActionDialog attempts={taskAttempts.current} items={actionDialog.items} onClose={closeActions} title={actionDialog.title} /> : null}
     </section>
   );
 }
