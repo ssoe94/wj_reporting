@@ -187,3 +187,53 @@ test("shift closure denials show the exact reason and do not resubmit or claim a
     f.setLanguage("zh"); assert.ok(text(notice()).includes(zh)); assert.equal(f.calls.length, 1);
   }
 });
+
+test("previous open orders and their reasons remain visible with writes off, including late reports", () => {
+  const f = fixture(), data = snapshot();
+  data.write_enabled = false;
+  data.rows[7].warnings = ["counter_report_gap", "late_progress_report"];
+  data.backlog = { count: 2, oldest_date: "2026-12-02", rows: [{
+    order_uid: "prior-02", work_order_code: "WO-02", business_date: "2026-12-02", machine_name: "850T-1",
+    part_no: "P02", reason_code: "close_rejected", failed_reason: "需关闭前序任务",
+  }, {
+    order_uid: "prior-04", work_order_code: "WO-04", business_date: "2026-12-04", machine_name: "850T-1",
+    part_no: "P04", reason_code: "report_sync_pending", late_progress_report: true,
+  }] };
+  f.setData(data);
+  const backlog = () => text(nodes(f.tree).find(node => node.props.className === "plan-lifecycle__backlog"));
+  assert.match(backlog(), /마감 안 된 이전 工单2건가장 오래된 날짜 2026-12-02/);
+  assert.match(backlog(), /WO-02.*close_rejected需关闭前序任务.*WO-04.*报工 동기화 대기/);
+  assert.match(backlog(), /마감 후 报工/);
+  f.setLanguage("zh");
+  assert.match(backlog(), /未关闭的前序工单2 单最早 2026-12-02/);
+  assert.match(text(f.tree), /完工后报工/);
+  assert.equal(f.calls.length, 0);
+});
+
+test("forced finish review requires a separate acknowledgement of the exact task before posting", async () => {
+  const f = fixture(), data = snapshot();
+  data.backlog = { count: 1, oldest_date: "2026-12-02", rows: [{
+    order_uid: "prior-02", work_order_code: "WO-02", business_date: "2026-12-02", machine_name: "850T-1",
+    part_no: "P02", reason_code: "material_input_review_required",
+    review: { key: "approval-key", action_uid: "rejected-action", reason_code: "material_input_review_required",
+      reported_quantity: "0.004", task_code: "TASK-02" },
+  }] };
+  f.setData(data); f.acknowledge();
+  f.button("투입 기록 검토").props.onClick(); f.render();
+  assert.match(text(f.tree), /TASK-02 · 报工 0\.004/);
+  assert.equal(f.button("강제 完工 승인").props.disabled, true);
+  const review = nodes(f.tree).find(node => node.props.className === "plan-lifecycle__review")!;
+  nodes(review).find(node => node.type === "input")!.props.onChange({ target: { checked: true } });
+  f.render();
+  assert.equal(f.button("강제 完工 승인").props.disabled, false);
+  f.button("강제 完工 승인").props.onClick();
+  assert.deepEqual(f.calls[0].intent, {
+    action: "approve_finish", order_uid: "prior-02", action_uid: "rejected-action", key: "approval-key",
+  });
+  f.resolve({ result: { state: "confirmed", code: "finished", action_uid: "force-result", more: false },
+    snapshot: data, steps: 1, stopped: false, uncertain: false, reason: "result" });
+  await new Promise(resolve => setImmediate(resolve));
+  f.render();
+  assert.equal(f.button("투입 기록 검토").props.disabled, true);
+  assert.equal(f.calls.length, 1);
+});

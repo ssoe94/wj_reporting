@@ -20,6 +20,18 @@
 .plan-lifecycle__steps { display: flex; gap: 3px; max-width: 152px; margin: 4px 0; }
 .plan-lifecycle__steps i { display: block; flex: 1; height: 3px; background: var(--wj-border); border-radius: 2px; }
 .plan-lifecycle__steps .is-current { background: var(--wj-accent-strong); }
+.plan-lifecycle__backlog { border-top: 1px solid var(--wj-border); margin-top: 8px; padding: 8px 0; }
+.plan-lifecycle__backlog header, .plan-lifecycle__review { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px; }
+.plan-lifecycle__backlog h5, .plan-lifecycle__backlog p, .plan-lifecycle__backlog ul { margin: 0; }
+.plan-lifecycle__backlog header > span, .plan-lifecycle__backlog p { color: var(--wj-muted); }
+.plan-lifecycle__backlog ul { padding: 0; list-style: none; }
+.plan-lifecycle__backlog li { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; align-items: start;
+  gap: 4px 12px; padding: 6px 0; border-bottom: 1px solid var(--wj-border); }
+.plan-lifecycle__backlog-order, .plan-lifecycle__backlog-reason { display: flex; flex-wrap: wrap; align-items: baseline;
+  gap: 2px 8px; overflow-wrap: anywhere; }
+.plan-lifecycle__backlog-order time, .plan-lifecycle__backlog-reason small { color: var(--wj-muted); }
+.plan-lifecycle__review { grid-column: 1 / -1; }
+.plan-lifecycle__review > span { overflow-wrap: anywhere; }
 @media (max-width: 760px) {
   .plan-lifecycle table.plan-lifecycle__table { display: block; min-width: 0; }
   .plan-lifecycle__table thead { display: none; }
@@ -31,6 +43,7 @@
   .plan-lifecycle__action-pair { width: 100%; }
   .plan-lifecycle__action-pair select { flex: 1; min-width: 0; }
   .plan-lifecycle__controls .plan-lifecycle__ack { width: 100%; }
+  .plan-lifecycle__backlog li { grid-template-columns: minmax(0, 1fr); }
 }
 .plan-workflow h4 { font-size: 15px; margin: 0; }
 .plan-workflow p { margin: 4px 0; line-height: 1.5; }

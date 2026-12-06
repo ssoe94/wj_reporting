@@ -26,9 +26,11 @@ TASK_ACTIONS = {
     'resume': ('/mfg/open/v2/produce_task/_resume', {3}, 2),
     'pause': ('/mfg/open/v2/produce_task/_pause', {2}, 3),
     'finish': ('/mfg/open/v2/produce_task/_finish', {2}, 4),
+    'cancel': ('/mfg/open/v1/produce_task/_cancel', {1}, 5),
 }
 CLOSE_ACTION = 'close_work_order'
-ALLOWED_ACTIONS = {*TASK_ACTIONS, CLOSE_ACTION}
+# Cancellation is irreversible and only exposed by the durable daily-order lifecycle.
+ALLOWED_ACTIONS = {*TASK_ACTIONS, CLOSE_ACTION} - {'cancel'}
 MAX_ITEMS = 30
 MAX_REASON = 200
 MESSAGE_LIMIT = 200
@@ -110,13 +112,22 @@ def _machine(detail: dict[str, Any]) -> int | None:
     return numbers.pop() if len(numbers) == 1 and None not in numbers else None
 
 
-def _safe_message(payload: Any) -> str:
-    message = payload.get('message') if isinstance(payload, dict) else None
+def safe_mes_message(message: Any) -> str:
     if not isinstance(message, str):
         return ''
-    # Provider messages may echo identifiers or tokens; keep a short, single-line text.
-    message = re.sub(r'(?i)(access_?token|app_?secret|app_?key)\S*', '[redacted]', message)
+    message = re.sub(r'[\x00-\x1f\x7f]', ' ', message[:4000])
+    message = re.sub(r'(?i)\b(?:[a-z][a-z0-9+.-]*://|www\.)[^\s<>"\']+', '[redacted]', message)
+    message = re.sub(r'(?i)\b(?:Bearer|Basic)\s+[^\s,;，；"\']+', '[redacted]', message)
+    message = re.sub(
+        r'''(?ix)\b(?:access[_-]?token|refresh[_-]?token|app[_-]?(?:token|secret|key)|
+            api[_-]?key|client[_-]?secret|token|secret|password|authorization|cookie)\b
+            \s*["']?\s*(?:[:=]\s*|\s+)(?:"[^"]*"|'[^']*'|[^\s,;，；]+)''',
+        '[redacted]', message)
     return ' '.join(message.split())[:MESSAGE_LIMIT]
+
+
+def _safe_message(payload: Any) -> str:
+    return safe_mes_message(payload.get('message') if isinstance(payload, dict) else None)
 
 
 def _ok(payload: Any) -> bool:

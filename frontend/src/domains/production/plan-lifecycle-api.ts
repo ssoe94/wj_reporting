@@ -13,15 +13,18 @@ export async function getPlanLifecycle(scope: LifecycleScope, owner?: string | n
   return parseLifecycleData(data);
 }
 export type LifecycleRun = { result: LifecycleResult | null; snapshot: LifecycleData | null; steps: number;
+  warnings?: string[];
   stopped: boolean; uncertain: boolean; reason: "result" | "network" | "fenced" | "unavailable" | "limit" | "unchanged_key" };
-/** A manual run advances only a confirmed stage, with a newly read server key and one captured owner. */
+const persistentNotices = new Set(["zero_report_force_finished", "approved_force_finished", "previous_close_failed", "auto_start_disabled"]);
+/** A manual shift advances with a fresh server key after confirmation or a definite, nonblocking close rejection. */
 export async function runPlanLifecycle(scope: LifecycleScope, initial: LifecycleIntent, reason: string,
   attempts: Set<string>, onStep?: (result: LifecycleResult, steps: number) => void): Promise<LifecycleRun> {
   const fixedScope = { ...scope }, intent = { ...initial }, owner = getAuthSessionSnapshot().id;
   if (!validLifecycleScope(fixedScope) || (intent.action !== "recheck" && (!reason.trim() || reason.trim().length > 200))) throw Error("Invalid lifecycle action");
   let result: LifecycleResult | null = null, snapshot: LifecycleData | null = null, steps = 0;
+  const warnings = new Set<string>();
   let admitted = false;
-  const finish = (why: LifecycleRun["reason"], uncertain = false): LifecycleRun => ({ result, snapshot, steps,
+  const finish = (why: LifecycleRun["reason"], uncertain = false): LifecycleRun => ({ result, snapshot, steps, warnings: [...warnings],
     stopped: why !== "result" || !result || !["confirmed", "complete"].includes(result.state), uncertain, reason: why });
   try {
     snapshot = await getPlanLifecycle(fixedScope, owner);
@@ -36,9 +39,13 @@ export async function runPlanLifecycle(scope: LifecycleScope, initial: Lifecycle
         ...(intent.action === "recheck" ? {} : { reason: reason.trim() }) }, { authSessionId: owner, skipAuthRefresh: true });
       assertAuthSessionCurrent(owner);
       result = parseLifecycleResult(response.data); steps += 1;
+      result.warnings?.forEach(code => warnings.add(code));
+      if (persistentNotices.has(result.code)) warnings.add(result.code);
       onStep?.(result, steps);
       admitted = false;
-      if (result.state !== "confirmed" || !result.more || intent.action !== "shift") {
+      const closeRejected = result.state === "rejected" && result.code === "close_rejected"
+        && result.warnings?.includes("previous_close_failed");
+      if (!result.more || intent.action !== "shift" || (result.state !== "confirmed" && !closeRejected)) {
         snapshot = await getPlanLifecycle(fixedScope, owner);
         return finish("result", result.state === "uncertain");
       }

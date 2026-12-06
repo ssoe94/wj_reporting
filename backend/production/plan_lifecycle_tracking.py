@@ -71,7 +71,9 @@ def project_order(order, observation, actions=(), *, now=None, estimated_quantit
         warnings.add('permission_required')
     for action in actions:
         code = (_get(action, 'evidence') or {}).get('code')
-        if code in ('waiting_tasks_block_close', 'unfinished_tasks_block_close', 'task_closure_unverified'):
+        if code in ('waiting_tasks_block_close', 'unfinished_tasks_block_close', 'task_closure_unverified',
+                    'mes_confirmation_required', 'material_input_review_required', 'zero_report_force_finished',
+                    'close_rejected', 'report_sync_pending'):
             warnings.add(code)
     if observation is not None and _get(observation, 'order_version') != order.version:
         warnings.add('tracking_version_changed')
@@ -195,7 +197,8 @@ def read_tracking_rows(orders, *, now=None):
             latest = PlanOrderAction.objects.filter(order_id=OuterRef('order_id'), kind=OuterRef('kind'))\
                 .order_by('-created_at', '-uid').values('pk')[:1]
             for row in PlanOrderAction.objects.filter(order_id__in=batch,
-                    kind__in=('start', 'finish', 'close', 'update_quantity'), pk=Subquery(latest)):
+                    kind__in=('start', 'finish', 'force_finish', 'resume', 'cancel', 'close', 'update_quantity'),
+                    pk=Subquery(latest)):
                 actions[row.order_id].append(row)
     except DatabaseError as error:
         if not _schema_missing(error):
@@ -265,6 +268,8 @@ def sync_daily_tracking(*, now=None, transport_factory=None, max_orders=10, max_
                 default=Value(1), output_field=IntegerField()))
             .filter(Q(tracking_snapshot__isnull=True)
                 | ~Q(tracking_snapshot__order_version=F('version'))
+                | Q(tracking_snapshot__payload__report_sync__isnull=False,
+                    tracking_snapshot__payload__order_status__isnull=True)
                 | Q(_priority=0, tracking_snapshot__checked_at__lte=now - timedelta(minutes=5))
                 | Q(_priority=1, tracking_snapshot__checked_at__lte=now - timedelta(hours=1))
                 | Q(_priority=2, tracking_snapshot__checked_at__lte=now - timedelta(days=1)))
@@ -313,6 +318,10 @@ def sync_daily_tracking(*, now=None, transport_factory=None, max_orders=10, max_
                     # Actions may advance a task without changing the order version.
                     result['stale'] += 1
                     continue
+                observation = PlanOrderObservation.objects.filter(order=current, order_version=version).first()
+                evidence = observation.payload.get('report_sync') if observation else None
+                if evidence is not None:
+                    payload['report_sync'] = evidence
                 PlanOrderObservation.objects.update_or_create(order=current,
                     defaults={'order_version': version, 'payload': payload})
                 result['saved'] += 1

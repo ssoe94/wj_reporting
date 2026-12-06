@@ -53,7 +53,7 @@ def _identifier(value):
 
 
 @sensitive_variables()
-def _body(response, *, exact_code_lookup=False, create_response=False):
+def _body(response, *, exact_code_lookup=False, create_response=False, lifecycle_write=None):
     if getattr(response, 'history', ()):
         raise PlanTransportError('redirect_rejected')
     if response.status_code == 401:
@@ -74,6 +74,13 @@ def _body(response, *, exact_code_lookup=False, create_response=False):
         raise PlanTransportError('app_authentication_rejected')
     if body.get('subCode') == 'URL_NO_PERMISSION' or body.get('code') in (403, 3500060):
         raise PlanTransportError('permission_required')
+    if lifecycle_write and type(body.get('needCheck')) is int and body['needCheck'] == 1:
+        raise PlanTransportError('mes_confirmation_required')
+    permissions = body.get('fieldPermission')
+    if (lifecycle_write == 'finish' and type(body.get('code')) is int and body['code'] == 1500159
+            and (body.get('needCheck') is None or type(body['needCheck']) is int and body['needCheck'] == 0)
+            and (permissions is None or isinstance(permissions, dict) and permissions.get('noAccess', []) == [])):
+        raise PlanTransportError('material_input_required')
     # Observed ALI exact-code lookup: an absent order is a domain error,
     # not an empty page. Never accept this envelope on detail or write routes.
     missing_order = (exact_code_lookup and type(body.get('code')) is int
@@ -96,7 +103,6 @@ def _body(response, *, exact_code_lookup=False, create_response=False):
     # Successful ALI reads and import ACKs include this optional field as null.
     if body.get('needCheck') is not None and (type(body['needCheck']) is not int or body['needCheck'] != 0):
         raise PlanTransportError('write_confirmation_required')
-    permissions = body.get('fieldPermission')
     if permissions is not None and (not isinstance(permissions, dict)
             or permissions.get('noAccess', []) != []):
         raise PlanTransportError('field_permission_required')
@@ -106,6 +112,7 @@ def _body(response, *, exact_code_lookup=False, create_response=False):
 class PlanMesServiceTransport:
     READ_PATHS = frozenset({LIST_PATH, BASE_PATH, INPUT_PATH, *MASTER_READ_PATHS})
     WRITE_PATHS = frozenset({CREATE_PATH, DISPATCH_PATH})
+    LIFECYCLE_WRITE_KINDS = {}
 
     @sensitive_variables()
     def __init__(self, *, actor_id, origin=None, token_provider=None, sender=None):
@@ -151,7 +158,8 @@ class PlanMesServiceTransport:
                     params={'access_token': self._token}, data=encode_exact_json(payload),
                     headers={'Content-Type': 'application/json'}, timeout=(3, 15 if write else 7),
                     allow_redirects=False)
-                return _body(response, create_response=(path == CREATE_PATH), exact_code_lookup=(path == LIST_PATH
+                return _body(response, lifecycle_write=self.LIFECYCLE_WRITE_KINDS.get(path) if write else None,
+                    create_response=(path == CREATE_PATH), exact_code_lookup=(path == LIST_PATH
                     and type(payload.get('exactWorkOrderCode')) is str
                     and bool(payload['exactWorkOrderCode'].strip())))
             except PlanTransportError as error:

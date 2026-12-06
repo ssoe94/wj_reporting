@@ -87,6 +87,7 @@ class ParseTests(SimpleTestCase):
             None, {'items': [item()]}, {'reason': ' ', 'items': [item()]}, {'reason': 'x' * 201, 'items': [item()]},
             {'reason': 'r', 'items': []}, {'reason': 'r', 'items': [item()] * 31},
             {'reason': 'r', 'items': [item(action='scrap')]},
+            {'reason': 'r', 'items': [item('cancel', status=1)]},  # requires the daily-order lifecycle
             {'reason': 'r', 'items': [item(action='finish', status=4)]},
             {'reason': 'r', 'items': [item(task_id='12a')]},
             {'reason': 'r', 'items': [item(machine=18)]},

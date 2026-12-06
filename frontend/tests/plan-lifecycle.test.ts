@@ -12,6 +12,13 @@ const snapshot = (key = "stage-1"): contract.LifecycleData => ({ business_date: 
   rows: [], changes: [], shift: { machines: [{ key, machine_name: "850T-1", can_execute: true, blockers: [] }] } });
 const result = (patch: Partial<contract.LifecycleResult> = {}): contract.LifecycleResult => ({
   state: "confirmed", code: "observed", action_uid: "action-1", more: false, ...patch });
+const pendingReview = (key = "force-review-1"): contract.LifecycleBacklog => ({
+  count: 1, oldest_date: "2026-12-03", rows: [{
+    order_uid: "order-1", work_order_code: "SYNTHETIC-WO", business_date: "2026-12-03", machine_name: "850T-1", part_no: "P1",
+    reason_code: "material_input_review_required",
+    review: { key, action_uid: "rejected-action-1", reason_code: "material_input_review_required", reported_quantity: "5", task_code: "TASK-1" },
+  }],
+});
 
 function fixture() {
   const source = ts.transpileModule(readFileSync(new URL("../src/domains/production/plan-lifecycle-api.ts", import.meta.url), "utf8"), {
@@ -63,6 +70,48 @@ test("uncertain, rejected and blocked results stop even if more is true", async 
     const f = fixture(); f.gets.push(snapshot(), snapshot("stage-2")); f.posts.push(result({ state, more: true }));
     const outcome = await f.api.runPlanLifecycle(scope, shift, "교대", new Set());
     assert.equal(outcome.stopped, true); assert.equal(f.calls.filter(row => row.method === "POST").length, 1);
+  }
+});
+
+test("a definite prior close rejection can advance with a new key and remains visible after successful start", async () => {
+  const f = fixture();
+  f.gets.push(snapshot(), snapshot("stage-2"), snapshot("stage-3"));
+  f.posts.push(result({state: "rejected", code: "close_rejected", more: true, warnings: ["previous_close_failed"]}),
+    result({code: "started"}));
+  const outcome = await f.api.runPlanLifecycle(scope, shift, "교대 확인", new Set());
+  assert.equal(outcome.stopped, false);
+  assert.equal(outcome.result?.code, "started");
+  assert.deepEqual(outcome.warnings, ["previous_close_failed"]);
+  assert.deepEqual(f.calls.filter(row => row.method === "POST").map(row => row.body.key), ["stage-1", "stage-2"]);
+
+  for (const denial of [result({state: "rejected", code: "close_rejected", more: true}),
+    result({state: "uncertain", code: "close_rejected", more: true, warnings: ["previous_close_failed"]}),
+    result({state: "rejected", code: "material_input_review_required", more: true, warnings: ["previous_close_failed"]})]) {
+    const blocked = fixture();
+    blocked.gets.push(snapshot(), snapshot("stage-2"));
+    blocked.posts.push(denial);
+    assert.equal((await blocked.api.runPlanLifecycle(scope, shift, "교대 확인", new Set())).stopped, true);
+    assert.equal(blocked.calls.filter(row => row.method === "POST").length, 1);
+  }
+});
+
+test("human force approval sends only the reviewed task action and refuses a revoked or stale capability", async () => {
+  const intent = { action: "approve_finish", order_uid: "order-1", action_uid: "rejected-action-1", key: "force-review-1" } as const;
+  const f = fixture(), data = { ...snapshot(), backlog: pendingReview() };
+  f.gets.push(data, data); f.posts.push(result({ more: true }));
+  await f.api.runPlanLifecycle(scope, intent, "투입 기록 확인", new Set());
+  assert.deepEqual(f.calls.filter(row => row.method === "POST").map(row => row.body), [{ ...scope, ...intent, reason: "투입 기록 확인" }]);
+  for (const current of [{ ...data, backlog: pendingReview("new-key") }, { ...data, can_operate: false },
+    { ...data, backlog: { ...pendingReview(), rows: [{ ...pendingReview().rows[0], review: null }] } }]) {
+    const stale = fixture(); stale.gets.push(current);
+    assert.equal((await stale.api.runPlanLifecycle(scope, intent, "투입 기록 확인", new Set())).reason, "unavailable");
+    assert.equal(stale.calls.filter(row => row.method === "POST").length, 0);
+  }
+  const review = pendingReview(), row = review.rows[0];
+  for (const patch of [{ reason_code: "mes_confirmation_required" }, { reported_quantity: "0.00" }, { task_code: null }]) {
+    const malformed = contract.parseLifecycleData({ ...snapshot(), backlog: { ...review,
+      rows: [{ ...row, review: { ...row.review, ...patch } }] } });
+    assert.equal(malformed.backlog?.rows[0].review, null);
   }
 });
 

@@ -22,6 +22,8 @@ QC = '/quality/open/v1/task/_list'
 RECEIPTS = '/mfg/open/v2/progress_report/_list_inbound_record'
 START = '/mfg/open/v2/produce_task/_start'
 FINISH = '/mfg/open/v2/produce_task/_finish'
+CANCEL = '/mfg/open/v1/produce_task/_cancel'
+RESUME = '/mfg/open/v2/produce_task/_resume'
 CLOSE = '/med/open/v2/work_order/batch_close'
 UPDATE = '/med/open/v2/work_order/_update_work_order_base_info'
 TASK_ID = '17000000000000008'
@@ -142,7 +144,7 @@ class PlanLifecycleTransportTests(PlanServiceFixture, TransactionTestCase):
         self.calls.append({'path': path, 'payload': payload})
         if path in self.response_overrides:
             return self.response_overrides[path]
-        if path in (START, FINISH, CLOSE, UPDATE):
+        if path in (START, FINISH, CANCEL, RESUME, CLOSE, UPDATE):
             if self.write_exception:
                 raise self.write_exception
             return self.write_response
@@ -158,7 +160,10 @@ class PlanLifecycleTransportTests(PlanServiceFixture, TransactionTestCase):
             self.assertEqual(payload.get('taskIdList', [int(TASK_ID)]), [int(TASK_ID)])
             self.assertNotIn('taskIds', payload)
             page, size = payload['page'], payload['size']
-            data = {'page': page, 'total': len(self.task_rows), 'list': self.task_rows[(page - 1) * size:page * size]}
+            rows = self.task_rows
+            if 'taskIdList' in payload:
+                rows = [row for row in rows if row['taskId'] in payload['taskIdList']]
+            data = {'page': page, 'total': len(rows), 'list': rows[(page - 1) * size:page * size]}
         elif path == QC:
             self.assertEqual(payload['workOrderIds'], [int(WORK_ID)])
             kind, page, size = payload['checkType'], payload['page'], payload['size']
@@ -489,6 +494,98 @@ class PlanLifecycleTransportTests(PlanServiceFixture, TransactionTestCase):
             with self.subTest(payload=payload), self.assertRaises((WorkflowConflict, PlanTransportError)):
                 self.service().write_action('finish', payload, self.plan.machine_name)
         self.assert_no_transport()
+
+    def test_cancel_resume_and_explicit_force_each_send_once_with_exact_payload(self):
+        task = {'taskId': int(TASK_ID)}
+        timed = {**task, 'operateTime': 1796601600000}
+        for kind, path, payload in (('cancel', CANCEL, task), ('resume', RESUME, timed),
+                                    ('force_finish', FINISH, {**timed, 'forceFinish': True})):
+            with self.subTest(kind=kind):
+                service = self.service()
+                service.write_action(kind, payload, self.plan.machine_name)
+                self.assertEqual(self.calls[-1], {'path': path, 'payload': payload})
+                sent_count = len(self.calls)
+                with self.assertRaises(WorkflowConflict):
+                    service.write_action(kind, payload, self.plan.machine_name)
+                self.assertEqual(len(self.calls), sent_count)
+        with self.assertRaises(PlanTransportError):
+            self.service().write_action('force_finish', {**timed, 'forceFinish': 1}, self.plan.machine_name)
+
+    def test_finish_semantic_errors_distinguish_material_review_from_weak_confirmation_and_permission(self):
+        payload = {'taskId': int(TASK_ID), 'operateTime': 1796601600000}
+        cases = (
+            ({'code': 1500159, 'needCheck': 0}, 'material_input_required'),
+            ({'code': 1500159, 'needCheck': 1}, 'mes_confirmation_required'),
+            ({'code': 200, 'needCheck': 1}, 'mes_confirmation_required'),
+            ({'code': 3500060, 'needCheck': 1}, 'permission_required'),
+        )
+        for body, code in cases:
+            with self.subTest(code=code):
+                self.write_response = synthetic_response({**body, 'message': 'synthetic unavailable details'})
+                before = len(self.calls)
+                with self.assertRaises(PlanTransportError) as raised:
+                    self.service().write_action('finish', payload, self.plan.machine_name)
+                self.assertEqual(raised.exception.code, code)
+                self.assertNotIn('synthetic unavailable', str(raised.exception))
+                self.assertEqual(self.paths()[before:], [FINISH])
+
+    def test_exact_close_rejection_preserves_only_sanitized_failed_reason(self):
+        for code in (self.order.code, 'WJ-SYNTHETIC-OTHER'):
+            with self.subTest(code=code):
+                self.write_response = synthetic_response({'code': 200, 'needCheck': 0, 'data': {'failAmount': 1,
+                    'failResults': [{'workOrderCode': code,
+                                     'failedReason': '任务未完工 access_token=synthetic-private\nhttps://invalid.test/x'}]}})
+                with self.assertRaises(PlanTransportError) as raised:
+                    self.service().write_action('close', {'workOrderCodeList': [self.order.code],
+                                                          'operateReason': 'SYNTHETIC'}, self.plan.machine_name)
+                if code == self.order.code:
+                    self.assertEqual(raised.exception.code, 'close_rejected')
+                    self.assertEqual(raised.exception.failed_reason, '任务未完工 [redacted] [redacted]')
+                else:
+                    self.assertEqual(raised.exception.code, 'close_readback_unverified')
+
+    def test_finalize_uses_task_report_quantity_independently_of_order_output(self):
+        self.outputs[0]['totalHoldAmount'] = self.amount('12')
+        self.task_rows[0]['progressReportOpenVO']['alreadyReportedAmount'] = {'amount': Decimal('0'), 'unit': self.unit()}
+        service = self.service()
+        [target] = service.read_finalize_tasks(self.order)
+        before = service.read_finalize_task(self.order, target)
+        self.assertEqual((before['task_status'], before['reported_quantity']), (2, '0'))
+        self.task_rows[0]['progressReportOpenVO']['alreadyReportedAmount']['unit']['id'] += 1
+        self.assertIsNone(service.read_finalize_task(self.order, target)['reported_quantity'])
+        self.task_detail['taskStatus']['code'] = 4
+        calls = len(self.calls)
+        self.assertEqual(service.read_finalize_task(self.order, before, verify_report=False)['task_status'], 4)
+        self.assertEqual(self.paths()[calls:], [TASK])
+
+    def test_finalize_sibling_uses_its_own_process_and_rejects_other_machine_or_moved_task(self):
+        sibling_id, sibling_code = int(TASK_ID) + 1, 'SYNTHETIC-SIBLING'
+        sibling = deepcopy(self.task_rows[0])
+        sibling.update(taskId=sibling_id, taskCode=sibling_code, processCode='SIBLING', processNum='process-2')
+        self.task_rows.append(sibling)
+        sibling_detail = {**self.task_detail, 'taskId': sibling_id, 'taskCode': sibling_code,
+                          'relatedProcessCode': 'SIBLING', 'relatedProcessNum': 'process-2'}
+        self.response_overrides[TASK] = synthetic_response({'code': 200, 'data': sibling_detail})
+        service = self.service()
+        primary, target = service.read_finalize_tasks(self.order)
+        self.assertEqual((primary['task_id'], target['task_id']), (TASK_ID, str(sibling_id)))
+        self.assertEqual(service.read_finalize_task(self.order, target, verify_report=False)['process_code'], 'SIBLING')
+        for update in ({'equipments': [{'id': int(RESOURCE_ID) + 1}]},
+                       {'relatedProcessCode': 'MOVED'}, {'relatedWorkOrderCode': 'WJ-SYNTHETIC-OTHER'}):
+            with self.subTest(update=update):
+                self.response_overrides[TASK] = synthetic_response({'code': 200, 'data': {**sibling_detail, **update}})
+                with self.assertRaises(PlanTransportError):
+                    service.read_finalize_task(self.order, target, verify_report=False)
+
+    def test_verified_undispatched_order_can_have_no_tasks(self):
+        self.task_rows = []
+        self.order.dispatch_evidence = {}
+        self.order.dispatch_state = 'not_sent'
+        self.assertEqual(self.service().read_finalize_tasks(self.order), [])
+        self.assertTrue(self.service().read_close_state(self.order)['all_tasks_final'])
+        self.order.dispatch_state = 'uncertain'
+        with self.assertRaises(PlanTransportError):
+            self.service().read_close_state(self.order)
 
     def test_quantity_update_preserves_decimal_string_and_rejects_time_change(self):
         row = {'code': self.order.code, 'plannedAmount': '1200.125'}

@@ -1,10 +1,9 @@
 """DB-only tracking GET; explicit, bounded lifecycle commands on POST."""
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 from uuid import UUID
 
 from django.conf import settings
-from django.db.models import Prefetch
 from rest_framework.exceptions import PermissionDenied, ValidationError
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
@@ -13,8 +12,10 @@ from rest_framework.views import APIView
 from .models import PlanOrderAction, PlanWorkOrder, ProductionPlan
 from .permissions import user_can_edit_plan, user_can_view_plan
 from .plan_daily_orders import machine_allowed, pilot_machines
-from .plan_lifecycle import (PENDING, MAX_SCOPE, business_date, current_plan, desired_intent,
-    execute_order_action, orders_for, recheck_action, same_target, shift_key_data, shift_step)
+from .plan_lifecycle import (PENDING, MAX_SCOPE, approve_finish, auto_start_enabled, business_date,
+    can_approve_finish, desired_intent, execute_order_action, finish_approval_key, orders_for,
+    prior_order_query, recheck_action, same_target, shift_key_data, shift_step)
+from .plan_lifecycle_report_sync import late_report_order_ids, report_sync_ready_order_ids
 from .plan_lifecycle_tracking import read_tracking_rows
 from .plan_service_transport import PlanMesServiceTransport, dispatch_service_batch, writes_enabled
 from .plan_workflow import WorkflowConflict, digest, prepare, preview, snapshot, text
@@ -46,8 +47,11 @@ def tracking_payload(day, plan_type, user):
     groups = preview(day, day, plan_type, context)
     groups_by_uid = {group['members'][0]: group for group in groups}
     orders = orders_for(day, plan_type)
-    previous = orders_for(day - timedelta(days=1), plan_type)
-    actions = list(PlanOrderAction.objects.filter(order__in=orders + previous).order_by('-created_at', '-uid'))
+    backlog_query = prior_order_query(day, plan_type)
+    backlog_count = backlog_query.count()
+    previous = list(backlog_query.select_related('tracking_snapshot')[:MAX_SCOPE])
+    actions = list(PlanOrderAction.objects.filter(order__in=orders + previous)
+        .select_related('order').order_by('-created_at', '-uid'))
     previous_pending = {action.order_id for action in actions if action.business_date == day
         and action.state in (*PENDING, 'blocked')}
     shown_orders = orders + [order for order in previous if order.pk in previous_pending]
@@ -60,9 +64,37 @@ def tracking_payload(day, plan_type, user):
     write_enabled = writes_enabled() and bool(pilot_machines())
     task_enabled = getattr(settings, 'MES_TASK_ACTIONS_ENABLED', False) is True
     current = day == business_date()
+    late = late_report_order_ids(orders + previous)
+    synced = report_sync_ready_order_ids(previous)
+    backlog = []
+    for order in previous:
+        history = per_order[order.pk]
+        latest = history[0] if history else None
+        close = next((item for item in history if item.kind == 'close' and item.state == 'rejected'), None)
+        approval = next((item for item in history if can_approve_finish(item)), None)
+        reason = (latest.evidence.get('code') if latest else None) or (
+            'report_sync_pending' if order.mes_id and order.pk not in synced else 'previous_order_unverified')
+        allowed = editable and write_enabled and task_enabled and current and machine_allowed(
+            order.approved_snapshot['machine_name'])
+        row = {'order_uid': str(order.pk), 'work_order_code': order.code,
+            'business_date': order.approved_snapshot['planned_start'][:10],
+            'machine_name': order.approved_snapshot['machine_name'], 'part_no': order.approved_snapshot['part_no'],
+            'reason_code': reason, 'failed_reason': close.evidence.get('failed_reason') if close else None,
+            'action_uid': str(latest.pk) if latest else None,
+            'can_recheck': bool(editable and latest and (current or latest.business_date == day)
+                and (latest.state in PENDING
+                or latest.evidence.get('code') == 'mes_confirmation_required')),
+            'late_progress_report': order.pk in late, 'review': None}
+        if approval and allowed:
+            row['review'] = {'key': finish_approval_key(approval), 'action_uid': str(approval.pk),
+                'task_code': approval.intent['task']['task_code'], 'reason_code': approval.evidence['code'],
+                'reported_quantity': approval.evidence.get('before', {}).get('reported_quantity')}
+        backlog.append(row)
     changes = []
     for row in rows:
         order = by_uid[row['order_uid']]
+        if order.pk in late:
+            row['warnings'] = sorted(set(row['warnings']) | {'late_progress_report'})
         history = per_order[order.pk]
         latest = history[0] if history else None
         pending = next((item for item in history if item.state in PENDING or item.attempt and item.state != 'confirmed'), None)
@@ -124,7 +156,8 @@ def tracking_payload(day, plan_type, user):
             'kind': 'replace' if any(str(plan.work_uid) in order.members for order in orders) else 'create',
             'order_uid': None, 'plan_uid': str(plan.work_uid), 'machine_name': plan.machine_name, 'part_no': plan.part_no,
             'can_execute': editable and not blockers, 'blockers': sorted(set(blockers))})
-    machines = sorted({plan.machine_name for plan in plans} | {order.approved_snapshot['machine_name'] for order in previous})
+    old_machines = set(backlog_query.order_by().values_list('approved_snapshot__machine_name', flat=True).distinct())
+    machines = sorted({plan.machine_name for plan in plans} | old_machines)
     shift_machines = []
     for machine in machines:
         blockers = []
@@ -135,16 +168,24 @@ def tracking_payload(day, plan_type, user):
         if not task_enabled:
             blockers.append('task_actions_disabled')
         machine_orders = [order for order in orders + previous if order.approved_snapshot['machine_name'] == machine]
-        machine_ids = {order.pk for order in machine_orders}
+        if backlog_count > MAX_SCOPE:
+            machine_orders = [order for order in orders if order.approved_snapshot['machine_name'] == machine]
+            machine_orders.extend(backlog_query.filter(approved_snapshot__machine_name=machine)[:MAX_SCOPE])
+            machine_actions = list(PlanOrderAction.objects.filter(order__in=machine_orders))
+        else:
+            machine_ids = {order.pk for order in machine_orders}
+            machine_actions = [action for action in actions if action.order_id in machine_ids]
         shift_machines.append({'machine_name': machine, 'key': shift_key_data(machine_orders,
-            [plan for plan in plans if plan.machine_name == machine],
-            [action for action in actions if action.order_id in machine_ids]),
+            [plan for plan in plans if plan.machine_name == machine], machine_actions),
             'can_execute': editable and not blockers, 'blockers': blockers})
     return {'business_date': day.isoformat(), 'current_business_date': business_date().isoformat(),
         'can_operate': editable, 'write_enabled': write_enabled, 'task_actions_enabled': task_enabled,
         'automation_enabled': getattr(settings, 'MES_SHIFT_AUTOMATION_ENABLED', False) is True,
         'rows': sorted(rows, key=lambda row: (row['machine_name'], row['sequence'], row['uid'])),
-        'shift': {'machines': shift_machines}, 'changes': changes}
+        'auto_start_enabled': auto_start_enabled(),
+        'shift': {'machines': shift_machines}, 'changes': changes,
+        'backlog': {'count': backlog_count, 'oldest_date': backlog[0]['business_date'] if backlog else None,
+                    'rows': backlog, 'truncated': backlog_count > len(backlog)}}
 
 
 def apply_change(day, plan_type, key, actor, reason):
@@ -206,7 +247,9 @@ class PlanLifecycleView(APIView):
             try:
                 record = PlanOrderAction.objects.select_related('order').get(pk=UUID(request.data.get('action_uid', '')),
                     order__plan_type=plan_type)
-                if record.business_date != day and date.fromisoformat(record.order.approved_snapshot['planned_start'][:10]) != day:
+                order_day = date.fromisoformat(record.order.approved_snapshot['planned_start'][:10])
+                if record.business_date != day and order_day != day and not (
+                        day == business_date() and order_day < day and record.order.approved_snapshot.get('daily_order') is True):
                     raise ValueError()
             except (ValueError, TypeError, PlanOrderAction.DoesNotExist):
                 raise WorkflowConflict('Action is outside the selected date.') from None
@@ -217,6 +260,14 @@ class PlanLifecycleView(APIView):
         if action == 'shift':
             return Response(shift_step(day, plan_type, text(request.data.get('machine_name')),
                 request.data.get('key'), request.user.pk, reason))
+        if action == 'approve_finish':
+            try:
+                record = PlanOrderAction.objects.select_related('order').get(
+                    pk=UUID(request.data.get('action_uid', '')), order__plan_type=plan_type)
+            except (ValueError, TypeError, AttributeError, PlanOrderAction.DoesNotExist):
+                raise WorkflowConflict('plan_changed') from None
+            return Response(approve_finish(record, request.data.get('order_uid'), day,
+                                           request.data.get('key'), request.user.pk, reason))
         if action == 'apply_change':
             return Response(apply_change(day, plan_type, request.data.get('key'), request.user, reason))
         if action == 'start':

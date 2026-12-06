@@ -8,6 +8,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import connection, transaction
+from django.db.models import Exists, F, OuterRef, Q
 from django.utils import timezone
 
 from .models import (PlanMaterialApproval, PlanMesRequest, PlanOrderAction, PlanOrderActionEvent,
@@ -21,6 +22,9 @@ from .plan_workflow import (SHANGHAI, WorkflowConflict, _intent, digest, lock_ty
 from .plan_workflow_transport import PlanTransportError
 from .mes_task_actions import ActionItem, _task_body
 
+TASK_FINALIZATION = {'cancel': (1, 5), 'resume': (3, 2), 'finish': (2, 4), 'force_finish': (2, 4)}
+MATERIAL_REVIEW = 'material_input_review_required'
+CONFIRMATION_REVIEW = 'mes_confirmation_required'
 PENDING = frozenset({'checking', 'sending', 'uncertain'})
 MAX_SCOPE = 200
 SHIFT_TIME_BUDGET_SECONDS = 60
@@ -42,13 +46,37 @@ def orders_for(day, plan_type, machine_name=None):
     return rows
 
 
+def prior_order_query(day, plan_type=None, machine_name=None):
+    confirmed_close = PlanOrderAction.objects.filter(order_id=OuterRef('pk'), kind='close', state='confirmed')
+    attempted_create = PlanMesRequest.objects.filter(work_order_id=OuterRef('pk'), operation='create', attempt__gt=0)
+    query = PlanWorkOrder.objects.filter(approved_snapshot__daily_order=True,
+        approved_snapshot__planned_start__lt=day.isoformat(), code__startswith='WJ-').alias(
+        _confirmed_close=Exists(confirmed_close), _attempted_create=Exists(attempted_create))
+    query = query.filter(Q(_attempted_create=True) | ~Q(mes_id='')).exclude(_confirmed_close=True)
+    query = query.exclude(tracking_snapshot__order_version=F('version'), tracking_snapshot__payload__order_status=5)
+    if plan_type is not None:
+        query = query.filter(plan_type=plan_type)
+    if machine_name is not None:
+        query = query.filter(approved_snapshot__machine_name=machine_name)
+    return query.order_by('approved_snapshot__planned_start', 'approved_snapshot__sequence', 'created_at', 'uid')
+
+
+def prior_orders(day, plan_type, machine_name=None):
+    return list(prior_order_query(day, plan_type, machine_name)[:MAX_SCOPE])
+
+
+def auto_start_enabled():
+    return getattr(settings, 'MES_SHIFT_AUTO_START', True) is True
+
+
 def _day(order):
     return date.fromisoformat(order.approved_snapshot['planned_start'][:10])
 
 
 def _public(action, *, more=False):
     return {'state': action.state, 'code': action.evidence.get('code', action.state),
-            'action_uid': str(action.pk), 'more': bool(more and action.state == 'confirmed')}
+            'action_uid': str(action.pk), 'more': bool(more and action.state == 'confirmed'),
+            **({'warnings': action.evidence['warnings']} if action.evidence.get('warnings') else {})}
 
 
 def _response(state, code, *, more=False):
@@ -122,7 +150,7 @@ def _validate_context(order, kind, context, wanted):
         if _day(order) != selected or not _plan_matches(wanted):
             raise WorkflowConflict('plan_changed')
     elif context.get('mode') == 'shift':
-        if _day(order) != selected - timedelta(days=1):
+        if _day(order) >= selected:
             raise WorkflowConflict('previous_order_unverified')
     elif context.get('mode') == 'removed':
         plan = current_plan(order)
@@ -133,7 +161,7 @@ def _validate_context(order, kind, context, wanted):
         raise WorkflowConflict('invalid_lifecycle_scope')
 
 
-def _reserve(order, kind, actor_id, reason, context, wanted):
+def _reserve(order, kind, actor_id, reason, context, wanted, *, target=None, source_uid=None):
     if connection.in_atomic_block:
         raise WorkflowConflict('Lifecycle reservation must commit before MES IO.')
     with transaction.atomic():
@@ -141,8 +169,10 @@ def _reserve(order, kind, actor_id, reason, context, wanted):
         order = PlanWorkOrder.objects.select_for_update().get(pk=order.pk)
         actor = _authority(actor_id, order, kind)
         _validate_context(order, kind, context, wanted)
-        key = digest({'order': str(order.pk), 'kind': kind,
-            'target': wanted if kind == 'update_quantity' else 'once'})
+        if source_uid is not None:
+            _validate_force_source(order, target, source_uid, context)
+        target_key = wanted if kind == 'update_quantity' else target['task_id'] if target else 'once'
+        key = digest({'order': str(order.pk), 'kind': kind, 'target': target_key})
         existing = PlanOrderAction.objects.filter(dedupe_key=key).first()
         if existing and existing.state == 'confirmed':
             return existing, False
@@ -155,21 +185,26 @@ def _reserve(order, kind, actor_id, reason, context, wanted):
             business_date=date.fromisoformat(context['date']))
         action.state, action.actor, action.reason = 'checking', actor, reason
         action.intent = {'order_version': order.version, 'order_digest': digest(order.approved_snapshot),
-                         'wanted': wanted, 'context': context}
+                         'wanted': wanted, 'context': context,
+                         **({'task': target} if target is not None else {}),
+                         **({'source_uid': str(source_uid)} if source_uid is not None else {})}
         action.evidence = {'reservation': token, 'code': 'checking'}
         action.save()
         PlanOrderActionEvent.objects.create(action=action, state='checking', evidence={'reservation': token})
         return action, True
 
 
-def _settle(action, state, code, core=None):
+def _settle(action, state, code, core=None, *, details=None, project=True):
     with transaction.atomic():
         lock_type(action.order.plan_type)
         current = PlanOrderAction.objects.select_for_update().select_related('order').get(pk=action.pk)
         if current.evidence.get('reservation') != action.evidence.get('reservation') or current.state == 'confirmed':
             return current
         current.state = state
-        current.evidence = {**current.evidence, 'code': code,
+        extra = dict(details or {})
+        if state == 'confirmed':
+            extra['confirmed_at'] = timezone.now().isoformat()
+        current.evidence = {**current.evidence, 'code': code, **extra,
             **({'after': core} if core is not None else {})}
         current.save(update_fields=['state', 'evidence', 'updated_at'])
         if state == 'confirmed' and current.kind == 'update_quantity':
@@ -178,13 +213,20 @@ def _settle(action, state, code, core=None):
                 order.approved_snapshot = current.intent['wanted']
                 order.version += 1
                 order.save(update_fields=['approved_snapshot', 'version'])
-        if core is not None and current.order.version in (current.intent['order_version'], current.intent['order_version'] + (current.kind == 'update_quantity')):
+        if project and core is not None and current.order.version in (current.intent['order_version'], current.intent['order_version'] + (current.kind == 'update_quantity')):
             # Show the fresh stage immediately. Core reads do not establish QC
             # or a causal receipt, so those dimensions wait for the bounded cron.
+            PlanWorkOrder.objects.select_for_update().get(pk=current.order_id)
+            observation = PlanOrderObservation.objects.filter(order=current.order,
+                order_version=current.order.version).first()
+            sync = (observation.payload or {}).get('report_sync') if observation else None
+            payload = {**core, 'first_qc': None, 'patrol': None, 'inbound_record_verified': False}
+            if sync is not None:
+                payload['report_sync'] = sync
             PlanOrderObservation.objects.update_or_create(order=current.order, defaults={
-                'order_version': current.order.version,
-                'payload': {**core, 'first_qc': None, 'patrol': None, 'inbound_record_verified': False}})
-        PlanOrderActionEvent.objects.create(action=current, state=state, evidence={'code': code, **({'after': core} if core else {})})
+                'order_version': current.order.version, 'payload': payload})
+        PlanOrderActionEvent.objects.create(action=current, state=state,
+            evidence={'code': code, **extra, **({'after': core} if core else {})})
         return current
 
 
@@ -198,6 +240,14 @@ def _write_reserve(action, payload, before):
         if (current.state != 'checking' or current.attempt or current.evidence.get('reservation') != action.evidence['reservation']
                 or order.version != current.intent['order_version'] or digest(order.approved_snapshot) != current.intent['order_digest']):
             raise WorkflowConflict('plan_changed')
+        if current.intent.get('task') is not None:
+            from .plan_lifecycle_report_sync import report_sync_blocker
+            blocker = report_sync_blocker(order)
+            if blocker:
+                raise WorkflowConflict(blocker)
+            if current.kind == 'force_finish':
+                _validate_force_source(order, current.intent['task'], current.intent['source_uid'],
+                                       current.intent['context'])
         current.attempt, current.state = 1, 'sending'
         current.evidence = {**current.evidence, 'code': 'sending', 'payload': payload, 'before': before}
         current.save(update_fields=['attempt', 'state', 'evidence', 'updated_at'])
@@ -224,15 +274,29 @@ def _start_prerequisites(order, transport, mode):
         raise WorkflowConflict('first_sequence_required')
     if order.dispatch_state != 'confirmed':
         raise WorkflowConflict('current_order_not_dispatched')
-    previous = orders_for(day - timedelta(days=1), order.plan_type, machine)
+    warnings = []
+    previous = list(prior_order_query(day, order.plan_type, machine)[:MAX_SCOPE + 1])
+    if len(previous) > MAX_SCOPE:
+        raise WorkflowConflict('lifecycle_scope_truncated')
     for other in previous:
         if not other.mes_id:
-            if other.requests.filter(attempt__gt=0).exists():
-                raise WorkflowConflict('previous_order_unverified')
-            continue
-        base = transport.read_base(other.code, other.mes_id)
-        if not isinstance(base.get('status'), dict) or base['status'].get('code') != 5:
             raise WorkflowConflict('previous_order_unverified')
+        base = transport.read_base(other.code, other.mes_id)
+        if (base.get('status') or {}).get('code') == 5:
+            continue
+        state = transport.read_close_state(other)
+        if state.get('all_tasks_final') is True:
+            warnings.append('previous_close_failed')
+            continue
+        tasks = transport.read_finalize_tasks(other)
+        if not tasks:
+            raise WorkflowConflict('previous_order_unverified')
+        states = [task['task_status'] if task['task_status'] in (4, 5) else
+                  transport.read_finalize_task(other, task, verify_report=False)['task_status'] for task in tasks]
+        if any(state in (2, 3) for state in states):
+            raise WorkflowConflict('previous_task_active')
+        if all(state in (4, 5) for state in states):
+            warnings.append('previous_close_failed')
     for other in today_orders:
         if other.pk == order.pk or not other.mes_id:
             continue
@@ -243,8 +307,23 @@ def _start_prerequisites(order, transport, mode):
         if state in (2, 3) or other.approved_snapshot.get('sequence', 0) < intent['sequence'] and state not in (4, 5):
             raise WorkflowConflict('earlier_sequence_running')
 
+    return sorted(set(warnings))
 
 def execute_order_action(order, kind, actor_id, reason, *, context, wanted=None, transport_factory=PlanLifecycleTransport):
+    if kind == 'finish':
+        _authority(actor_id, order, kind)
+        _validate_context(order, kind, context, order.approved_snapshot)
+        transport = transport_factory(actor_id=actor_id)
+        candidates = transport.read_finalize_tasks(order)
+        dispatch = order.dispatch_evidence
+        target = next((row for row in candidates if row['task_id'] == dispatch.get('task_id')
+                       and row['task_code'] == dispatch.get('task_code')), None)
+        if target is None:
+            return _response('blocked', 'daily_task_binding_required')
+        if target['task_status'] in (4, 5):
+            return _response('confirmed', 'already_observed')
+        return finalize_task(order, kind, target, actor_id, reason, context=context,
+                             transport_factory=transport_factory)
     wanted = wanted or deepcopy(order.approved_snapshot)
     context = deepcopy(context)
     if kind == 'start':
@@ -254,6 +333,7 @@ def execute_order_action(order, kind, actor_id, reason, *, context, wanted=None,
     if not admitted:
         return _public(action)
     transport = transport_factory(actor_id=actor_id)
+    warnings = []
     try:
         core = transport.read_core(action.order)
         if not core.get('schedule_matches'):
@@ -263,13 +343,8 @@ def execute_order_action(order, kind, actor_id, reason, *, context, wanted=None,
         if kind == 'start':
             if core.get('task_status') != 1:
                 raise WorkflowConflict('task_not_pending')
-            _start_prerequisites(action.order, transport, context.get('start_mode', 'next'))
+            warnings = _start_prerequisites(action.order, transport, context.get('start_mode', 'next'))
             payload = _task_body(ActionItem('start', core['task_id'], core['task_code'], 0, 1,
-                order.code, wanted['part_no']), reason, '', None, int(timezone.now().timestamp() * 1000))
-        elif kind == 'finish':
-            if core.get('task_status') != 2:
-                raise WorkflowConflict('task_finish_requires_review')
-            payload = _task_body(ActionItem('finish', core['task_id'], core['task_code'], 0, core['task_status'],
                 order.code, wanted['part_no']), reason, '', None, int(timezone.now().timestamp() * 1000))
         elif kind == 'close':
             if context.get('mode') == 'removed' and not core.get('all_outputs_zero_report'):
@@ -298,32 +373,164 @@ def execute_order_action(order, kind, actor_id, reason, *, context, wanted=None,
         transport.write_action(kind, payload, order.approved_snapshot['machine_name'])
     except (PlanTransportError, WorkflowConflict) as error:
         code = getattr(error, 'code', 'write_outcome_unknown')
-        if code == 'permission_required':
-            return _public(_settle(action, 'rejected', code))
+        if code in ('permission_required', CONFIRMATION_REVIEW, 'close_rejected'):
+            failed_reason = getattr(error, 'failed_reason', '')
+            return _public(_settle(action, 'rejected', code, core,
+                details={'failed_reason': failed_reason} if failed_reason else None))
         _settle(action, 'uncertain', code)
     try:
         after = transport.read_core(action.order)
         if _desired(action, after):
-            return _public(_settle(action, 'confirmed', 'confirmed', after))
+            return _public(_settle(action, 'confirmed', 'confirmed', after, details={'warnings': warnings}))
         return _public(_settle(action, 'uncertain', 'lifecycle_readback_required', after))
     except (PlanTransportError, WorkflowConflict) as error:
         code = 'permission_required' if getattr(error, 'code', '') == 'permission_required' else 'lifecycle_readback_required'
         return _public(_settle(action, 'uncertain', code))
 
 
+def _task_action(order, kind, task_id):
+    return PlanOrderAction.objects.filter(order=order, kind=kind,
+        intent__task__task_id=task_id).order_by('-created_at', '-uid').first()
+
+
+def _report_quantity(core):
+    from .plan_lifecycle_transport import _number
+    return _number(core.get('reported_quantity'))
+
+
+def _validate_force_source(order, target, source_uid, context):
+    source = PlanOrderAction.objects.filter(pk=source_uid, order=order, kind='finish',
+        state='rejected', attempt=1).first()
+    if (source is None or source.intent.get('order_version') != order.version
+            or source.intent.get('order_digest') != digest(order.approved_snapshot)
+            or source.intent.get('task') != target or source.evidence.get('mes_code') != 1500159):
+        raise WorkflowConflict('plan_changed')
+    quantity = _report_quantity(source.evidence.get('before', {}))
+    if context.get('force_mode') == 'approved':
+        if (quantity is None or quantity <= 0 or source.evidence.get('code') != MATERIAL_REVIEW
+                or context.get('review_key') != finish_approval_key(source)):
+            raise WorkflowConflict('plan_changed')
+    elif (context.get('force_mode') != 'zero_report' or quantity != 0
+          or getattr(settings, 'MES_ZERO_REPORT_FORCE_FINISH', True) is not True):
+        raise WorkflowConflict('zero_report_force_disabled')
+    return quantity
+
+
+def finish_approval_key(action):
+    return digest({'action': str(action.pk), 'order_version': action.order.version,
+        'order_digest': digest(action.order.approved_snapshot), 'updated_at': action.updated_at.isoformat()})
+
+
+def can_approve_finish(action):
+    target = action.intent.get('task')
+    quantity = _report_quantity(action.evidence.get('before', {}))
+    return (action.kind == 'finish' and action.state == 'rejected' and action.attempt == 1
+        and action.evidence.get('code') == MATERIAL_REVIEW and action.evidence.get('mes_code') == 1500159
+        and action.intent.get('order_version') == action.order.version and isinstance(target, dict)
+        and quantity is not None and quantity > 0
+        and not PlanOrderAction.objects.filter(order=action.order, kind='force_finish',
+            intent__task__task_id=target['task_id'], attempt__gt=0).exists())
+
+
+def _final_task_result(action, state, code, core=None, *, details=None):
+    return _public(_settle(action, state, code, core, details=details, project=False))
+
+
+def finalize_task(order, kind, target, actor_id, reason, *, context, transport_factory=PlanLifecycleTransport,
+                  source_uid=None):
+    before_state, after_state = TASK_FINALIZATION[kind]
+    action, admitted = _reserve(order, kind, actor_id, reason, context, order.approved_snapshot,
+                               target=target, source_uid=source_uid)
+    if not admitted:
+        return _public(action)
+    transport = transport_factory(actor_id=actor_id)
+    try:
+        base = transport.read_base(order.code, order.mes_id)
+        if ((base.get('status') or {}).get('code') == 5
+                or any(base.get(field) != int(datetime.fromisoformat(order.approved_snapshot[key]).timestamp() * 1000)
+                       for field, key in (('plannedStartTime', 'planned_start'), ('plannedFinishTime', 'planned_end')))):
+            raise WorkflowConflict('schedule_unverified')
+        core = transport.read_finalize_task(action.order, target)
+        if core['task_status'] == after_state and kind != 'resume':
+            return _final_task_result(action, 'confirmed', 'already_observed', core)
+        if core['task_status'] != before_state:
+            raise WorkflowConflict('plan_changed')
+        if kind == 'force_finish':
+            expected = _validate_force_source(action.order, target, source_uid, context)
+            if _report_quantity(core) != expected:
+                raise WorkflowConflict('report_quantity_changed')
+        task = ActionItem(kind, core['task_id'], core['task_code'], 0, before_state,
+                          order.code, target['part_no'])
+        payload = _task_body(task, reason, '', None, int(timezone.now().timestamp() * 1000))
+        if kind == 'force_finish':
+            payload.update(operateTime=int(timezone.now().timestamp() * 1000), forceFinish=True)
+        action = _write_reserve(action, payload, core)
+    except (PlanTransportError, WorkflowConflict) as error:
+        code = error.code if isinstance(error, PlanTransportError) else str(error.detail)
+        return _final_task_result(action, 'blocked', code)
+    ack_error = None
+    try:
+        transport.write_action(kind, payload, order.approved_snapshot['machine_name'])
+    except (PlanTransportError, WorkflowConflict) as error:
+        ack_error = getattr(error, 'code', 'write_outcome_unknown')
+    try:
+        after = transport.read_finalize_task(action.order, target, verify_report=False)
+    except (PlanTransportError, WorkflowConflict):
+        after = None
+    if ack_error in ('permission_required', CONFIRMATION_REVIEW):
+        return _final_task_result(action, 'rejected', ack_error, after)
+    if after is not None and after['task_status'] == after_state:
+        code = {'cancel': 'cancelled', 'resume': 'resumed', 'finish': 'confirmed',
+                'force_finish': 'zero_report_force_finished' if context.get('force_mode') == 'zero_report'
+                else 'approved_force_finished'}[kind]
+        return _final_task_result(action, 'confirmed', code, after)
+    if ack_error == 'material_input_required' and kind == 'finish' and after and after['task_status'] == 2:
+        quantity = _report_quantity(core)
+        code = MATERIAL_REVIEW if quantity is not None and quantity > 0 else 'material_input_required'
+        result = _final_task_result(action, 'rejected', code, after, details={'mes_code': 1500159})
+        if (quantity == 0 and getattr(settings, 'MES_ZERO_REPORT_FORCE_FINISH', True) is True):
+            return finalize_task(order, 'force_finish', target, actor_id, reason,
+                context={**context, 'force_mode': 'zero_report'}, transport_factory=transport_factory,
+                source_uid=result['action_uid'])
+        return result
+    return _final_task_result(action, 'uncertain', 'lifecycle_readback_required', after)
+
+
+def approve_finish(action, order_uid, day, key, actor_id, reason, *, transport_factory=PlanLifecycleTransport):
+    if (str(action.order_id) != str(order_uid) or day != business_date()
+            or _day(action.order) >= day or not can_approve_finish(action)
+            or key != finish_approval_key(action)):
+        raise WorkflowConflict('plan_changed')
+    return finalize_task(action.order, 'force_finish', action.intent['task'], actor_id, reason,
+        context={'date': day.isoformat(), 'mode': 'shift', 'force_mode': 'approved', 'review_key': key},
+        source_uid=action.pk, transport_factory=transport_factory)
+
+
 def recheck_action(action, actor_id, *, transport_factory=PlanLifecycleTransport):
     # A lost response or process crash never authorizes sending again.
     if action.state == 'confirmed':
         return _public(action)
-    if action.state == 'rejected' and action.evidence.get('code') == 'permission_required':
+    if action.state == 'rejected' and action.evidence.get('code') in ('permission_required', 'close_rejected',
+                                                                      MATERIAL_REVIEW, 'material_input_required'):
         return _public(action)
     if action.attempt == 0:
         return _public(_settle(action, 'blocked', 'no_write_attempted'))
     try:
-        core = transport_factory(actor_id=actor_id).read_core(action.order)
+        transport = transport_factory(actor_id=actor_id)
+        target = action.intent.get('task')
+        if target:
+            core = transport.read_finalize_task(action.order, target, verify_report=False)
+            if core.get('task_status') == TASK_FINALIZATION[action.kind][1]:
+                return _final_task_result(action, 'confirmed', 'confirmed', core)
+            if action.state == 'rejected':
+                return _public(action)
+            return _final_task_result(action, 'uncertain', 'lifecycle_readback_required', core)
+        core = transport.read_core(action.order)
         state = 'confirmed' if _desired(action, core) else 'uncertain'
         return _public(_settle(action, state, 'confirmed' if state == 'confirmed' else 'lifecycle_readback_required', core))
     except PlanTransportError as error:
+        if action.state == 'rejected':
+            return _public(action)
         return _public(_settle(action, 'uncertain',
             'permission_required' if error.code == 'permission_required' else 'lifecycle_readback_required'))
 
@@ -340,7 +547,7 @@ def plan_scope(day, plan_type, machine):
 
 
 def shift_key(day, plan_type, machine):
-    rows = orders_for(day - timedelta(days=1), plan_type, machine) + orders_for(day, plan_type, machine)
+    rows = prior_orders(day, plan_type, machine) + orders_for(day, plan_type, machine)
     actions = list(PlanOrderAction.objects.filter(order__in=rows))
     plans = list(ProductionPlan.objects.filter(plan_date=day, plan_type=plan_type, machine_name=machine))
     return shift_key_data(rows, plans, actions)
@@ -355,37 +562,83 @@ def shift_step(day, plan_type, machine, key, actor_id, reason, *, transport_fact
     if key != shift_key(day, plan_type, machine):
         raise WorkflowConflict('plan_changed')
     action_context = {'date': day.isoformat(), 'mode': 'shift', 'machine_name': machine, 'plan_scope': selected_scope}
-    previous = orders_for(day - timedelta(days=1), plan_type, machine)
-    # Every previous order is finished before any previous order is closed.
-    for kind in ('finish', 'close'):
-        for order in previous:
-            if not order.mes_id:
-                if order.requests.filter(attempt__gt=0).exists():
-                    return _response('blocked', 'previous_order_unverified')
-                continue
-            if PlanOrderAction.objects.filter(order=order, kind='close', state='confirmed').exists():
-                continue
-            if PlanOrderAction.objects.filter(order=order, kind=kind, state='confirmed').exists():
-                continue
-            if kind == 'finish':
-                _authority(actor_id, order, kind)
-                try:
-                    base = transport_factory(actor_id=actor_id).read_base(order.code, order.mes_id)
-                except PlanTransportError as error:
-                    return _response('blocked', 'permission_required' if error.code == 'permission_required' else 'previous_order_unverified')
-                if (base.get('status') or {}).get('code') == 5:
-                    result = execute_order_action(order, 'close', actor_id, reason,
-                        context=action_context, transport_factory=transport_factory)
-                    result['more'] = result['state'] == 'confirmed'
-                    return result
-            result = execute_order_action(order, kind, actor_id, reason,
-                context=action_context, transport_factory=transport_factory)
-            result['more'] = result['state'] == 'confirmed'
-            return result
+    previous = prior_orders(day, plan_type, machine)
+    warnings = set()
+    started = monotonic()
+    for order in previous:
+        if monotonic() - started >= SHIFT_TIME_BUDGET_SECONDS:
+            return _response('blocked', 'shift_time_budget')
+        if not order.mes_id:
+            return _response('blocked', 'previous_order_unverified')
+        _authority(actor_id, order, 'finish')
+        pending = order.lifecycle_actions.filter(state__in=PENDING).order_by('-updated_at').first()
+        if pending:
+            return _response('uncertain', 'lifecycle_readback_required')
+        transport = transport_factory(actor_id=actor_id)
+        try:
+            base = transport.read_base(order.code, order.mes_id)
+            if (base.get('status') or {}).get('code') == 5:
+                result = execute_order_action(order, 'close', actor_id, reason,
+                    context=action_context, transport_factory=transport_factory)
+                result['more'] = result['state'] == 'confirmed'
+                return result
+            tasks = transport.read_finalize_tasks(order)
+            for target in tasks:
+                if target['task_status'] in (4, 5):
+                    continue
+                state = transport.read_finalize_task(order, target, verify_report=False)['task_status']
+                if state in (4, 5):
+                    continue
+                kind = {1: 'cancel', 2: 'finish', 3: 'resume'}[state]
+                previous_attempt = _task_action(order, kind, target['task_id'])
+                if previous_attempt and previous_attempt.attempt:
+                    if (kind == 'finish' and previous_attempt.state == 'rejected'
+                            and previous_attempt.evidence.get('mes_code') == 1500159):
+                        force = _task_action(order, 'force_finish', target['task_id'])
+                        if force and force.attempt:
+                            return _public(force)
+                        if (_report_quantity(previous_attempt.evidence.get('before', {})) == 0
+                                and getattr(settings, 'MES_ZERO_REPORT_FORCE_FINISH', True) is True):
+                            result = finalize_task(order, 'force_finish', previous_attempt.intent['task'],
+                                actor_id, reason, context={**action_context, 'force_mode': 'zero_report'},
+                                transport_factory=transport_factory, source_uid=previous_attempt.pk)
+                            result['more'] = result['state'] == 'confirmed'
+                            return result
+                    if previous_attempt.state == 'confirmed':
+                        return _response('uncertain', 'lifecycle_readback_required')
+                    return _public(previous_attempt)
+                from .plan_lifecycle_report_sync import report_sync_blocker
+                blocker = report_sync_blocker(order)
+                if blocker:
+                    return _response('blocked', blocker)
+                target = {**target, 'task_status': state}
+                result = finalize_task(order, kind, target, actor_id, reason, context=action_context,
+                                       transport_factory=transport_factory)
+                result['more'] = result['state'] == 'confirmed'
+                return result
+        except PlanTransportError as error:
+            return _response('blocked', error.code if error.code == 'permission_required'
+                             else 'previous_order_unverified')
+        rejected = order.lifecycle_actions.filter(kind='close', state='rejected', attempt=1).first()
+        if rejected:
+            warnings.add('previous_close_failed')
+            continue
+        if monotonic() - started >= SHIFT_TIME_BUDGET_SECONDS:
+            return _response('blocked', 'shift_time_budget')
+        result = execute_order_action(order, 'close', actor_id, reason,
+            context=action_context, transport_factory=transport_factory)
+        if result['state'] == 'rejected' and result['code'] == 'close_rejected':
+            warnings.add('previous_close_failed')
+        result['more'] = result['state'] == 'confirmed' or result['code'] == 'close_rejected'
+        if warnings:
+            result['warnings'] = sorted(warnings)
+        return result
+    if not auto_start_enabled():
+        return {**_response('complete', 'auto_start_disabled'), 'warnings': sorted(warnings)}
     plans = list(ProductionPlan.objects.filter(plan_date=day, plan_type=plan_type, machine_name=machine)
                  .order_by('sequence', 'id')[:2])
     if not plans:
-        return _response('blocked', 'current_order_not_dispatched')
+        return {**_response('complete', 'shift_complete'), 'warnings': sorted(warnings)}
     candidates = [order for order in orders_for(day, plan_type, machine) if str(plans[0].work_uid) in order.members]
     order = max(candidates, key=lambda row: row.created_at) if candidates else None
     if order is None or not order.mes_id:
@@ -395,6 +648,8 @@ def shift_step(day, plan_type, machine, key, actor_id, reason, *, transport_fact
     result = execute_order_action(order, 'start', actor_id, reason,
         context={**action_context, 'start_mode': 'first'}, transport_factory=transport_factory)
     result['more'] = False
+    if warnings:
+        result['warnings'] = sorted(warnings | set(result.get('warnings', ())))
     return result
 
 
@@ -412,10 +667,13 @@ def run_automatic_shift(*, now=None):
     result = []
     machines = list(ProductionPlan.objects.filter(plan_date=day, machine_name__in=pilot_machines())\
         .order_by('plan_type', 'machine_name').values_list('plan_type', 'machine_name').distinct()[:MAX_SCOPE])
+    prior = prior_order_query(day).filter(approved_snapshot__machine_name__in=pilot_machines())
+    prior_machines = prior.order_by().values_list('plan_type', 'approved_snapshot__machine_name').distinct()[:MAX_SCOPE]
+    machines = sorted(set(machines) | set(prior_machines))
     if not machines:
         return {'state': 'processed', 'results': []}
     # Rotate the bounded cohort so an unavailable first machine cannot starve
-    # the rest. Each next stage needs a new key and a confirmed prior result.
+    # the rest. Refresh the key after each completed step or explicit close rejection.
     offset = (local.minute // 5 * 3) % len(machines)
     active = (machines[offset:] + machines[:offset])[:3]
     started = monotonic()
@@ -428,6 +686,6 @@ def run_automatic_shift(*, now=None):
             outcome = _response('blocked', 'permission_required' if getattr(error, 'code', '') == 'permission_required'
                 else 'automatic_shift_review_required')
         result.append(outcome)
-        if outcome['state'] == 'confirmed' and outcome['more']:
+        if outcome.get('more') and (outcome['state'] == 'confirmed' or outcome.get('code') == 'close_rejected'):
             active.append((plan_type, machine))
     return {'state': 'processed', 'results': result}

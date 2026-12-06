@@ -2,7 +2,7 @@
 
 Public contracts: MED 1686645473258376/8365, MFG 1686645473258380/8384,
 1681109889053785, 1693449266246504, QUALITY 1681109889047072.
-No reporting, inventory writer, force-finish or weak-control bypass exists here.
+No reporting or inventory writer, and no weak-control bypass exists here.
 """
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
@@ -11,6 +11,7 @@ from time import monotonic
 from django.conf import settings
 
 from .mes_execution_contract import mes_id
+from .mes_task_actions import TASK_ACTIONS, safe_mes_message
 from .plan_daily_orders import machine_allowed
 from .plan_service_transport import BASE_PATH, PlanMesServiceTransport, writes_enabled
 from .plan_workflow import WorkflowConflict, decimal_text
@@ -24,11 +25,17 @@ RECEIPTS_PATH = '/mfg/open/v2/progress_report/_list_inbound_record'
 TRACKING_READ_PATHS = frozenset({BASE_PATH, OUTPUT_PATH, TASK_LIST_PATH, QC_PATH, RECEIPTS_PATH})
 LIFECYCLE_READ_BUDGET_SECONDS = 50
 ACTION_PATHS = {
-    'start': '/mfg/open/v2/produce_task/_start',
-    'finish': '/mfg/open/v2/produce_task/_finish',
+    **{kind: TASK_ACTIONS[kind][0] for kind in ('start', 'finish', 'cancel', 'resume')},
+    'force_finish': TASK_ACTIONS['finish'][0],
     'close': '/med/open/v2/work_order/batch_close',
     'update_quantity': '/med/open/v2/work_order/_update_work_order_base_info',
 }
+
+
+class PlanCloseRejected(PlanTransportError):
+    def __init__(self, failed_reason):
+        super().__init__('close_rejected')
+        self.failed_reason = safe_mes_message(failed_reason)
 
 
 def _fail():
@@ -45,6 +52,10 @@ def _id(value):
 def _status(value):
     value = value.get('code') if isinstance(value, dict) else None
     return value if type(value) is int else None
+
+
+def _process_number(value):
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= 100
 
 
 def _number(value):
@@ -83,6 +94,8 @@ def _page(body, page, size=25):
 class PlanLifecycleTransport(PlanMesServiceTransport):
     READ_PATHS = PlanMesServiceTransport.READ_PATHS | {OUTPUT_PATH, TASK_LIST_PATH, QC_PATH, RECEIPTS_PATH}
     WRITE_PATHS = frozenset(ACTION_PATHS.values())
+    LIFECYCLE_WRITE_KINDS = {path: 'finish' if kind == 'force_finish' else kind
+                             for kind, path in ACTION_PATHS.items()}
 
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -108,11 +121,17 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
         if not isinstance(payload, dict):
             _fail()
         try:
-            if kind in ('start', 'finish'):
-                if set(payload) != ({'taskId'} if kind == 'start' else {'taskId', 'operateTime'}):
+            if kind in ('start', 'cancel', 'resume', 'finish', 'force_finish'):
+                timed = kind in ('resume', 'finish', 'force_finish')
+                allowed = {'taskId', 'operateTime'} if timed else {'taskId'}
+                if kind == 'force_finish':
+                    allowed.add('forceFinish')
+                if set(payload) != allowed:
                     _fail()
                 _id(payload['taskId'])
-                if kind == 'finish' and (type(payload['operateTime']) is not int or payload['operateTime'] <= 0):
+                if timed and (type(payload['operateTime']) is not int or payload['operateTime'] <= 0):
+                    _fail()
+                if kind == 'force_finish' and payload['forceFinish'] is not True:
                     _fail()
             elif kind == 'close':
                 if (set(payload) != {'workOrderCodeList', 'operateReason'}
@@ -133,7 +152,22 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
             _fail()
         self.lifecycle_attempted = True
         self._write_machine = machine_name
-        return self._post(ACTION_PATHS[kind], payload, write=True)
+        ack = self._post(ACTION_PATHS[kind], payload, write=True)
+        if kind == 'close':
+            data = ack.get('data')
+            if isinstance(data, dict) and ('failResults' in data or 'failAmount' in data):
+                failed, count = data.get('failResults'), data.get('failAmount', 0)
+                if failed is None:
+                    failed = []
+                if (not isinstance(failed, list) or type(count) is not int
+                        or count not in (0, 1) or len(failed) != count):
+                    raise PlanTransportError('close_readback_unverified')
+                if failed:
+                    entry = failed[0]
+                    if not isinstance(entry, dict) or entry.get('workOrderCode') != payload['workOrderCodeList'][0]:
+                        raise PlanTransportError('close_readback_unverified')
+                    raise PlanCloseRejected(entry.get('failedReason'))
+        return ack
 
     def read_core(self, order, *, tracking=False):
         intent, expected = order.approved_snapshot, order.dispatch_evidence
@@ -226,14 +260,15 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
         except (KeyError, ValueError, TypeError, IndexError, InvalidOperation):
             _fail()
 
-    def _order_task_rows(self, order):
+    def _order_task_rows(self, order, *, allow_undispatched_empty=False):
         # Never filter by the selected task: close requires every task in this
         # exact work order, including later sequences and other processes.
         rows, expected_total = [], None
         for page in (1, 2):
             current, total = _page(self._post(TASK_LIST_PATH, {
                 'workOrderIdList': [mes_id(order.mes_id)], 'page': page, 'size': 25}), page)
-            if not 1 <= total <= 50 or expected_total not in (None, total):
+            minimum = 0 if allow_undispatched_empty and order.dispatch_state == 'not_sent' else 1
+            if not minimum <= total <= 50 or expected_total not in (None, total):
                 _fail()
             expected_total = total
             rows.extend(current)
@@ -252,6 +287,98 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
             _fail()
         return rows
 
+    def _finalize_target(self, order, row):
+        intent, expected = order.approved_snapshot, order.dispatch_evidence
+        task_id = _id(row['taskId'])
+        task_code, status = row['taskCode'], _status(row.get('taskStatus'))
+        if not isinstance(task_code, str) or not task_code.strip() or len(task_code) > 100:
+            _fail()
+        target = {'task_id': task_id, 'task_code': task_code, 'task_status': status}
+        if status in (4, 5):
+            return target
+        progress = row['progressReportOpenVO']
+        material = progress['materialInfo']['baseInfo']
+        process = row.get('processCode')
+        process_num = row.get('processNum')
+        if (material['code'] != intent['part_no'] or not isinstance(process, str) or not process.strip()
+                or expected['resource_code'] != intent['machine_name']):
+            _fail()
+        if task_code == expected.get('task_code'):
+            setup = intent['setup']
+            if process != setup['process_code'] or process_num not in (None, setup['process_num']):
+                _fail()
+            process_num = setup['process_num']
+        if process_num is not None and not _process_number(process_num):
+            _fail()
+        return {**target, 'process_code': process, 'process_num': process_num,
+                'material_id': _id(material['id']), 'part_no': material['code'],
+                'resource_id': _id(expected['resource_id']), 'resource_code': expected['resource_code']}
+
+    def read_finalize_tasks(self, order):
+        if order.approved_snapshot.get('daily_order') is not True or not order.code.startswith('WJ-'):
+            _fail()
+        try:
+            targets = [self._finalize_target(order, row) for row in
+                       self._order_task_rows(order, allow_undispatched_empty=True)]
+            if len({row['task_code'] for row in targets}) != len(targets):
+                _fail()
+            return sorted(targets, key=lambda row: int(row['task_id']))
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError):
+            _fail()
+
+    def read_finalize_task(self, order, target, *, verify_report=True):
+        """Use direct detail for task status and a scoped list for exact reported quantity."""
+        if order.approved_snapshot.get('daily_order') is not True or not order.code.startswith('WJ-'):
+            _fail()
+        try:
+            task_id = target['task_id']
+            binding = order.dispatch_evidence
+            if (target['resource_id'] != _id(binding['resource_id'])
+                    or target['resource_code'] != binding['resource_code']
+                    or target['part_no'] != order.approved_snapshot['part_no']):
+                _fail()
+            detail = self._post(TASK_PATH, {'taskId': mes_id(task_id)}).get('data')
+            material = detail['workOrderMainOutputMaterial']
+            equipment = detail.get('equipments')
+            status = _status(detail.get('taskStatus'))
+            process_num = detail.get('relatedProcessNum')
+            if (_id(detail['taskId']) != task_id or detail['taskCode'] != target['task_code']
+                    or _id(detail['relatedWorkOrderId']) != order.mes_id or detail['relatedWorkOrderCode'] != order.code
+                    or detail['relatedProcessCode'] != target['process_code']
+                    or not _process_number(process_num)
+                    or target['process_num'] not in (None, process_num)
+                    or _id(material['id']) != target['material_id'] or material['code'] != target['part_no']
+                    or not isinstance(equipment, list) or len(equipment) != 1
+                    or _id(equipment[0]['id']) != target['resource_id']
+                    or equipment[0].get('code') not in (None, target['resource_code'])
+                    or target['resource_code'] != order.approved_snapshot['machine_name']
+                    or status not in (1, 2, 3, 4, 5)):
+                _fail()
+            reported = None
+            if verify_report and status in (1, 2, 3):
+                reported = self._read_finalize_report(order, target, status)
+            return {**target, 'task_status': status, 'process_num': process_num, 'reported_quantity': reported}
+        except (KeyError, ValueError, TypeError, IndexError, AttributeError):
+            _fail()
+
+    def _read_finalize_report(self, order, target, status):
+        rows, total = _page(self._post(TASK_LIST_PATH, {'workOrderIdList': [mes_id(order.mes_id)],
+            'taskIdList': [mes_id(target['task_id'])], 'page': 1, 'size': 25}), 1)
+        if total != 1:
+            _fail()
+        row = rows[0]
+        progress = row['progressReportOpenVO']
+        material = progress['materialInfo']['baseInfo']
+        if (_id(row['taskId']) != target['task_id'] or row['taskCode'] != target['task_code']
+                or _id(row['workOrderId']) != order.mes_id or row['workOrderCode'] != order.code
+                or row.get('processCode') != target['process_code']
+                or _id(material['id']) != target['material_id'] or material['code'] != target['part_no']):
+            _fail()
+        if _status(row.get('taskStatus')) != status:
+            return None
+        return _amount(progress.get('alreadyReportedAmount'), order.approved_snapshot['setup']['output_unit_id'],
+                       nested_unit=True)
+
     @staticmethod
     def _close_state(rows):
         pending = sum(_status(row['taskStatus']) == 1 for row in rows)
@@ -263,7 +390,7 @@ class PlanLifecycleTransport(PlanMesServiceTransport):
 
     def read_close_state(self, order):
         try:
-            return self._close_state(self._order_task_rows(order))
+            return self._close_state(self._order_task_rows(order, allow_undispatched_empty=True))
         except (PlanTransportError, KeyError, TypeError, ValueError, IndexError) as error:
             code = 'permission_required' if getattr(error, 'code', '') == 'permission_required' else 'task_closure_unverified'
             raise PlanTransportError(code) from None

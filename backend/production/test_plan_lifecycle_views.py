@@ -360,6 +360,47 @@ class PlanLifecycleViewTests(PlanServiceFixture, TransactionTestCase):
         self.assertEqual(response.status_code, 409, response.data)
         dispatch.assert_not_called()
 
+    def test_backlog_lists_oldest_unclosed_order_and_persisted_close_reason(self):
+        pending_orders = []
+        for offset in (1, 3, 2):
+            stamp = (DAY - timedelta(days=offset)).isoformat()
+            intent = deepcopy(self.order.approved_snapshot)
+            intent['planned_start'] = stamp + 'T08:00:00+08:00'
+            pending_orders.append(PlanWorkOrder.objects.create(code=f'WJ-SYNTHETIC-OLD-{offset}',
+                plan_type='injection', approved_snapshot=intent, members=self.order.members,
+                setup_fingerprint=self.order.setup_fingerprint, mes_id=str(30 + offset)))
+        self.observation(pending_orders[2], order_status=5)
+        self.action_record(order=pending_orders[1], kind='close', state='rejected',
+            evidence={'code': 'close_rejected', 'failed_reason': 'synthetic reason'})
+        response = self.get_rows()
+        self.assertEqual(response.status_code, 200, response.data)
+        backlog = response.data['backlog']
+        self.assertEqual(backlog['count'], 2)
+        self.assertEqual(backlog['oldest_date'], (DAY - timedelta(days=3)).isoformat())
+        self.assertEqual([row['order_uid'] for row in backlog['rows']],
+                         [str(pending_orders[1].pk), str(pending_orders[0].pk)])
+        self.assertEqual(backlog['rows'][0]['failed_reason'], 'synthetic reason')
+
+    def test_approval_requires_matching_prior_action_version_and_key(self):
+        intent = deepcopy(self.order.approved_snapshot)
+        intent['planned_start'] = (DAY - timedelta(days=1)).isoformat() + 'T08:00:00+08:00'
+        prior = PlanWorkOrder.objects.create(code='WJ-SYNTHETIC-REVIEW', plan_type='injection',
+            approved_snapshot=intent, members=self.order.members, setup_fingerprint=self.order.setup_fingerprint,
+            mes_id='63')
+        record = self.action_record(order=prior, kind='finish', state='rejected',
+            intent={'task': {'task_id': '23', 'task_code': 'SYNTHETIC-REVIEW-TASK'}, 'order_version': prior.version,
+                    'order_digest': digest(intent)},
+            evidence={'before': {'reported_quantity': '4.5'}, 'code': 'material_input_review_required', 'mes_code': 1500159})
+        review = self.get_rows().data['backlog']['rows'][0]['review']
+        self.assertEqual((review['action_uid'], review['reported_quantity']), (str(record.pk), '4.5'))
+        for key, uid in (('BAD', prior.pk), (review['key'], self.order.pk)):
+            self.assertEqual(self.post('approve_finish', order_uid=str(uid), action_uid=str(record.pk),
+                                       key=key).status_code, 409)
+        PlanWorkOrder.objects.filter(pk=prior.pk).update(version=prior.version + 1)
+        self.assertIsNone(self.get_rows().data['backlog']['rows'][0]['review'])
+        self.assertEqual(self.post('approve_finish', order_uid=str(prior.pk), action_uid=str(record.pk),
+                                   key=review['key']).status_code, 409)
+
     def test_lost_prior_day_shift_is_visible_today_and_recheck_is_scoped_readonly(self):
         member = str(uuid4())
         intent = {**deepcopy(self.order.approved_snapshot), 'members': [member], 'versions': {member: 1},
