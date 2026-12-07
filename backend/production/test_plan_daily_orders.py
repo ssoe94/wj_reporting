@@ -325,6 +325,23 @@ class MaterialProposalReadTests(TestCase):
         selected = date(2026, 10, day)
         return PlanWorkflowReadContext(selected, selected, 'injection')
 
+    def test_flow_header_defaults_to_undispatched_tomorrow_and_uses_upload_audit_time(self):
+        from .models import ProductionPlanChangeLog
+        from .plan_workflow_views import flow_header_context
+        plan = new_plan(day=10, machine='850T-17', actor=self.user)
+        upload = ProductionPlanChangeLog.objects.create(plan_date=plan.plan_date, plan_type='injection',
+            action='upload', changed_by=self.user)
+        ProductionPlanChangeLog.objects.create(plan_date=plan.plan_date, plan_type='injection', action='update')
+        with patch('production.plan_lifecycle.business_date', return_value=date(2026, 10, 9)):
+            header = flow_header_context(plan.plan_date, plan.plan_date, 'injection')
+            self.assertTrue(header['tomorrow_pending'])
+            self.assertEqual(header['latest_upload_at'], upload.created_at.isoformat())
+            self.assertEqual(header['current_business_date'], '2026-10-09')
+            PlanWorkOrder.objects.create(plan_type='injection', code='SYNTHETIC-header',
+                members=[str(plan.work_uid)], setup_fingerprint='synthetic', dispatch_state='confirmed',
+                approved_snapshot={'planned_start': '2026-10-10T08:00:00+08:00'})
+            self.assertFalse(flow_header_context(plan.plan_date, plan.plan_date, 'injection')['tomorrow_pending'])
+
     def test_previous_confirmation_prefers_same_machine_across_other_plan_uids(self):
         _, preferred = self.confirm(day=8, machine='850T-17')
         _, newer_other_machine = self.confirm(day=9, machine='1400T-4')
@@ -353,9 +370,10 @@ class MaterialProposalReadTests(TestCase):
         context = self.context()
         proposal = context.proposal(selected)
         self.assertEqual(context.previous_confirmations[selected.pk].pk, preferred.pk)
-        self.assertEqual(proposal['source']['kind'], 'wj_confirmation')
-        self.assertFalse(proposal['source']['same_machine'])
-        self.assertEqual(proposal['source']['date'], preferred.created_at.astimezone(ZoneInfo('Asia/Shanghai')).date().isoformat())
+        self.assertEqual(proposal['source']['kind'], 'bom')
+        history = next(item for item in proposal['material_options'][0]['sources'] if item['kind'] == 'wj_confirmation')
+        self.assertFalse(history['same_machine'])
+        self.assertEqual(history['date'], preferred.created_at.astimezone(ZoneInfo('Asia/Shanghai')).date().isoformat())
 
     def test_latest_confirmation_tie_breaks_by_id_and_keeps_carried_origin(self):
         _, first = self.confirm(day=8, machine='850T-17')
@@ -372,7 +390,7 @@ class MaterialProposalReadTests(TestCase):
         self.assertEqual(context.previous_confirmations[selected.pk].pk, second.pk)
         self.assertEqual(proposal['source']['date'], '2026-10-01')
 
-    def test_display_catalog_and_proposals_are_request_local_and_reused(self):
+    def test_display_proposals_are_request_local_without_inventory_catalog(self):
         selected = new_plan(day=10, machine='850T-17', actor=self.user)
         self.source()
         with patch('production.plan_workflow.material_catalog', wraps=material_catalog) as catalog:
@@ -381,7 +399,7 @@ class MaterialProposalReadTests(TestCase):
             with self.assertNumQueries(0):
                 context.load_display()
                 self.assertIs(context.proposal(selected), first)
-            catalog.assert_called_once_with()
+            catalog.assert_not_called()
         self.assertEqual(first['source'], {'kind': 'bom'})
         self.assertTrue(first['can_batch_approve'])
 

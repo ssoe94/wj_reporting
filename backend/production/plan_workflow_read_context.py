@@ -59,8 +59,8 @@ class PlanWorkflowReadContext:
         if self._display_loaded:
             return
         self._display_loaded = True
-        from .plan_workflow import material_catalog
-        self.catalog = material_catalog()
+        # Inventory presence is not material approval authority.
+        self.catalog = None
         parts = {row.part_no for row in self.rows if row.part_no is not None}
         for batch in chunks(parts):
             for item in PlanMaterialDefault.objects.filter(plan_type=self.plan_type, part_no__in=batch)\
@@ -114,6 +114,7 @@ class PlanWorkflowReadContext:
                 stamp = stamp if stamp is not None and stamp.tzinfo else approval.created_at
                 previous = {
                     'inputs': approval.snapshot.get('inputs'),
+                    'bom_hash': (approval.snapshot.get('bom_source') or {}).get('hash'),
                     'date': stamp.astimezone(ZoneInfo('Asia/Shanghai')).date().isoformat(),
                     'actor_name': (approval.actor.get_full_name() or approval.actor.username)
                                   if approval.actor else '',

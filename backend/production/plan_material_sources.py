@@ -157,6 +157,8 @@ def _history(data, order):
             raise ValueError()
         item = {
             'seq': seq,
+            **({'category_code': material['category'].get('code')}
+               if isinstance(material.get('category'), dict) else {}),
             'material_id': _identifier(base.get('id')),
             'material_code': _text(base.get('code')),
             'material_name': _text(base.get('name'), optional=True),

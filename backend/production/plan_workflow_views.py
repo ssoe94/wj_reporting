@@ -97,6 +97,24 @@ def bom_for_plan(plan, actor_id):
     return source
 
 
+def flow_header_context(start, end, plan_type):
+    """Stored plan/upload/dispatch evidence only; no MES call or write."""
+    from .models import ProductionPlanChangeLog, PlanWorkOrder
+    from .plan_lifecycle import business_date
+    current = business_date()
+    tomorrow = current + timedelta(days=1)
+    dispatched = set()
+    for order in PlanWorkOrder.objects.filter(plan_type=plan_type, dispatch_state='confirmed',
+            approved_snapshot__planned_start__startswith=tomorrow.isoformat()).only('members'):
+        dispatched.update(order.members)
+    pending = any(str(uid) not in dispatched for uid in ProductionPlan.objects.filter(
+        plan_type=plan_type, plan_date=tomorrow).values_list('work_uid', flat=True))
+    upload = ProductionPlanChangeLog.objects.filter(plan_type=plan_type, action='upload',
+        plan_date__range=(start, end)).order_by('-created_at').values_list('created_at', flat=True).first()
+    return {'current_business_date': current.isoformat(), 'tomorrow_pending': pending,
+            'latest_upload_at': upload.isoformat() if upload else None}
+
+
 class PlanWorkflowView(APIView):
     permission_classes = [IsAuthenticated]
     http_method_names = ['get', 'post', 'options']
@@ -116,6 +134,20 @@ class PlanWorkflowView(APIView):
             cached = PlanMaterialSourceSnapshot.objects.filter(plan_type=plan_type, part_no=plan.part_no).first()
             source = cached.payload.get('bom_source') if cached else None
             return Response(source or {'detail': 'explicit_refresh_required'}, status=200 if source else 409)
+        if request.query_params.get('action') == 'material_search':
+            if not request.user.is_active or not user_can_edit_plan(request.user, plan_type):
+                raise PermissionDenied()
+            plan = selected_plan(request.query_params.get('plan_id'), start, end, plan_type)
+            cached = PlanMaterialSourceSnapshot.objects.filter(plan_type=plan_type, part_no=plan.part_no).first()
+            source = cached.payload.get('bom_source') if cached else None
+            if not source:
+                raise WorkflowConflict('explicit_refresh_required')
+            from .plan_material_selection import search_materials
+            try:
+                return Response({'material_options': search_materials(plan, source,
+                    request.query_params.get('code'), request.user.pk)})
+            except PlanTransportError as error:
+                return Response({'detail': error.code}, status=502)
         context = PlanWorkflowReadContext(start, end, plan_type)
         groups = preview(start, end, plan_type, context)
         current_keys = {group['work_order_code']: group['key'] for group in groups
@@ -130,7 +162,7 @@ class PlanWorkflowView(APIView):
         context.load_display()
         return Response({'write_enabled': writes_enabled() and bool(pilot_machines()),
             'daily_order_machines': pilot_machines(), 'rows': [serialize_row(row, context) for row in context.rows],
-            'catalog': context.catalog, 'preview': groups,
+            **flow_header_context(start, end, plan_type), 'preview': groups,
             'can_edit': request.user.is_active and user_can_edit_plan(request.user, plan_type),
             'can_manage_defaults': request.user.is_active and request.user.is_superuser,
             'requests': requests})
@@ -177,7 +209,15 @@ class PlanWorkflowView(APIView):
                 if (request.data['bom_hash'] != bom_source['hash']
                         or request.data.get('bom_version') != bom_source['version']):
                     raise WorkflowConflict('mes_bom_changed')
-                bom_inputs = resolve_inputs(bom_source, request.data.get('inputs'), request.user.pk)
+                bom_plan.refresh_from_db()
+                plan_version_matches(bom_plan, request.data)
+                from .plan_material_selection import material_options, validate_selection, bind_selection_audit
+                approval_context = PlanWorkflowReadContext(start, end, plan_type)
+                choices = material_options(bom_plan, bom_source, approval_context)
+                selected, selection_reasons, identities = validate_selection(bom_plan, bom_source,
+                    request.data.get('inputs'), choices, request.user.pk)
+                bom_inputs = bind_selection_audit(resolve_inputs(bom_source, selected, request.user.pk),
+                                                  selection_reasons, identities)
             except PlanTransportError as error:
                 return Response({'detail': error.code}, status=502)
         if action == 'prepare':

@@ -284,38 +284,61 @@ def read_bom(part_no, actor_id, *, reader=None):
 
 
 def resolve_inputs(source, submitted_inputs, actor_id, *, reader=None):
-    """Apply raw-material code/per-piece ratio overrides to a trusted full BOM."""
+    """Resolve a selected raw slot (1–3) and every immutable fixed BOM row.
+
+    Candidate/search authorization is enforced by the HTTP approval boundary.
+    This lower-level resolver is also used for fresh master readback of an
+    already approved snapshot, so it never relies on an expiring search token.
+    """
     if type(actor_id) is not int or actor_id < 1:
         _fail('actor')
     original = _object(source).get('inputs')
     if not isinstance(original, list) or not 1 <= len(original) <= MAX_INPUTS:
         _fail('source')
-    if not isinstance(submitted_inputs, list) or len(submitted_inputs) != len(original):
+    raw = [row for row in original if row['replaceable'] is True and row['category_code'] == RAW_CATEGORY]
+    fixed = [row for row in original if row not in raw]
+    if (not isinstance(submitted_inputs, list) or not 1 <= len(submitted_inputs) <= MAX_INPUTS
+            or not len(fixed) + (1 if raw else 0) <= len(submitted_inputs) <= len(fixed) + (3 if raw else 0)):
         _fail('input_set')
     indexed = {row['source_row_id']: row for row in original}
-    submitted, changes, numerators = {}, set(), {}
+    selected, fixed_ids, codes, changes = [], set(), set(), set()
     for item in submitted_inputs:
         item = _object(item)
         if (set(item) not in ({'source_row_id', 'material_code'}, {'source_row_id', 'material_code', 'numerator'})
                 or type(item.get('source_row_id')) is not str):
             _fail('input_fields')
         row_id, code = _id(item['source_row_id']), _text(item['material_code'])
-        if row_id not in indexed or row_id in submitted:
+        if row_id not in indexed or code in codes:
             _fail('input_set')
+        codes.add(code)
         row = indexed[row_id]
+        if row in fixed:
+            if row_id in fixed_ids or code != row['material_code']:
+                _fail('fixed_input_changed')
+            fixed_ids.add(row_id)
+        else:
+            member = next((value for value in raw if value['material_code'] == code), None)
+            # Current BOM members retain their own controls. Outside-BOM raws
+            # share the first raw slot's controls, including blended additions.
+            expected = member or raw[0]
+            if row_id != expected['source_row_id']:
+                _fail('input_set')
+        resolved = deepcopy(row)
         if 'numerator' in item:
-            if (row['replaceable'] is not True or row['category_code'] != RAW_CATEGORY
-                    or Decimal(_decimal(row['denominator'], True)) != 1):
+            if row not in raw or Decimal(_decimal(row['denominator'], True)) != 1:
                 _fail('fixed_ratio_changed')
             value = item['numerator']
             if not isinstance(value, str) or not re.fullmatch(r'(0|[1-9][0-9]*)(\.[0-9]+)?', value):
                 _fail('ratio')
-            numerators[row_id] = _decimal(value, True)
+            resolved['numerator'] = _decimal(value, True)
+            resolved['feeding_control']['inputAmountNumerator'] = resolved['numerator']
         if code != row['material_code']:
-            if row['replaceable'] is not True or row['category_code'] != RAW_CATEGORY:
+            if row not in raw:
                 _fail('fixed_input_changed')
             changes.add(code)
-        submitted[row_id] = code
+        selected.append((resolved, code))
+    if fixed_ids != {row['source_row_id'] for row in fixed}:
+        _fail('input_set')
     materials = {}
     if changes:
         reader = reader if reader is not None else BomReader(actor_id)
@@ -327,23 +350,28 @@ def resolve_inputs(source, submitted_inputs, actor_id, *, reader=None):
             if code not in changes or code in materials or _category(material)[0] != RAW_CATEGORY:
                 _fail('replacement_category')
             materials[code] = (material, base, identity)
-    result = deepcopy(original)
-    for row in result:
-        if row['source_row_id'] in numerators:
-            row['numerator'] = numerators[row['source_row_id']]
-            row['feeding_control']['inputAmountNumerator'] = row['numerator']
-        code = submitted[row['source_row_id']]
-        if code == row['material_code']:
-            continue
-        material, base, identity = materials[code]
-        _unit(material, row['unit_id'], row['unit_name'])
-        category_code, category_name = _category(material)
-        row.update(material_id=identity, material_code=code, material_name=_text(base.get('name')),
-            material_version=_text(material.get('version'), optional=True),
-            category_code=category_code, category_name=category_name)
-    if len({row['material_id'] for row in result}) != len(result) or len({row['material_code'] for row in result}) != len(result):
+    result = []
+    # Keep original sequences for existing members/single substitutions. When
+    # several choices share a source slot, assign additional unique sequences
+    # deterministically, without changing that slot's process feeding control.
+    used_sequences = {row['seq'] for row, code in selected if code == row['material_code']}
+    next_sequence = max(row['seq'] for row in original) + 1
+    for row, code in sorted(selected, key=lambda item: (item[0]['seq'], item[1])):
+        if code != row['material_code']:
+            material, base, identity = materials[code]
+            _unit(material, row['unit_id'], row['unit_name'])
+            category_code, category_name = _category(material)
+            if row['seq'] in used_sequences:
+                row['seq'] = next_sequence
+                next_sequence += 1
+            used_sequences.add(row['seq'])
+            row.update(material_id=identity, material_code=code, material_name=_text(base.get('name')),
+                material_version=_text(material.get('version'), optional=True),
+                category_code=category_code, category_name=category_name)
+        result.append(row)
+    if len({row['material_id'] for row in result}) != len(result):
         _fail('duplicate_input')
-    return result
+    return sorted(result, key=lambda row: (row['seq'], row['material_code']))
 
 
 def validate_source(source, actor_id, *, reader=None):

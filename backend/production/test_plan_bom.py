@@ -71,6 +71,15 @@ def submitted(source, replacement=None):
             for row in source['inputs']]
 
 
+def searched_submission(source, plan, actor_id, reader, code='RESIN'):
+    """An explicit exception-search result, signed by the real server helper."""
+    from .plan_material_selection import search_materials
+    found = search_materials(plan, source, code, actor_id, reader=reader)[0]
+    return [{**row, **({'external_reason': 'Synthetic BOM-external material review',
+                       'search_token': found['search_token']} if row['material_code'] == code else {})}
+            for row in submitted(source, code)]
+
+
 class PlanBomTests(SimpleTestCase):
     def test_empty_complete_list_is_missing_bom_not_transport_failure(self):
         reader = FixtureReader()

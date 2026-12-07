@@ -103,12 +103,12 @@ class DailyMaterialBatchTests(TransactionTestCase):
         self.assertEqual(response.data['results'][0]['state'], 'conflict')
         self.assertFalse(PlanMaterialApproval.objects.exists())
 
-    def test_missing_inventory_and_unverified_quality_defaults_skip_in_get_proposal(self):
+    def test_missing_inventory_does_not_block_fresh_bom_and_quality_validation(self):
         self.catalog.payload = []
         self.catalog.save()
         response, reads, _ = self.post(self.body())
-        self.assertEqual(reads, 0)
-        self.assertIn('material_not_in_inventory', response.data['results'][0]['blockers'])
+        self.assertEqual(reads, 1)
+        self.assertEqual(response.data['results'][0]['state'], 'approved')
 
     def test_permission_date_and_duplicate_bounds_precede_reads(self):
         body = self.body()

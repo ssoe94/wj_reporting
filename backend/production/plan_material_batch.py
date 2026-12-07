@@ -75,7 +75,11 @@ def approve_batch(start, end, plan_type, rows, reason, actor):
             submitted = [{'source_row_id': item['source_row_id'], 'material_code': item['material_code'],
                           **({'numerator': item['numerator']} if item.get('replaceable') else {})}
                          for item in proposal['inputs']]
-            inputs = resolve_inputs(source, submitted, actor.pk, reader=reader)
+            from .plan_material_selection import validate_selection, bind_selection_audit
+            selected, reasons, identities = validate_selection(plan, source, submitted,
+                proposal['material_options'], actor.pk)
+            inputs = bind_selection_audit(resolve_inputs(source, selected, actor.pk, reader=reader),
+                                          reasons, identities)
             quality_key = digest(inputs)
             if quality_key not in quality:
                 transport.verify_input_quality_defaults({'setup': {'inputs': inputs}})

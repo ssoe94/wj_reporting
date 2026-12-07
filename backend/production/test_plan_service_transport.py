@@ -1173,8 +1173,8 @@ class PlanServiceBomRevalidationTests(PlanServiceFixture, TransactionTestCase):
 
     def approve_complete_bom(self, numerator=None):
         from .plan_bom import read_bom, resolve_inputs
-        from .test_plan_bom import PART, submitted
-        inputs = submitted(self.source, 'RESIN')
+        from .test_plan_bom import PART, searched_submission
+        inputs = searched_submission(self.source, self.plan, self.user.pk, self.reader)
         if numerator is not None:
             inputs[2]['numerator'] = numerator
         with patch('production.plan_workflow_views.read_bom',

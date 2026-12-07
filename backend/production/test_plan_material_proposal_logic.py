@@ -41,7 +41,7 @@ def history(kind='wj', code='RESIN-A', identity='101', ratio='0.25'):
 
 
 class MaterialProposalTests(unittest.TestCase):
-    def test_bom_fallback_is_eligible_when_inventory_and_quality_are_verified(self):
+    def test_single_bom_candidate_is_eligible_when_quality_is_verified(self):
         result = build_proposal(**fixtures())
         self.assertEqual(result['source'], {'kind': 'bom'})
         self.assertEqual(result['warnings'], [])
@@ -78,15 +78,17 @@ class MaterialProposalTests(unittest.TestCase):
         self.assertEqual(result['inputs'][0]['numerator'], '0.25')
         self.assertEqual(result['inputs'][0]['denominator'], '1')
 
-    def test_code_or_ratio_disagreement_requires_individual_confirmation(self):
-        for updates in ({'material_code': 'RESIN-B', 'material_id': '102'}, {'numerator': '0.26'}):
-            inputs = fixtures()
-            inputs['previous'] = history()
-            inputs['previous']['inputs'][0].update(updates)
-            result = build_proposal(**inputs)
-            with self.subTest(updates=updates):
-                self.assertIn('material_source_conflict', result['warnings'])
-                self.assertFalse(result['can_batch_approve'])
+    def test_multiple_material_choices_require_confirmation_but_prior_ratio_is_reusable(self):
+        inputs = fixtures()
+        inputs['previous'] = history(code='RESIN-B', identity='102')
+        result = build_proposal(**inputs)
+        self.assertIn('material_choice_required', result['warnings'])
+        self.assertFalse(result['can_batch_approve'])
+        inputs['previous'] = history(ratio='0.26')
+        result = build_proposal(**inputs)
+        self.assertEqual(len(result['material_options']), 1)
+        self.assertEqual(result['inputs'][0]['numerator'], '0.26')
+        self.assertTrue(result['can_batch_approve'])
 
     def test_fixed_inputs_and_current_feeding_controls_are_not_overwritten(self):
         inputs = fixtures()
@@ -101,41 +103,43 @@ class MaterialProposalTests(unittest.TestCase):
         self.assertEqual(result['inputs'][0]['feeding_control']['feedFlag'], 0)
         self.assertEqual(result['inputs'][0]['feeding_control']['inputAmountNumerator'], '0.3')
 
-    def test_mapping_prefers_source_id_then_unique_sequence_never_list_position(self):
+    def test_category_or_old_raw_row_identity_is_required_never_list_position(self):
         inputs = fixtures()
         inputs['previous'] = history(code='RESIN-B', identity='102')
-        inputs['previous']['inputs'].reverse()
-        # Keep the known row ID while sequence ordering has changed.
-        inputs['previous']['inputs'][1]['seq'] = 99
-        result = build_proposal(**inputs)
-        self.assertEqual(result['inputs'][0]['material_code'], 'RESIN-B')
-        inputs['previous']['inputs'][1]['source_row_id'] = 'old-id'
-        inputs['previous']['inputs'][1]['seq'] = '1'
-        result = build_proposal(**inputs)
-        self.assertEqual(result['inputs'][0]['material_code'], 'RESIN-B')
-        del inputs['previous']['inputs'][1]['seq']
+        raw = inputs['previous']['inputs'][0]
+        raw.pop('category_code')
+        raw['seq'] = 99
+        self.assertEqual(build_proposal(**inputs)['inputs'][0]['material_code'], 'RESIN-B')
+        raw['source_row_id'], raw['seq'] = 'old-id', '1'
+        self.assertEqual(build_proposal(**inputs)['inputs'][0]['material_code'], 'RESIN-B')
+        del raw['seq']
         result = build_proposal(**inputs)
         self.assertEqual(result['inputs'][0]['material_code'], 'RESIN-A')
         self.assertIn('material_default_unmapped', result['warnings'])
+        # An explicit raw category supports a selected-row history independently
+        # of the former list position or current count of fixed BOM components.
+        raw['category_code'] = 'CAT-011'
+        inputs['previous']['inputs'] = [raw]
+        self.assertEqual(build_proposal(**inputs)['inputs'][0]['material_code'], 'RESIN-B')
 
-    def test_ambiguous_or_incomplete_high_priority_source_falls_back_to_current_bom(self):
-        for defect in ('duplicate', 'missing', 'unit', 'extra'):
+    def test_invalid_raw_history_falls_back_to_valid_mes_candidate(self):
+        for defect in ('duplicate', 'unit', 'identity', 'empty'):
             inputs = fixtures()
             inputs['previous'] = history(code='RESIN-B', identity='102')
             inputs['mes_history'] = history('mes', code='RESIN-C', identity='103')
             rows = inputs['previous']['inputs']
             if defect == 'duplicate':
-                rows[1]['source_row_id'] = rows[0]['source_row_id']
-            elif defect == 'missing':
-                rows.pop()
-            elif defect == 'extra':
-                rows.append(material(source_id='99', sequence=3))
-            else:
+                rows.append(deepcopy(rows[0]))
+            elif defect == 'unit':
                 rows[0]['unit_name'] = 'EA'
+            elif defect == 'identity':
+                rows[0]['material_id'] = None
+            else:
+                rows.clear()
             result = build_proposal(**inputs)
             with self.subTest(defect=defect):
-                self.assertEqual(result['source'], {'kind': 'bom'})
-                self.assertEqual(result['inputs'][0]['material_code'], 'RESIN-A')
+                self.assertEqual(result['source']['kind'], 'mes_work_order')
+                self.assertEqual(result['inputs'][0]['material_code'], 'RESIN-C')
                 self.assertIn('material_default_unmapped', result['warnings'])
                 self.assertFalse(result['can_batch_approve'])
 
@@ -155,14 +159,15 @@ class MaterialProposalTests(unittest.TestCase):
         self.assertIn('material_default_unmapped', result['warnings'])
         self.assertEqual(result['inputs'][0]['denominator'], '2')
 
-    def test_current_inventory_identity_is_used_for_a_changed_raw_material(self):
+    def test_inventory_identity_never_overrides_stored_evidence(self):
         inputs = fixtures()
-        inputs['previous'] = history(code='RESIN-B', identity='old-id')
+        inputs['previous'] = history(code='RESIN-B', identity='102')
+        inputs['catalog']['materials'][2]['material_id'] = '999'
         result = build_proposal(**inputs)
         self.assertEqual(result['inputs'][0]['material_id'], '102')
         self.assertNotIn('material_not_in_inventory', result['warnings'])
 
-    def test_missing_unselectable_wrong_unit_or_wrong_identity_inventory_blocks_batch(self):
+    def test_inventory_presence_or_truncation_does_not_gate_current_bom_candidates(self):
         for defect in ('missing', 'unselectable', 'unit', 'identity'):
             inputs = fixtures()
             row = inputs['catalog']['materials'][0]
@@ -176,8 +181,8 @@ class MaterialProposalTests(unittest.TestCase):
                 row['material_id'] = '999'
             result = build_proposal(**inputs)
             with self.subTest(defect=defect):
-                self.assertIn('material_not_in_inventory', result['warnings'])
-                self.assertFalse(result['can_batch_approve'])
+                self.assertEqual(result['warnings'], [])
+                self.assertTrue(result['can_batch_approve'])
 
     def test_unverified_input_quality_blocks_batch(self):
         for value in (None, '[1]', '[1,2,3]', '[true,2]', '[1,1]', 'bad'):
@@ -243,17 +248,69 @@ class MaterialProposalTests(unittest.TestCase):
         inputs['previous']['actor_name'] = '다른 표시명'
         inputs['refreshed_at'] = '2026-12-06T11:00:00+08:00'
         self.assertEqual(build_proposal(**inputs)['proposal_hash'], first['proposal_hash'])
+        inputs['catalog']['dataset_id'] = 8
+        self.assertEqual(build_proposal(**inputs)['proposal_hash'], first['proposal_hash'])
         for mutate in (
             lambda value: value['plan'].update(version=4),
             lambda value: value['plan'].update(planned_quantity='101'),
             lambda value: value['plan'].update(machine_name='850T-2'),
             lambda value: value['bom_source'].update(hash='changed'),
             lambda value: value['previous']['inputs'][0].update(numerator='0.3'),
-            lambda value: value['catalog'].update(dataset_id=8),
         ):
             changed = deepcopy(inputs)
             mutate(changed)
             self.assertNotEqual(build_proposal(**changed)['proposal_hash'], first['proposal_hash'])
+
+    def test_union_deduplicates_material_id_and_preserves_all_source_tags(self):
+        inputs = fixtures()
+        inputs['previous'] = history()
+        inputs['mes_history'] = history('mes')
+        result = build_proposal(**inputs)
+        self.assertEqual(len(result['material_options']), 1)
+        option = result['material_options'][0]
+        self.assertEqual([source['kind'] for source in option['sources']],
+                         ['bom', 'wj_confirmation', 'mes_work_order'])
+        self.assertEqual(option['sources'][0]['bom_rank'], 1)
+        self.assertTrue(option['recommended'])
+        self.assertEqual(option['source']['kind'], 'wj_confirmation')
+
+    def test_other_machine_wj_is_a_candidate_but_mes_has_recommendation_priority(self):
+        inputs = fixtures()
+        inputs['previous'] = history(code='RESIN-B', identity='102')
+        inputs['previous']['machine_name'] = '850T-9'
+        inputs['mes_history'] = history('mes', code='RESIN-C', identity='103')
+        result = build_proposal(**inputs)
+        self.assertEqual(result['inputs'][0]['material_code'], 'RESIN-C')
+        self.assertEqual({row['material_code'] for row in result['material_options']},
+                         {'RESIN-A', 'RESIN-B', 'RESIN-C'})
+        inputs['mes_history'] = None
+        self.assertEqual(build_proposal(**inputs)['inputs'][0]['material_code'], 'RESIN-A')
+
+    def test_multiple_candidates_are_batch_eligible_only_with_same_machine_same_bom_confirmation(self):
+        inputs = fixtures()
+        inputs['previous'] = history(code='RESIN-B', identity='102')
+        inputs['previous']['bom_hash'] = inputs['bom_source']['hash']
+        result = build_proposal(**inputs)
+        self.assertEqual(len(result['material_options']), 2)
+        self.assertTrue(result['can_batch_approve'])
+        self.assertEqual(result['warnings'], [])
+        inputs['previous']['bom_hash'] = 'old-recipe'
+        self.assertFalse(build_proposal(**inputs)['can_batch_approve'])
+        inputs['previous']['bom_hash'] = inputs['bom_source']['hash']
+        inputs['previous']['machine_name'] = '850T-9'
+        self.assertFalse(build_proposal(**inputs)['can_batch_approve'])
+
+    def test_current_four_raw_bom_defaults_to_one_and_requires_individual_choice(self):
+        inputs = fixtures()
+        fixed = inputs['bom_source']['inputs'][1]
+        inputs['bom_source']['inputs'] = [material(f'R-{index}', str(100 + index), sequence=index,
+            source_id=str(20 + index), numerator='0.84') for index in range(4)] + [fixed]
+        result = build_proposal(**inputs)
+        self.assertEqual(len(result['material_options']), 4)
+        self.assertEqual([row['material_code'] for row in result['inputs']], ['R-0', 'FIXED'])
+        self.assertEqual(result['inputs'][0]['required_quantity'], '84')
+        self.assertIn('material_choice_required', result['warnings'])
+        self.assertFalse(result['can_batch_approve'])
 
     def test_upstream_warning_is_preserved_and_inputs_are_not_mutated(self):
         inputs = fixtures()
