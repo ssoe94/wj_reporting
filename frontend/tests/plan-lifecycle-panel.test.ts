@@ -29,6 +29,7 @@ function fixture(attempts = new Set<string>()) {
   }).outputText;
   const state: any[] = [], calls: { intent: contract.LifecycleIntent; reason: string }[] = [], pending: boolean[] = [];
   let index = 0, tree: Element, data = snapshot(), language = "ko", locked = false, fetching = false;
+  let selectedPlanUid = "plan-3", projected: contract.LifecycleData | undefined;
   let resolve!: (value: LifecycleRun) => void;
   const api: Record<string, any> = {};
   const modules: Record<string, unknown> = {
@@ -38,6 +39,7 @@ function fixture(attempts = new Set<string>()) {
     "react/jsx-runtime": { jsx: (type: unknown, props: any) => ({ type, props }), jsxs: (type: unknown, props: any) => ({ type, props }) },
     "@tanstack/react-query": { useQuery: () => ({ data, isFetching: fetching, isError: false, isFetchedAfterMount: true }),
       useQueryClient: () => ({ invalidateQueries: async () => {} }) },
+    "@/components/ui/button": { Button: "button" },
     "../plan-lifecycle": contract,
     "../plan-lifecycle-api": { getPlanLifecycle: () => { throw Error("Render must not call a provider"); },
       runPlanLifecycle: (_scope: unknown, intent: contract.LifecycleIntent, reason: string) => {
@@ -46,11 +48,20 @@ function fixture(attempts = new Set<string>()) {
       } },
   };
   new Function("require", "exports", source)((name: string) => { assert.ok(name in modules, name); return modules[name]; }, api);
-  const render = () => { index = 0; tree = api.PlanLifecyclePanel({ scope, language, locked, attempts, onPendingChange: (value: boolean) => pending.push(value) }); return tree; };
+  const render = () => { index = 0; tree = api.PlanLifecyclePanel({ scope, language, locked, attempts, selectedPlanUid,
+    onPendingChange: (value: boolean) => pending.push(value),
+    children: (value: contract.LifecycleData | undefined, detail: Element, manual: Element) => {
+      projected = value;
+      return { type: "fixture-board", props: { children: [manual, detail] } };
+    },
+  }); return tree; };
   const button = (label: string) => nodes(tree).find(node => node.type === "button" && text(node) === label)!;
   const field = (type: string) => nodes(tree).find(node => node.type === "input" && node.props.type === type)!;
   render();
   return { render, button, field, calls, pending, attempts, get tree() { return tree; },
+    get projected() { return projected; },
+    detail: () => nodes(tree).find(node => node.props.className === "plan-lifecycle__selected")!,
+    select: (row: number) => { selectedPlanUid = `plan-${row}`; render(); },
     setData: (next: contract.LifecycleData) => { data = next; render(); },
     setLanguage: (value: string) => { language = value; render(); },
     setLocked: (value: boolean) => { locked = value; render(); },
@@ -62,13 +73,22 @@ function fixture(attempts = new Set<string>()) {
   };
 }
 
-test("tracking retains one row per WO, all server stages, and distinguishes unknown values from actual zero", () => {
-  const f = fixture(), rows = nodes(f.tree).filter(node => node.type === "tr");
-  assert.equal(rows.length, 9); assert.match(text(rows[1]), /—/); assert.match(text(rows[2]), /0/);
-  assert.match(text(rows[7]), /工单 마감/); assert.doesNotMatch(text(rows[7]), /입고 확인 완료/);
-  assert.match(text(rows[8]), /입고 확인 완료/); assert.match(text(rows[5]), /초품 검사 미완료/);
+test("selected detail retains every server stage and unknown versus zero without a duplicate tracking table", () => {
+  const f = fixture();
+  assert.equal(f.projected?.rows.length, contract.LIFECYCLE_STAGES.length);
+  assert.equal(nodes(f.tree).some(node => node.type === "table"), false);
+  contract.LIFECYCLE_STAGES.forEach((stage, index) => {
+    f.select(index);
+    assert.equal(nodes(f.tree).filter(node => node.props.className === "plan-lifecycle__selected").length, 1);
+    assert.ok(text(f.detail()).includes(contract.lifecycleLabel(stage, false)));
+  });
+  f.select(0); assert.match(text(f.detail()), /보고 —/);
+  f.select(1); assert.match(text(f.detail()), /보고 0/);
+  f.select(6); assert.match(text(f.detail()), /工单 마감/); assert.doesNotMatch(text(f.detail()), /입고 확인 완료/);
+  f.select(7); assert.match(text(f.detail()), /입고 확인 완료/);
+  f.select(4); assert.match(text(f.detail()), /초품 검사 미완료/);
   assert.equal(f.calls.length, 0);
-  f.setLanguage("zh"); assert.match(text(f.tree), /工单跟踪/); assert.match(text(f.tree), /首检未完成/);
+  f.setLanguage("zh"); assert.match(text(f.tree), /工单跟踪/); assert.match(text(f.detail()), /首检未完成/);
 });
 
 test("execution requires reason, explicit acknowledgement and an unlocked fresh view", () => {
@@ -104,7 +124,7 @@ test("shift selects one machine and a fresh key; a selection change clears ackno
 });
 
 test("read-only recheck stays available with writes OFF and sends no write operation", () => {
-  const f = fixture(), data = snapshot(); data.write_enabled = false; f.setData(data);
+  const f = fixture(), data = snapshot(); data.write_enabled = false; f.setData(data); f.select(2);
   const recheck = f.button("재확인"); assert.equal(recheck.props.disabled, false); recheck.props.onClick();
   assert.deepEqual(f.calls[0].intent, { action: "recheck", action_uid: "action-2" });
   assert.equal(f.calls[0].reason, "");
@@ -118,8 +138,8 @@ test("permission denial is visible in lifecycle result and row warning in both l
   assert.match(text(f.tree), /MES 권한 필요/); assert.equal(f.button("开工").props.disabled, true);
   f.setLanguage("zh"); assert.match(text(f.tree), /需开通 MES 权限/); assert.equal(f.calls.length, 1);
   const data = snapshot(); data.rows[4].warnings = ["start_failed", "permission_required"];
-  f.setData(data);
-  const row = nodes(f.tree).filter(node => node.type === "tr")[5];
+  f.setData(data); f.select(4);
+  const row = f.detail();
   assert.match(text(row), /需开通 MES 权限/); assert.equal(f.calls.length, 1);
 });
 
@@ -127,8 +147,8 @@ test("unverified task status remains distinct while confirmed output quantities 
   const f = fixture(), data = snapshot();
   data.rows[4].warnings = ["task_state_unverified"];
   data.rows[4].reported_quantity = "560"; data.rows[4].inbound_quantity = "400";
-  f.setData(data);
-  const rowText = () => text(nodes(f.tree).filter(node => node.type === "tr")[5]);
+  f.setData(data); f.select(4);
+  const rowText = () => text(f.detail());
   assert.match(rowText(), /작업 상태 미확인/); assert.match(rowText(), /560/); assert.match(rowText(), /400/);
   f.setLanguage("zh"); assert.match(rowText(), /任务状态未核验/); assert.equal(f.calls.length, 0);
 });
@@ -150,12 +170,12 @@ const closureCases = [
 test("each all-task closure blocker is prioritized over quantity warnings and explains later tasks in both languages", () => {
   for (const [code, ko, zh] of closureCases) {
     const f = fixture(), data = snapshot(); data.rows[4].warnings = ["counter_report_gap", code];
-    f.setData(data);
-    const warning = () => nodes(nodes(f.tree).filter(node => node.type === "tr")[5])
-      .find(node => node.props.className === "plan-workflow__blocked")!;
-    assert.equal(text(warning()), `${ko} +1`);
+    f.setData(data); f.select(4);
+    const warning = () => nodes(f.detail()).find(node => node.props.className === "plan-workflow__blocked")!;
+    assert.equal(text(warning()), ko);
+    assert.match(text(f.detail()), /보고·카운터 차이 큼/);
     assert.match(warning().props.title, /다음 순번.*모든 任务.*완료\(4\).*취소\(5\)/);
-    f.setLanguage("zh"); assert.equal(text(warning()), `${zh} +1`);
+    f.setLanguage("zh"); assert.equal(text(warning()), zh);
     assert.match(warning().props.title, /全部任务（含后续顺序）.*已完工\(4\).*已取消\(5\)/);
     assert.equal(f.calls.length, 0);
   }
@@ -163,12 +183,12 @@ test("each all-task closure blocker is prioritized over quantity warnings and ex
 test("permission and closure blockers lead the tooltip without hiding either behind ordinary warnings", () => {
   const f = fixture(), data = snapshot();
   data.rows[4].warnings = ["counter_report_gap", "waiting_tasks_block_close", "permission_required"];
-  f.setData(data);
-  const warning = nodes(nodes(f.tree).filter(node => node.type === "tr")[5])
-    .find(node => node.props.className === "plan-workflow__blocked")!;
-  assert.equal(text(warning), "MES 권한 필요 +2");
-  assert.ok(warning.props.title.indexOf("MES 권한 필요") < warning.props.title.indexOf("대기 任务 남음"));
-  assert.ok(warning.props.title.indexOf("대기 任务 남음") < warning.props.title.indexOf("보고·카운터 차이 큼"));
+  f.setData(data); f.select(4);
+  const warnings = nodes(f.detail()).filter(node => node.props.className === "plan-workflow__blocked");
+  assert.equal(text(warnings[0]), "MES 권한 필요");
+  assert.match(text(warnings[1]), /대기 任务 남음/);
+  assert.match(text(warnings[2]), /보고·카운터 차이 큼/);
+  assert.ok(warnings.every(node => typeof node.props.title === "string"));
 });
 test("shift closure denials show the exact reason and do not resubmit or claim a closed order", async () => {
   const denialCases = [...closureCases,
@@ -252,7 +272,7 @@ test("D+1 preparation and plan mismatch recovery stay visible with writes off in
   const readiness = () => nodes(preparation()).filter(node => node.type === "li");
   assert.match(text(preparation()), /D\+1 준비2026-12-07.*07:35/);
   assert.match(text(readiness()[0]), /850T-1 · 0P-READY.*工单 생성 확인.*下发 확인/);
-  assert.match(text(nodes(f.tree).filter(node => node.type === "tr")[4]), /850T-1 · 0/);
+  assert.equal(f.projected?.rows[3].sequence, 0);
   assert.match(text(readiness()[1]), /P-BLOCKED.*원료 확정 대기.*08:00 开工 준비 미완료.*새 工单/);
   f.setLanguage("zh");
   assert.match(text(readiness()[0]), /850T-1 · 0P-READY/);
@@ -285,8 +305,21 @@ test("reported removal has a separate affirmative review even if ordinary change
 test("quantity readback mismatch visibly retains both verified values", () => {
   const f = fixture(), data = snapshot(); data.rows[4].warnings = ["counter_report_gap", "task_quantity_not_updated"];
   data.rows[4].planned_quantity = "150"; data.rows[4].task_planned_quantity = "125";
-  f.setData(data);
-  assert.match(text(nodes(f.tree).filter(node => node.type === "tr")[5]), /任务 수량 불일치.*工单 150 · 任务 125/);
+  f.setData(data); f.select(4);
+  assert.match(text(f.detail()), /任务 수량 불일치.*工单 150 · 任务 125/);
   f.setLanguage("zh");
-  assert.match(text(nodes(f.tree).filter(node => node.type === "tr")[5]), /任务数量不一致.*工单 150 · 任务 125/);
+  assert.match(text(f.detail()), /任务数量不一致.*工单 150 · 任务 125/);
+});
+test("tomorrow's manual area stays collapsed for today's running order but opens for overdue or rejected closure", () => {
+  const f = fixture(), data = snapshot();
+  data.current_business_date = "2026-12-05";
+  data.changes = [];
+  data.backlog = { count: 1, oldest_date: "2026-12-05", rows: [{ order_uid: "today", work_order_code: "TODAY",
+    business_date: "2026-12-05", machine_name: "850T-1", part_no: "P", reason_code: "previous_order_open" }] };
+  const open = () => nodes(f.tree).find(node => node.type === "details" && node.props.className === "plan-lifecycle")!.props.open;
+  f.setData(data); assert.equal(open(), false);
+  data.backlog.oldest_date = "2026-12-04"; data.backlog.rows[0].business_date = "2026-12-04";
+  f.setData(data); assert.equal(open(), true);
+  data.backlog.oldest_date = "2026-12-05"; data.backlog.rows[0].business_date = "2026-12-05"; data.backlog.rows[0].reason_code = "close_rejected";
+  f.setData(data); assert.equal(open(), true);
 });

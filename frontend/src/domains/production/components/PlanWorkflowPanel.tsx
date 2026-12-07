@@ -1,20 +1,25 @@
-import { Fragment, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { changePlanWorkflow, getPlanWorkflow, refreshPlanMaterials, refreshPlanDayMaterials, workflowLabels, type WorkflowRow, type MaterialSnapshot, type MaterialProposal, type WorkflowGroup } from "../plan-workflow-api";
+import { changePlanWorkflow, getPlanWorkflow, searchPlanMaterials, refreshPlanMaterials, refreshPlanDayMaterials, workflowLabels, type WorkflowRow, type MaterialSnapshot, type MaterialProposal, type WorkflowGroup } from "../plan-workflow-api";
 import type { AppLanguage } from "@/shared/i18n/language";
 import type { PlanType } from "../api";
 import "./plan-workflow.css";
 import { PlanLifecyclePanel } from "./PlanLifecyclePanel";
-import { PlanBomPrimaryInput, PlanBomInputs, initialPlanBomInputs, isPlanBomSelectionValid, selectedPlanBomNumerator, materialSourceLabel,
-  type PlanBomSource, type PlanBomInputSelection } from "./PlanBomInputs";
+import { PlanBomInputs, initialPlanBomInputs, arePlanBomRequirementsValid, materialSourceLabel,
+  type PlanBomSource, type PlanBomInputSelection, type PlanMaterialOption } from "./PlanBomInputs";
 import { materialRequirement } from "../plan-workflow-form";
 import { planBomErrorMessage } from "../plan-bom-errors";
 import { canRecheckPlanRequest, canReleasePlanSendAttempt, canResumePlanDispatch, canSendPlanRequest, PLAN_CREATE_BATCH_LIMIT, planRequestState, safeMesId,
-  planWorkflowStage, planConfirmationTime, planDateLabel, planPeriodTitle, type PlanWorkflowStage, type PlanServiceResult } from "../plan-workflow-service";
+  planWorkflowStage, planConfirmationTime, type PlanServiceResult } from "../plan-workflow-service";
 import { prepareAndSendPlanDay, recheckPlanRequest, sendPlanSelection } from "../plan-workflow-service-api";
 
 type Props = { date: string; language: AppLanguage; openRequest?: number };
-type EditorProps = Props & { onDirtyChange: (dirty: boolean) => void; onPendingChange: (pending: boolean) => void;
+import { Button } from "@/components/ui/button";
+import { PlanFlowBoard, type PlanFlowFilter, type PlanFlowItem } from "./PlanFlowBoard";
+import { PLAN_FLOW_COPY, type FlowState } from "../plan-flow-board";
+import { addIsoDateDays } from "@/shared/utils/date";
+
+type EditorProps = Props & { collapseControl?: ReactNode; onDirtyChange: (dirty: boolean) => void; onPendingChange: (pending: boolean) => void;
   sendAttempts: Set<string>; lifecycleAttempts: Set<string> };
 const fields = ["bom_version", "mold_code", "resource_code", "process_code", "process_num", "route_code", "output_unit_name", "output_unit_id", "output_version"] as const;
 const fieldLabels: Record<string, [string, string]> = { bom_version: ["BOM/배합 버전", "BOM／配方版本"],
@@ -22,10 +27,6 @@ const fieldLabels: Record<string, [string, string]> = { bom_version: ["BOM/배�
   process_code: ["MES 공정 코드", "MES工序编号"], process_num: ["공정 순번", "工序序号"],
   route_code: ["공정경로 코드", "工艺路线编号"], output_unit_name: ["제품 단위명", "产品单位名称"],
   output_unit_id: ["제품 단위 ID", "产品单位ID"], output_version: ["제품 물료 버전 (있는 경우)", "产品物料版本（如有）"] };
-const queueLabels: Record<PlanWorkflowStage, [string, string]> = {
-  plan: ["계획 · 徐佳", "计划 · 徐佳"], materials: ["원료 · 韦凯", "原料 · 韦凯"],
-  issue: ["생성 · 徐佳", "创建 · 徐佳"], review: ["결과 확인", "结果核对"], created: ["생성됨", "已创建"],
-};
 const dispatchLabels: Record<string, [string, string]> = {
   confirmed: ["下发 확인", "已核验下发"], rejected: ["下发 거절", "下发被拒绝"],
   uncertain: ["下发 불확실 · 재조회", "下发不确定 · 需复查"],
@@ -33,7 +34,7 @@ const dispatchLabels: Record<string, [string, string]> = {
 };
 
 export function PlanWorkflowPanel({ date, language, openRequest = 0 }: Props) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [draftDirty, setDraftDirty] = useState(false);
   const [saving, setSaving] = useState(false);
   const [closing, setClosing] = useState(false);
@@ -42,32 +43,35 @@ export function PlanWorkflowPanel({ date, language, openRequest = 0 }: Props) {
   const sendAttempts = useRef(new Set<string>());
   const lifecycleAttempts = useRef(new Set<string>());
   return <section className="panel plan-workflow" id="plan-mes-workflow">
-    <div className="plan-workflow__heading"><div><h3 className="panel__title">{language === "ko" ? "생산계획 → 원료 확정 → MES 작업지시" : "生产计划 → 原料确认 → MES工单"}</h3>
-      </div>
-      <button type="button" className="btn btn-outline" disabled={saving} onClick={() => { if (saving) return; if (open && draftDirty) setClosing(true); else setOpen(!open); }} aria-expanded={open}>{open ? (language === "ko" ? "접기" : "收起") : (language === "ko" ? "준비 검토" : "审核准备")}</button></div>
+    {!open && <div className="plan-workflow__heading"><h3 className="panel__title">{language === "ko" ? "생산계획 → 원료 확정 → MES 작업지시" : "生产计划 → 原料确认 → MES工单"}</h3>
+      <Button type="button" size="sm" variant="secondary" disabled={saving} onClick={() => setOpen(true)} aria-expanded={false}>{language === "ko" ? "준비 검토" : "审核准备"}</Button></div>}
     {closing && <div className="plan-workflow__discard" role="alert"><span>{language === "ko" ? "미저장 초안이 있습니다." : "有未保存的草稿。"}</span>
-      <button type="button" disabled={saving} onClick={() => { if (saving) return; setOpen(false); setDraftDirty(false); setClosing(false); }}>{language === "ko" ? "초안 버리고 접기" : "放弃草稿并收起"}</button>
-      <button type="button" onClick={() => setClosing(false)}>{language === "ko" ? "계속 편집" : "继续编辑"}</button></div>}
-    {open && <WorkflowEditor date={date} language={language} onDirtyChange={setDraftDirty} onPendingChange={setSaving} sendAttempts={sendAttempts.current} lifecycleAttempts={lifecycleAttempts.current} />}
+      <Button size="sm" variant="secondary" type="button" disabled={saving} onClick={() => { if (saving) return; setOpen(false); setDraftDirty(false); setClosing(false); }}>{language === "ko" ? "초안 버리고 접기" : "放弃草稿并收起"}</Button>
+      <Button size="sm" variant="secondary" type="button" onClick={() => setClosing(false)}>{language === "ko" ? "계속 편집" : "继续编辑"}</Button></div>}
+    {open && <WorkflowEditor date={date} language={language} onDirtyChange={setDraftDirty} onPendingChange={setSaving} sendAttempts={sendAttempts.current} lifecycleAttempts={lifecycleAttempts.current}
+      collapseControl={<Button type="button" size="sm" variant="ghost" disabled={saving} aria-expanded={open}
+        onClick={() => { if (saving) return; if (draftDirty) setClosing(true); else setOpen(false); }}>{language === "ko" ? "접기" : "收起"}</Button>} />}
   </section>;
 }
 
-function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAttempts, lifecycleAttempts }: EditorProps) {
+function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAttempts, lifecycleAttempts, collapseControl }: EditorProps) {
   const zh = language === "zh";
   const label = (code: string) => workflowLabels[code]?.[zh ? 1 : 0] || (zh ? "请负责人确认后继续" : "담당자 확인 후 진행하세요");
   const [dayUid, setDayUid] = useState<string | null>(null);
-  const [stageFilter, setStageFilter] = useState<PlanWorkflowStage | "all">("all");
+  const [stageFilter, setStageFilter] = useState<PlanFlowFilter>("all");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   // Parent plan navigation remains independent from the scope of an open draft.
   const [start, setStart] = useState(date);
+  const [parentDate, setParentDate] = useState(date);
+  const defaultDayChosen = useRef(false);
   const [retainedForDate, setRetainedForDate] = useState<string | null>(null);
-  const dateChanged = date !== start;
+  const dateChanged = date !== parentDate;
   const dateReviewRequired = dateChanged && retainedForDate !== date;
   const [pendingChange, setPendingChange] = useState<(() => void) | null>(null);
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
   function leave(action: () => void) { if (busy || dateReviewRequired) return; if (dirty) setPendingChange(() => action); else action(); }
-  function clearDraft() { bomReadGeneration.current += 1; setBomLoading(false); setBomSource(null); setMaterialProposal(null); setBomError(""); setEditing(null); setDefaultTarget(null); setDirty(false); setPendingChange(null); setNeedsReview(false); }
+  function clearDraft() { bomReadGeneration.current += 1; setBomLoading(false); setBomSource(null); setMaterialProposal(null); setMaterialOptions([]); setBomError(""); setEditing(null); setDefaultTarget(null); setDirty(false); setPendingChange(null); setNeedsReview(false); }
   function changed() { setDirty(true); setConfirmed(false); }
   const [type, setType] = useState<PlanType>("injection");
   const end = start;
@@ -75,6 +79,7 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
   const [values, setValues] = useState<Record<string, string>>({});
   const [bomSource, setBomSource] = useState<PlanBomSource | null>(null);
   const [materialProposal, setMaterialProposal] = useState<MaterialProposal | null>(null);
+  const [materialOptions, setMaterialOptions] = useState<PlanMaterialOption[]>([]);
   const [inputs, setInputs] = useState<PlanBomInputSelection[]>([]);
   const [bomLoading, setBomLoading] = useState(false);
   const [bomError, setBomError] = useState("");
@@ -232,33 +237,39 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
   }
   useEffect(() => onPendingChange(busy), [busy, onPendingChange]);
   useEffect(() => {
-    if (date === start && retainedForDate !== null) setRetainedForDate(null);
-    if (date !== start && !dirty && !editing && !defaultTarget && !busy && retainedForDate !== date) {
-      setStart(date); setExpanded(null); setDayUid(null); setMessage(""); setRetainedForDate(null);
+    if (date === parentDate && retainedForDate !== null) setRetainedForDate(null);
+    if (date !== parentDate && !dirty && !editing && !defaultTarget && !busy && retainedForDate !== date) {
+      setStart(date); setParentDate(date); setExpanded(null); setDayUid(null); setMessage(""); setRetainedForDate(null);
     }
-  }, [date, start, dirty, editing, defaultTarget, busy, retainedForDate]);
+  }, [date, parentDate, dirty, editing, defaultTarget, busy, retainedForDate]);
+  useEffect(() => {
+    if (defaultDayChosen.current || !data?.current_business_date || busy || dirty || editing || dateReviewRequired) return;
+    defaultDayChosen.current = true;
+    if (date === data.current_business_date) setStart(data.tomorrow_pending ? addIsoDateDays(data.current_business_date, 1) : data.current_business_date);
+  }, [data, busy, dirty, editing, dateReviewRequired, date]);
   function adoptDate() {
     if (busy) return;
-    clearDraft(); setStart(date); setExpanded(null); setDayUid(null); setRetainedForDate(null);
+    clearDraft(); setStart(date); setParentDate(date); setExpanded(null); setDayUid(null); setRetainedForDate(null);
     setMessage(""); setConfirmed(false); setDefaultConfirmed(false); setSelectedRequests([]);
   }
   function submit(payload: Record<string, unknown>) {
     if (!busy && !dateReviewRequired) mutate.mutate(payload);
   }
   async function loadBom(row: WorkflowRow, restore?: MaterialSnapshot | null,
-    retained?: { source: PlanBomSource; inputs: PlanBomInputSelection[] }) {
+    retained?: { source: PlanBomSource; inputs: PlanBomInputSelection[]; options: PlanMaterialOption[] }) {
     const generation = ++bomReadGeneration.current;
     setBomLoading(true); setBomError(""); setConfirmed(false);
     try {
       const proposal = await refreshPlanMaterials({ ...scope }, row);
       const source = proposal.bom_source;
       if (generation !== bomReadGeneration.current) return false;
-      setMaterialProposal(proposal);
+      setMaterialProposal(proposal); setMaterialOptions(proposal.material_options || []);
       if (source?.part_no !== row.part_no || typeof source.hash !== "string" || !source.hash
         || !source.setup || !Array.isArray(source.inputs) || !source.inputs.length) throw Error("Invalid BOM source");
       let next = proposal.inputs.length ? proposal.inputs.map(input => ({ source_row_id: input.source_row_id || "", material_code: input.material_code,
-        ...(source.inputs.find(item => item.source_row_id === input.source_row_id)?.numerator !== input.numerator ? { numerator: input.numerator } : {}) })) : initialPlanBomInputs(source);
-      if (retained?.source.hash === source.hash && retained.source.part_no === source.part_no) next = retained.inputs;
+        ...(source.inputs.find(item => item.source_row_id === input.source_row_id)?.numerator !== input.numerator ? { numerator: input.numerator } : {}) })) : initialPlanBomInputs(source, proposal.material_options);
+      if (retained?.source.hash === source.hash && retained.source.part_no === source.part_no) { next = retained.inputs;
+        setMaterialOptions([...proposal.material_options, ...retained.options.filter(option => option.search_token)]); }
       else if (restore?.bom_source?.hash === source.hash && restore.bom_source.part_no === source.part_no)
         next = restore.inputs.map(input => ({ source_row_id: input.source_row_id || "", material_code: input.material_code,
           ...(source.inputs.find(row => row.source_row_id === input.source_row_id)?.numerator !== input.numerator
@@ -278,7 +289,7 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
   }
   function edit(row: WorkflowRow) {
     if (!row.part_no.trim()) return;
-    bomReadGeneration.current += 1; setBomSource(null); setMaterialProposal(null); setInputs([]); setBomError(""); setBomLoading(false);
+    bomReadGeneration.current += 1; setBomSource(null); setMaterialProposal(null); setMaterialOptions([]); setInputs([]); setBomError(""); setBomLoading(false);
     setDefaultTarget(null); setDayUid(row.uid); setEditing(row);
     const existing = row.approval?.snapshot;
     setValues({ resource_code: row.machine_name, mold_code: String(existing?.mold_code || "") });
@@ -287,8 +298,7 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
   }
   const completeConnection = fields.every(field => ["output_version", "mold_code"].includes(field) || values[field]?.trim());
   const completeMaterial = completeConnection && !bomLoading && !bomError
-    && isPlanBomSelectionValid(bomSource, data?.catalog.materials || [], inputs)
-    && !!bomSource?.inputs.every(input => materialRequirement(editing?.planned_quantity || "", selectedPlanBomNumerator(input, inputs), input.denominator) !== null);
+    && arePlanBomRequirementsValid(bomSource, materialOptions, inputs, editing?.planned_quantity || "");
   const currentRow = data?.rows.find(row => row.uid === editing?.uid);
   const missingConnection = fields.filter(field => !["output_version", "mold_code"].includes(field) && !values[field]?.trim());
   const saveRequirements = [
@@ -316,13 +326,12 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
       setMessage(zh ? "此计划已移除或需确认任务，请重新选择计划；草稿仍保留。" : "계획이 삭제되었거나 작업 확인이 필요합니다. 초안을 보존했으니 계획을 다시 선택하세요.");
       return;
     }
-    const loaded = await loadBom(current, null, bomSource ? { source: bomSource, inputs } : undefined);
+    const loaded = await loadBom(current, null, bomSource ? { source: bomSource, inputs, options: materialOptions } : undefined);
     if (!loaded) return;
     setEditing(current); setConfirmed(false); setNeedsReview(false); setDirty(true);
     setMessage(zh ? `已读取计划v${current.version}与BOM，请核对完整用料后重新确认。` : `계획 v${current.version}과 BOM을 읽었습니다. 전체 투입 자재를 확인한 뒤 다시 승인하세요.`);
     } finally { setReviewing(false); }
   }
-  function openGroup(key: string, isOpen: boolean) { leave(() => { clearDraft(); setExpanded(isOpen ? null : key); }); }
   const currentDefaultRow = data?.rows.find(row => row.uid === defaultTarget?.uid);
   const canSaveDefault = data?.can_edit && data.can_manage_defaults && defaultConfirmed && defaultReason.trim()
     && !busy && !dateReviewRequired && !needsReview && currentDefaultRow?.id === defaultTarget?.id
@@ -333,8 +342,9 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
       <p>{defaultTarget.approval?.snapshot.inputs.map(row => `${row.material_name} · ${row.material_code} (${row.numerator} ${row.unit_name} / ${row.denominator})`).join(", ")}</p>
       <label>{zh ? "默认值变更依据" : "기본값 변경 근거"}<input required maxLength={500} value={defaultReason} onChange={e => { setDirty(true); setDefaultConfirmed(false); setDefaultReason(e.target.value); }} /></label>
       <label className="plan-workflow__check"><input type="checkbox" checked={defaultConfirmed} onChange={e => { setDirty(true); setDefaultConfirmed(e.target.checked); }} />{zh ? "此变更为产品默认原料；并非单次替代" : "일회 대체가 아니라 이 품번의 기본원료 변경임을 확인합니다"}</label>
-      <div className="plan-workflow__actions"><button disabled={!canSaveDefault}>{zh ? "保存新默认版本" : "새 기본 버전 저장"}</button>
-      <button type="button" onClick={() => leave(clearDraft)}>{zh ? "取消" : "취소"}</button></div>
+      <div className="plan-workflow__actions"><Button size="sm" disabled={!canSaveDefault}>{zh ? "保存新默认版本" : "새 기본 버전 저장"}</Button>
+      <Button type="submit" size="sm" disabled={!canSave} aria-describedby="plan-workflow-save-help">{zh ? "确认原料" : "원료 확정"}</Button>
+      <Button type="button" size="sm" variant="secondary" onClick={() => leave(clearDraft)}>{zh ? "取消" : "취소"}</Button></div>
     </form>;
   function dayPicker(rows: WorkflowRow[], selected: WorkflowRow, editable: boolean) {
     return <select aria-label={zh ? "确认日期／计划量" : "확인 날짜 / 계획량"} value={selected.uid}
@@ -354,9 +364,6 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
     return count > 0 && <span className="plan-workflow__source">{zh
       ? `范围外计划 ${count} 项 · 扩大期间查看` : `조회 밖 계획 ${count}건 · 기간을 넓혀 확인`}</span>;
   }
-  function materialAmountLabel(input: MaterialSnapshot["inputs"][number], quantity: string) {
-    return `${input.material_code} · ${materialRequirement(quantity, input.numerator, input.denominator) ?? "—"} ${!zh && input.unit_name === "个" ? "개" : input.unit_name}`;
-  }
   function materialForm(group: WorkflowGroup, rows: WorkflowRow[]) {
     if (!data || !editing) return null;
     return <form id="plan-material-draft" className="plan-workflow__editor" onSubmit={e => { e.preventDefault(); if (canSave) submit({
@@ -371,28 +378,32 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
       {materialProposal?.warnings.map(code => <span key={code} className="plan-workflow__blocked">{label(code)}</span>)}
       {bomLoading || bomError || !bomSource ? (bomLoading ? <p role="status">{zh ? "正在读取原料来源…" : "원료 출처 조회 중…"}</p>
         : <div role="alert" className="plan-workflow__bom-error plan-workflow__blocked"><span>{bomError || (zh ? "BOM读取失败。保留草稿，请重新查询。" : "BOM을 읽지 못했습니다. 초안을 보존했으니 다시 조회하세요.")}</span>
-          <button type="button" onClick={() => void (needsReview ? reviewLatest() : loadBom(editing, editing.approval?.snapshot,
-            bomSource ? { source: bomSource, inputs } : undefined))}>{zh ? "重新查询BOM" : "BOM 재조회"}</button></div>) : <>
-        <PlanBomInputs source={bomSource} catalog={data.catalog.materials} quantity={editing.planned_quantity}
-          sources={Object.fromEntries((materialProposal?.inputs || []).map(input => [input.source_row_id || "", input.source || materialProposal?.source]))}
-          value={inputs} onChange={next => { changed(); setInputs(next); }} disabled={busy || needsReview} hidePrimary ko={!zh} />
-        <div className="plan-workflow__connection-line"><span>{zh ? "MES设备" : "MES 설비"}: {editing.machine_name}</span>
+          <Button size="sm" variant="secondary" type="button" onClick={() => void (needsReview ? reviewLatest() : loadBom(editing, editing.approval?.snapshot,
+            bomSource ? { source: bomSource, inputs, options: materialOptions } : undefined))}>{zh ? "重新查询BOM" : "BOM 재조회"}</Button></div>) : <>
+        <PlanBomInputs source={bomSource} options={materialOptions} onOptionsChange={setMaterialOptions}
+          onSearch={code => searchPlanMaterials(scope, editing, code)} quantity={editing.planned_quantity}
+          value={inputs} onChange={next => { changed(); setInputs(next); }} disabled={busy || needsReview} ko={!zh} />
+        <details className="plan-workflow__connection-fold"><summary>{zh ? "MES连接信息" : "MES 연결 정보"}</summary><div className="plan-workflow__connection-line"><span>{zh ? "MES设备" : "MES 설비"}: {editing.machine_name}</span>
           <label><span>{zh ? "模具／设置" : "금형·셋업"}</span><input aria-label={fieldLabels.mold_code[zh ? 1 : 0]}
             value={values.mold_code || ""} maxLength={255} disabled={busy || needsReview}
             onChange={e => { changed(); setValues(current => ({ ...current, mold_code: e.target.value })); }} /></label>
           <div className="plan-workflow__connection-read">{(["process_code", "route_code", "output_unit_name"] as const).map(field =>
-            <span key={field}>{fieldLabels[field][zh ? 1 : 0]}: {values[field] || "—"}</span>)}</div></div>
+            <span key={field}>{fieldLabels[field][zh ? 1 : 0]}: {values[field] || "—"}</span>)}</div></div></details>
         {!!missingConnection.length && <span className="plan-workflow__blocked">{zh ? "缺少必填连接信息" : "필수 연결정보 누락"}: {missingConnection.map(field => fieldLabels[field][zh ? 1 : 0]).join(" · ")}</span>}
       </>}
       {dirty && (editing.approval || currentRow && currentRow.version !== editing.version) && <div className="plan-workflow__draft-state">
         {editing.approval && <span>{zh ? "已保存原料" : "저장된 자재"}: {editing.approval.snapshot.inputs.map(input => input.material_code).join(" + ")}</span>}
         {currentRow && currentRow.version !== editing.version && <strong>{zh ? `最新版本 v${currentRow.version} · 请核对最新计划` : `최신 v${currentRow.version} · 최신 계획 확인 필요`}</strong>}
       </div>}
+      <div className="plan-flow__evidence" role="group" aria-label={zh ? "确认依据" : "확인 근거"}>{(zh ? ["BOM指定原料", "与上次相同", "已核对现场库存", "直接输入"] : ["BOM 지정 원료", "지난번과 동일", "현장 재고 확인", "직접 입력"]).map(value =>
+        <Button type="button" size="sm" variant="ghost" key={value} aria-pressed={reason === value} disabled={busy || needsReview}
+          onClick={() => { changed(); setReason(value); }}>{value}</Button>)}</div>
       <div className="plan-workflow__confirmation"><label className="plan-workflow__reason"><span>{zh ? "确认依据 *" : "확인 근거 *"}</span><input aria-label={zh ? "确认理由／依据" : "확인 사유 / 근거"} required maxLength={500} value={reason} disabled={busy || dateReviewRequired} onChange={e => { if (busy || dateReviewRequired) return; changed(); setReason(e.target.value); }} /></label>
       <label className="plan-workflow__check"><input type="checkbox" checked={confirmed} disabled={busy || dateReviewRequired || needsReview || bomLoading || !!bomError || !bomSource}
         onChange={e => { if (busy || dateReviewRequired || needsReview || bomLoading || bomError || !bomSource) return; setDirty(true); setConfirmed(e.target.checked); }} />
         {zh ? "确认计划·完整用料（必选）" : "계획·전체 원료 확인 (필수)"}</label>
-      <button type="button" onClick={() => leave(clearDraft)}>{zh ? "取消" : "취소"}</button></div>
+      <Button type="submit" size="sm" disabled={!canSave} aria-describedby="plan-workflow-save-help">{zh ? "确认原料" : "원료 확정"}</Button>
+      <Button type="button" size="sm" variant="secondary" onClick={() => leave(clearDraft)}>{zh ? "取消" : "취소"}</Button></div>
       <span id="plan-workflow-save-help" className="plan-workflow__source">{saveRequirements.length
         ? `${zh ? "保存前需要" : "저장하려면"}: ${saveRequirements.join(" · ")}`
         : (zh ? "确认已齐，可保存。" : "필수 확인 완료 · 저장할 수 있습니다.")}</span>
@@ -402,7 +413,10 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
     if (selected) return materialForm(group, rows);
     const row = rows.find(row => row.uid === dayUid) || rows[0];
     if (!row) return <span>{zh ? "扩大日期范围以确认。" : "조회 기간을 넓혀 확인하세요."}</span>;
-    return <><div className="plan-workflow__read-line">{rows.length > 1 && dayPicker(rows, row, false)}
+    return <>{!row.approval && !row.material_proposal?.bom_source && <p className="plan-workflow__source">{zh
+      ? "原料未读取 · 读取原料后可选择BOM指定原料、上次确认或最近MES工单原料。"
+      : "원료 미조회 · 원료를 불러오면 BOM 지정 원료·지난 확정·최근 MES 工单 원료를 고를 수 있습니다."}</p>}
+      <div className="plan-workflow__read-line">{rows.length > 1 && dayPicker(rows, row, false)}
       <span className="plan-workflow__material-summary">{materialDayScope(row, row.approval?.snapshot.output_unit_name)}{row.approval?.snapshot.inputs.map(input => <span key={`${input.material_id}:${input.unit_id}`}>{input.material_name} · {zh ? "配比" : "배합"} {input.numerator}/{input.denominator} · {zh ? "所需" : "필요"} {materialRequirement(row.planned_quantity, input.numerator, input.denominator) ?? "—"} {input.unit_name}</span>)}{!row.approval && label(group.blockers[0] || "material_confirmation")}</span>
       {row.approval && <span className="plan-workflow__actor">{zh ? "实际确认" : "실제 확인"}: {row.approval.actor_name || "—"}<small><time dateTime={row.approval.approved_at}>{planConfirmationTime(row.approval.approved_at)}</time></small></span>}
       {outsideMaterialScope(group, rows)}
@@ -434,137 +448,109 @@ function WorkflowEditor({ date, language, onDirtyChange, onPendingChange, sendAt
     && !!group.part_no.trim() && !group.blockers.length && (!mesId || canResumePlanDispatch(request))
     && (!data?.daily_order_machines || data.daily_order_machines.includes(group.machine_name))
     && (!request || canSendPlanRequest(data!, group, request, sendAttempts))).map(({ group }) => group.key);
-  const visibleItems = workflowItems.filter(item => stageFilter === "all" || item.stage === stageFilter
-    || (editing && item.group.members.includes(editing.uid)));
+  const selectedItem = workflowItems.find(item => item.group.key === expanded || editing && item.group.members.includes(editing.uid));
+  const today = data?.current_business_date || date, tomorrow = addIsoDateDays(today, 1);
+  function selectItem(item: PlanFlowItem | null) { leave(() => {
+    clearDraft(); setExpanded(item?.group.key || null);
+    const row = item?.rows[0];
+    if (row && !row.approval && row.part_no.trim() && row.material_proposal?.bom_source && data?.can_edit) edit(row);
+  }); }
+  function flowStatus(item: PlanFlowItem, state: FlowState) {
+    if (editing && item.group.members.includes(editing.uid) && dirty) return zh ? "草稿未确认" : "초안 미확정";
+    if (item.creationPermission) return `${zh ? "创建" : "생성"} · ${label("permission_required")}`;
+    if (item.dispatchText && item.dispatchState !== "confirmed") return item.dispatchText;
+    if (state.issue) return label(state.issue);
+    if (state.stage === "order" && item.requestState && !["disabled", "prepared"].includes(item.requestState)) return label(item.requestState);
+    if (state.complete) return state.pilot ? (zh ? "入库已核验" : "입고 확인 완료") : (zh ? "原料已确认" : "원료 확정 완료");
+    return state.stage === "materials" ? (zh ? "原料待确认" : "원료 확정 대기") : PLAN_FLOW_COPY[state.stage].name[zh ? 1 : 0];
+  }
+  function rowAction(item: PlanFlowItem, state: FlowState) {
+    const { group, request, rows } = item, row = rows[0];
+    const eligible = !!data && canSendPlanRequest(data, group, request, sendAttempts);
+    const selected = editing && group.members.includes(editing.uid);
+    if (selected) return <Button type="submit" size="sm" form="plan-material-draft" disabled={!canSave} title={saveRequirements.join(" · ")}>{zh ? "保存" : "저장"}</Button>;
+    if (state.stage === "materials") return <Button type="button" size="sm" variant={state.complete ? "secondary" : "primary"}
+      aria-label={`${zh ? "选择原料" : "원료 선택"} ${group.part_no} ${group.machine_name}`}
+      disabled={!data?.can_edit || busy || dateReviewRequired || !row || !group.part_no.trim()}
+      onClick={() => row && leave(() => { setExpanded(group.key); edit(row); })}>{state.complete ? (zh ? "原料详情" : "원료 확인") : (zh ? "确认原料" : "원료 확정")}</Button>;
+    if (state.pilot && (item.stage === "issue" || eligible)) return <Button type="button" size="sm"
+      disabled={serviceLocked || !data?.can_edit || (request?.can_send === true ? !eligible : !!group.blockers.length || group.operation === "unchanged")}
+      onClick={() => request?.can_send === true ? createRequests([request.uid]) : submit({ action: "prepare", keys: [group.key] })}>
+      {request?.can_send === true ? (canResumePlanDispatch(request) ? (zh ? "继续下发" : "下发 진행") : (zh ? "创建·下发" : "생성·下发")) : (zh ? "准备工单" : "생성 준비")}</Button>;
+    if (canRecheckPlanRequest(request)) return <Button type="button" size="sm" variant="secondary" disabled={serviceLocked}
+      onClick={() => request && recheck(request.uid)}>{zh ? "复查MES" : "MES 재조회"}</Button>;
+    return <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => selectItem(item)}>{state.stage === "plan" ? (zh ? "核对计划" : "계획 확인") : (zh ? "查看" : "상세 확인")}</Button>;
+  }
   return <div className="plan-workflow__body">
     {dateChanged && <div className="plan-workflow__discard" role={dateReviewRequired ? "alert" : "status"} data-workflow-date-review>
       <span>{busy
         ? (zh ? `正在确认${start}的处理结果；生产计划基准日已改为${date}。` : `${start} 처리 결과를 확인 중입니다. 생산계획 기준일은 ${date}로 바뀌었습니다.`)
         : (zh ? `生产计划基准日${date}；原料编辑范围仍从${start}开始。` : `생산계획 기준일 ${date} · 원료 편집 시작일 ${start}`)}</span>
-      <button type="button" disabled={busy} onClick={adoptDate}>{dirty || editing || defaultTarget ? (zh ? "放弃草稿并切换基准日" : "초안 버리고 기준일 변경") : (zh ? "切换基准日" : "기준일 변경")}</button>
-      {dateReviewRequired && <button type="button" disabled={busy} onClick={() => { if (busy) return; setRetainedForDate(date); setConfirmed(false); setDefaultConfirmed(false); }}>{zh ? "保留原范围继续编辑" : "기존 범위에서 계속 편집"}</button>}
+      <Button size="sm" variant="secondary" type="button" disabled={busy} onClick={adoptDate}>{dirty || editing || defaultTarget ? (zh ? "放弃草稿并切换基准日" : "초안 버리고 기준일 변경") : (zh ? "切换基准日" : "기준일 변경")}</Button>
+      {dateReviewRequired && <Button size="sm" variant="secondary" type="button" disabled={busy} onClick={() => { if (busy) return; setRetainedForDate(date); setConfirmed(false); setDefaultConfirmed(false); }}>{zh ? "保留原范围继续编辑" : "기존 범위에서 계속 편집"}</Button>}
     </div>}
     <fieldset disabled={busy || dateReviewRequired} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
-    <div className="plan-workflow__filters">
-      <label>{zh ? "工艺" : "공정"}<select aria-label={zh ? "工艺" : "공정"} value={type} onChange={e => { const next = e.target.value as PlanType; leave(() => { clearDraft(); setExpanded(null); setType(next); }); }}><option value="injection">{zh ? "注塑 · 按日期" : "사출 · 날짜별"}</option><option value="machining">{zh ? "加工 · 按日期" : "가공 · 날짜별"}</option></select></label>
-      <label>{zh ? "计划日" : "계획일"}<input type="date" value={start} readOnly /></label>
-      {data?.write_enabled === false && <span className="plan-workflow__off" role="status">{zh ? "MES创建OFF · 可确认原料" : "MES 생성 OFF · 원료 확인 가능"}</span>}
-      <button type="button" onClick={() => query.refetch()}>{zh ? "刷新" : "새로고침"}</button>
+    <div className="plan-workflow__heading plan-flow__heading"><h3 className="panel__title">{zh ? "生产计划 → 原料确认 → MES工单" : "생산계획 → 원료 확정 → MES 작업지시"}</h3>
+      <div className="ui-segmented-control" aria-label={zh ? "计划日" : "계획일"}>
+        {[[tomorrow, zh ? "明日准备" : "내일 준비"], [today, zh ? "今日进度" : "오늘 진행"]].map(([day, text]) => <Button type="button" size="sm" variant="ghost" key={day}
+          aria-pressed={start === day} onClick={() => leave(() => { clearDraft(); setStart(day); setExpanded(null); setStageFilter("all"); setSelectedRequests([]); })}>{text} {day.slice(5).replace("-", "/")}</Button>)}
+      </div>
+      <div className="ui-segmented-control" aria-label={zh ? "工艺" : "공정"}>{(["injection", "machining"] as const).map(next => <Button type="button" size="sm" variant="ghost" key={next}
+        aria-pressed={type === next} onClick={() => leave(() => { clearDraft(); setExpanded(null); setType(next); setStageFilter("all"); setSelectedRequests([]); })}>{next === "injection" ? (zh ? "注塑" : "사출") : (zh ? "加工" : "가공")}</Button>)}</div>
+      <span className="plan-flow__upload" title={`${zh ? "上传" : "업로드"} ${data?.latest_upload_at ? planConfirmationTime(data.latest_upload_at) : "—"} · ${zh ? "试点" : "시범"} ${data?.daily_order_machines?.join(", ") || "—"}`}>
+        {zh ? "上传" : "업로드"} {data?.latest_upload_at ? planConfirmationTime(data.latest_upload_at).slice(5) : "—"} · {zh ? "试点" : "시범"} {data?.daily_order_machines?.join(", ") || "—"}</span>
+      <Button type="button" size="sm" variant="secondary" onClick={() => void query.refetch()}>{zh ? "刷新" : "새로고침"}</Button>{collapseControl}
     </div>
     {pendingChange && <div className="plan-workflow__discard" role="alert"><span>{zh ? "有未保存的草稿。是否放弃？" : "미저장 초안이 있습니다. 버리고 이동할까요?"}</span>
-      <button type="button" onClick={() => { const next = pendingChange; setPendingChange(null); next(); }}>{zh ? "放弃草稿并继续" : "초안 버리고 이동"}</button><button type="button" onClick={() => setPendingChange(null)}>{zh ? "继续编辑" : "계속 편집"}</button></div>}
+      <Button size="sm" variant="secondary" type="button" onClick={() => { const next = pendingChange; setPendingChange(null); next(); }}>{zh ? "放弃草稿并继续" : "초안 버리고 이동"}</Button><Button size="sm" variant="secondary" type="button" onClick={() => setPendingChange(null)}>{zh ? "继续编辑" : "계속 편집"}</Button></div>}
     {query.isLoading && <p role="status">{zh ? "加载准备信息…" : "준비 정보를 불러오는 중…"}</p>}
     {query.isError && <p role="alert">{zh ? "准备信息加载失败，现有生产计划仍可使用。" : "준비 정보를 불러오지 못했습니다. 기존 생산계획은 계속 사용할 수 있습니다."}</p>}
     {message && <p role="status" className="plan-workflow__message">{message}</p>}
     {serviceNotice && <p role="status" className="plan-workflow__message">{serviceNotice}</p>}
-    {needsReview && <button type="button" disabled={query.isFetching || mutate.isPending} onClick={reviewLatest}>{zh ? "核对最新计划" : "최신 계획 확인"}</button>}
-    {data && <><div className="plan-workflow__queue" role="group" aria-label={zh ? "按待办筛选" : "할 일별 보기"}>
-      {(["all", "plan", "materials", "issue", "review", "created"] as const).filter(stage => stage === "all" || workflowItems.some(item => item.stage === stage)).map(stage => <button type="button" key={stage} data-stage={stage} aria-pressed={stageFilter === stage}
-        onClick={() => leave(() => { clearDraft(); setExpanded(null); setStageFilter(stage); setSelectedRequests([]); })}>
-        {stage === "all" ? (zh ? "全部" : "전체") : queueLabels[stage][zh ? 1 : 0]} · {stage === "all" ? workflowItems.length : workflowItems.filter(item => item.stage === stage).length}
-      </button>)}
-    </div><div className="plan-workflow__daily-actions">
-      <button type="button" disabled={serviceLocked || !data.can_edit || !dayRows.length || new Set(dayRows.map(row => row.part_no)).size > PLAN_CREATE_BATCH_LIMIT}
-        onClick={refreshDayMaterials}>{zh ? "读取当日原料" : "선택일 원료 불러오기"}</button>
-      <button type="button" disabled={serviceLocked || !data.can_edit || !safeMaterialRows.length || safeMaterialRows.length > PLAN_CREATE_BATCH_LIMIT}
-        onClick={approveSafeMaterials}>{zh ? `全部确认原料 (${safeMaterialRows.length})` : `원료 모두 확인 (${safeMaterialRows.length})`}</button>
-      <button type="button" className="btn btn-primary" disabled={serviceLocked || !data.write_enabled || !dailyCreateKeys.length || dailyCreateKeys.length > PLAN_CREATE_BATCH_LIMIT}
-        onClick={() => createRequests([], dailyCreateKeys)}>{zh ? "当日创建·下发" : "선택일 생성·下发"}</button>
-    </div><div className="plan-workflow__send-actions">
-      <span>{zh ? `已选 ${selectedRequests.length}／${PLAN_CREATE_BATCH_LIMIT}` : `선택 ${selectedRequests.length} / ${PLAN_CREATE_BATCH_LIMIT}`}</span>
-      {serviceProgress && <span role="status" aria-live="polite">{zh ? `已处理 ${serviceProgress.completed}／${serviceProgress.total}` : `처리 ${serviceProgress.completed} / ${serviceProgress.total}`}</span>}
-      <button type="button" className="btn btn-primary" disabled={serviceLocked || !selectedEligible.length || selectedEligible.length !== selectedRequests.length}
-        onClick={() => createRequests([...selectedEligible])}>{servicePending ? (zh ? "正在核对结果…" : "결과 확인 중…") : (zh ? "选择工单 创建·下发" : "선택 工单 생성·下发")}</button>
-      <button type="button" disabled={busy || !selectedRequests.length} onClick={() => setSelectedRequests([])}>{zh ? "清除选择" : "선택 해제"}</button>
-      {(dirty || editing || defaultTarget) && <span>{zh ? "请先保存或取消原料草稿。" : "원료 초안을 먼저 저장하거나 취소하세요."}</span>}
-    </div><div className="plan-workflow__table-wrap"><table className="plan-workflow__orders"><caption className="plan-workflow__caption">{zh ? "每行一个工单 · 用料在表内确认" : "工单별 한 행 · 표 안에서 투입 자재 확인"}</caption><colgroup><col className="pw-select"/><col className="pw-product"/><col className="pw-machine"/><col className="pw-period"/><col className="pw-quantity"/><col className="pw-material"/><col className="pw-status"/><col className="pw-actions"/></colgroup><thead><tr>{(zh ? ["选择", "产品／工单", "设备", "计划日", "计划量", "用料清单", "当前待办", "操作"] : ["선택", "품번 / 工单", "호기", "계획일", "계획수량", "투입 자재·원료", "현재 할 일", "동작"]).map((v, index) => <th scope="col" key={v}>{v}{index === 3 && <span className="plan-workflow__period-help" tabIndex={0}
-      role="img" aria-label={zh ? "计划日从当天08:00至次日08:00，Asia/Shanghai。" : "계획일은 당일 08시부터 다음 날 08시, Asia/Shanghai 기준입니다."}>
-      ⓘ<span role="tooltip">{zh ? "当天08:00 → 次日08:00 · Asia/Shanghai。" : "당일 08:00 → 다음 날 08:00 · Asia/Shanghai."}</span>
-    </span>}</th>)}</tr></thead><tbody>
-      {visibleItems.map(({ group, rows, request, mesId, requestState, dispatchState, creationPermission, dispatchText, stage }) => {
-        const selected = editing && group.members.includes(editing.uid);
-        const rowToEdit = rows.find(row => row.uid === dayUid) || rows[0];
-        const snapshot = rowToEdit?.approval?.snapshot;
-        const proposal = rowToEdit?.material_proposal;
-        const displayInputs = snapshot?.inputs || proposal?.inputs || [];
-        const rawId = (snapshot?.bom_source || proposal?.bom_source)?.inputs.find(input => input.replaceable)?.source_row_id;
-        const primary = (rawId && displayInputs.find(input => input.source_row_id === rawId)) || displayInputs[0];
-        const materialSummary = primary ? materialAmountLabel(primary, group.quantity)
-          : (zh ? "选择BOM原料" : "BOM 원료 선택");
-        const eligible = canSendPlanRequest(data, group, request, sendAttempts);
-        const isOpen = expanded === group.key || !!selected;
-        const taskLabels: Record<PlanWorkflowStage, [string, string]> = {
-          plan: ["계획 확인 필요", "待核对计划"], materials: ["원료 확인 필요", "待确认原料"],
-          issue: request?.can_send === true ? (data.write_enabled ? ["생성 가능", "可创建"] : ["생성 대기", "等待创建"]) : ["생성 준비", "准备创建"],
-          review: ["결과 확인 필요", "待核对结果"], created: ["생성 완료", "已创建"],
-        };
-        const currentTask = selected && dirty ? (zh ? "草稿未确认" : "초안 미확정")
-          : creationPermission ? `${zh ? "创建" : "생성"} · ${label("permission_required")}`
-          : group.blockers.length ? label(group.blockers[0])
-          : requestState && !["disabled", "prepared"].includes(requestState) ? label(requestState)
-          : taskLabels[stage][zh ? 1 : 0];
-        const lot = rowToEdit?.lot_no?.trim();
-        const productMeta = [lot && lot !== "-" ? `LOT ${lot}` : "",
-          rowToEdit?.model_name && rowToEdit.model_name !== "-" ? `MODEL ${rowToEdit.model_name}` : "",
-          rowToEdit?.part_spec && rowToEdit.part_spec !== "-" ? `SPEC ${rowToEdit.part_spec}` : ""].filter(Boolean).join(" · ");
-        const rowLabel = `${group.part_no} ${group.machine_name}${lot ? ` LOT ${lot}` : ""}`;
-        const toggleLabel = `${rowLabel} ${zh ? "详细内容" : "상세 내용"}`;
-        return <Fragment key={group.key}><tr className={isOpen ? "plan-workflow__order is-open" : "plan-workflow__order"} data-group-key={group.key}>
-          <td><input type="checkbox" aria-label={`${zh ? "选择" : "선택"} ${rowLabel} ${group.planned_start.slice(0, 10)}`}
-            checked={!!request && selectedRequests.includes(request.uid)} disabled={serviceLocked || !eligible || (!selectedRequests.includes(request?.uid || "") && selectedRequests.length >= PLAN_CREATE_BATCH_LIMIT)}
-            onChange={e => { if (!request || !eligible || serviceLocked) return; setSelectedRequests(prior => e.target.checked
-              ? (prior.includes(request.uid) || prior.length >= PLAN_CREATE_BATCH_LIMIT ? prior : [...prior, request.uid]) : prior.filter(uid => uid !== request.uid)); }} /></td>
-          <th scope="row" className="plan-workflow__product"><div className="plan-workflow__product-line"><button type="button" className="plan-workflow__expand" aria-label={toggleLabel} title={mesId ? `MES #${mesId}` : toggleLabel} aria-description={mesId ? `MES #${mesId}` : undefined} aria-expanded={isOpen} aria-controls={`group-${group.key}`} onClick={() => openGroup(group.key, isOpen)}>{isOpen ? "▾" : "▸"}</button><strong title={group.part_no}>{group.part_no || (zh ? "品号待确认" : "품번 확인 필요")}</strong></div>
-            {group.work_order_code && <span className="plan-workflow__source plan-workflow__order-code">{group.work_order_code}</span>}
-            {productMeta && <span className="plan-workflow__product-meta" title={productMeta} tabIndex={0}>{productMeta}</span>}
-            <span className="plan-workflow__mobile-summary" title={planPeriodTitle(group)}>{group.machine_name} · {planDateLabel(group, zh)} · {group.quantity.replace(/\.0+$/, "")}</span>
-          </th>
-          <td className="plan-workflow__machine">{group.machine_name}{group.sequence !== undefined && <span className="plan-workflow__source">{zh ? `序号 ${group.sequence}` : `순번 ${group.sequence}`}</span>}</td><td className="plan-workflow__period" title={planPeriodTitle(group)}><time dateTime={group.planned_start} aria-label={planPeriodTitle(group)}>{planDateLabel(group, zh)}</time></td>
-          <td className="plan-workflow__quantity">{group.quantity.replace(/\.0+$/, "")}</td>
-          <td className={`plan-workflow__material${selected ? " is-editing" : ""}`} title={snapshot?.inputs.map(input => input.material_code).join(" + ")}>
-            {!group.part_no.trim() ? <span className="plan-workflow__blocked">{label("missing_part")}</span>
-              : !selected && primary ? <button type="button" className="plan-workflow__material-cell"
-                aria-label={`${zh ? "选择原料" : "원료 선택"} ${rowLabel}`} disabled={!data.can_edit || busy || dateReviewRequired}
-                onClick={() => leave(() => edit(rowToEdit))}>{materialSummary}</button>
-              : <PlanBomPrimaryInput source={selected && !bomError ? bomSource : null} catalog={data.catalog.materials}
-                quantity={selected ? editing.planned_quantity : rowToEdit.planned_quantity} value={selected ? inputs : []}
-                onChange={next => { changed(); setInputs(next); }} disabled={!data.can_edit || busy || dateReviewRequired || !!(selected && needsReview)}
-                loading={!!selected && bomLoading} idleLabel={selected && bomError ? (zh ? "需重新查询BOM" : "BOM 재조회 필요") : materialSummary}
-                rowLabel={rowLabel} onActivate={() => { if (!selected) leave(() => edit(rowToEdit)); }} ko={!zh} />}
-            {!selected && !!displayInputs.length && <div className="plan-workflow__material-amounts">
-              {displayInputs.filter(input => input !== primary).map((input, index) => <span key={input.source_row_id || `${input.material_id}:${index}`}>
-                {materialAmountLabel(input, group.quantity)}{input.source && <span className="plan-workflow__source"> · {materialSourceLabel(input.source, !zh)}</span>}</span>)}
-              {group.members.length > 1 && <span className="plan-workflow__source">{zh ? "按工单总计划量计算" : "工单 전체 계획수량 기준"}</span>}
-            </div>}
-            {!selected && proposal && group.part_no.trim() && <span className="plan-workflow__source plan-workflow__provenance" title={materialSourceLabel(primary?.source || proposal.source, !zh)}>{materialSourceLabel(primary?.source || proposal.source, !zh)}</span>}
-            {!selected && group.part_no.trim() && proposal?.warnings.map(code => <span key={code} className="plan-workflow__source plan-workflow__blocked plan-workflow__provenance" title={label(code)}>{label(code)}</span>)}
-          </td>
-          <td className="plan-workflow__task"><span className={group.blockers.length || (selected && dirty) || stage === "review" ? "plan-workflow__blocked" : "plan-workflow__approved"} title={currentTask}>{currentTask}</span>{dispatchText && <span className={dispatchState === "confirmed" ? "plan-workflow__approved" : "plan-workflow__blocked"}>{dispatchText}</span>}</td>
-          <td className="plan-workflow__action"><div className="plan-workflow__row-actions">{selected ? <button className="btn btn-primary" form="plan-material-draft" disabled={!canSave} aria-describedby="plan-workflow-save-help" title={saveRequirements.join(" · ")}>{zh ? "保存" : "저장"}</button>
-            : stage === "materials" ? <button type="button" className="btn btn-primary" disabled={!data.can_edit || busy || !rowToEdit || !group.part_no.trim()} onClick={() => rowToEdit && leave(() => edit(rowToEdit))}>{zh ? "确认原料" : "원료 확정"}</button>
-            : stage === "issue" || eligible ? (request?.can_send === true && data.write_enabled !== true ? <span className="plan-workflow__mobile-status" title={currentTask}>{["disabled", "prepared"].includes(requestState || "") ? (zh ? "准备已保存" : "준비 저장됨") : currentTask}</span> : <button type="button" className="btn btn-primary" disabled={serviceLocked || !data.can_edit || (request?.can_send === true ? !eligible : !!group.blockers.length || group.operation === "unchanged")}
-              onClick={() => request?.can_send === true ? createRequests([request.uid]) : submit({ action: "prepare", keys: [group.key] })}>{request?.can_send === true ? (canResumePlanDispatch(request) ? (zh ? "继续下发" : "下发 진행") : (zh ? "创建·下发" : "생성·下发")) : (zh ? "准备工单" : "생성 준비")}</button>)
-            : canRecheckPlanRequest(request) ? <button type="button" className="btn btn-primary" disabled={serviceLocked} onClick={() => request && recheck(request.uid)}>{zh ? "复查MES" : "MES 재조회"}</button>
-            : <button type="button" disabled={busy} aria-expanded={isOpen} aria-controls={`group-${group.key}`} onClick={() => openGroup(group.key, isOpen)}>{stage === "plan" ? (zh ? "核对计划" : "계획 확인") : (zh ? "查看" : "상세 확인")}</button>}
-            {!(stage === "issue" && (request?.can_send === true && data.write_enabled !== true || !selected && !request)) && <span className={`plan-workflow__compact-status ${group.blockers.length || (selected && dirty) || stage === "review" ? "plan-workflow__blocked" : "plan-workflow__approved"}`} title={currentTask}>{currentTask}{dispatchText && <span>{dispatchText}</span>}</span>}
-          </div></td>
-        </tr>
-        {isOpen && <tr className="plan-workflow__detail-row"><td colSpan={8}><div id={`group-${group.key}`} className="plan-workflow__detail">{!selected && mesId && <span>MES #{mesId}</span>}{compactDetail(group, rows, !!selected)}</div></td></tr>}
-        </Fragment>;
-      })}
-      {!visibleItems.length && <tr><td colSpan={8}>{!data.preview.length ? (zh ? "所选范围没有计划。" : "선택 기간의 계획이 없습니다.") : (zh ? "此待办暂无项目。" : "이 단계에 해당하는 항목이 없습니다.")}</td></tr>}
-    </tbody></table></div>
+    {needsReview && <Button size="sm" variant="secondary" type="button" disabled={query.isFetching || mutate.isPending} onClick={reviewLatest}>{zh ? "核对最新计划" : "최신 계획 확인"}</Button>}
+    {data && <>
+    <PlanLifecyclePanel key={`${start}:${type}`} scope={{ date: start, plan_type: type }} language={language}
+      locked={serviceLocked} attempts={lifecycleAttempts} onPendingChange={setLifecyclePending}
+      selectedPlanUid={selectedItem?.rows[0]?.uid} selectedWorkOrderCode={selectedItem?.group.work_order_code}>
+      {(lifecycle, lifecycleDetail, manual) => <PlanFlowBoard language={language} items={workflowItems} pilots={data.daily_order_machines || []}
+        lifecycle={lifecycle} selectedKey={selectedItem?.group.key || null} filter={stageFilter}
+        onFilter={next => leave(() => { clearDraft(); setExpanded(null); setStageFilter(next); })} onSelect={selectItem}
+        action={rowAction} status={flowStatus} locked={busy || dateReviewRequired} latestUploadAt={data.latest_upload_at}
+        lifecycleDetail={lifecycleDetail} manual={manual}
+        actions={<>
+          <Button type="button" size="sm" variant="secondary" disabled={serviceLocked || !data.can_edit || !dayRows.length || new Set(dayRows.map(row => row.part_no)).size > PLAN_CREATE_BATCH_LIMIT}
+            title={serviceLocked ? (zh ? "请先保存或取消草稿并核对日期" : "초안 저장·취소 및 날짜 확인 필요") : undefined} onClick={refreshDayMaterials}>{zh ? "① 读取原料" : "① 원료 불러오기"}</Button>
+          <Button type="button" size="sm" variant="secondary" disabled={serviceLocked || !data.can_edit || !safeMaterialRows.length || safeMaterialRows.length > PLAN_CREATE_BATCH_LIMIT}
+            title={!safeMaterialRows.length ? (zh ? "读取原料后，候选唯一或同设备已确认项可批量确认" : "원료 조회 후 단일 후보·같은 설비 확정 이력만 일괄 확인") : undefined}
+            onClick={approveSafeMaterials}>{zh ? `② 批量确认 ${safeMaterialRows.length}` : `② 일괄 확정 ${safeMaterialRows.length}`}</Button>
+          <Button type="button" size="sm" disabled={serviceLocked || !data.write_enabled || !dailyCreateKeys.length || dailyCreateKeys.length > PLAN_CREATE_BATCH_LIMIT}
+            title={!data.write_enabled ? (zh ? "MES创建OFF" : "MES 생성 OFF") : !dailyCreateKeys.length ? (zh ? "先确认试点设备原料" : "시범 설비 원료 확정 필요") : undefined}
+            onClick={() => createRequests([], dailyCreateKeys)}>{zh ? `③ 工单创建·下发 ${dailyCreateKeys.length}` : `③ 工单 생성·下发 ${dailyCreateKeys.length}`}</Button>
+          {serviceProgress && <span role="status">{serviceProgress.completed}/{serviceProgress.total}</span>}
+        </>}
+        detail={selectedItem && <>
+          {compactDetail(selectedItem.group, selectedItem.rows, !!editing && selectedItem.group.members.includes(editing.uid))}
+          {!editing && selectedItem.rows[0]?.approval && <Button type="button" size="sm" variant="secondary" disabled={!data.can_edit || busy || dateReviewRequired}
+            onClick={() => leave(() => edit(selectedItem.rows[0]))}>{zh ? "查看·修改原料" : "원료 확인·수정"}</Button>}
+          {selectedItem.request && <label className="plan-workflow__check"><input type="checkbox" aria-label={`${zh ? "选择" : "선택"} ${selectedItem.group.part_no} ${selectedItem.group.machine_name}`}
+            checked={selectedRequests.includes(selectedItem.request.uid)} disabled={serviceLocked || !canSendPlanRequest(data, selectedItem.group, selectedItem.request, sendAttempts)
+              || (!selectedRequests.includes(selectedItem.request.uid) && selectedRequests.length >= PLAN_CREATE_BATCH_LIMIT)}
+            onChange={event => { const request = selectedItem.request; if (!request || serviceLocked || !canSendPlanRequest(data, selectedItem.group, request, sendAttempts)) return;
+              setSelectedRequests(prior => event.target.checked ? (prior.length >= PLAN_CREATE_BATCH_LIMIT || prior.includes(request.uid) ? prior : [...prior, request.uid]) : prior.filter(uid => uid !== request.uid)); }} />{zh ? "选择工单" : "工单 선택"}</label>}
+        </>} />}
+    </PlanLifecyclePanel>
+    {!!selectedRequests.length && <div className="plan-workflow__send-actions"><span>{zh ? `已选 ${selectedRequests.length}／${PLAN_CREATE_BATCH_LIMIT}` : `선택 ${selectedRequests.length} / ${PLAN_CREATE_BATCH_LIMIT}`}</span>
+      <Button type="button" size="sm" disabled={serviceLocked || !selectedEligible.length || selectedEligible.length !== selectedRequests.length} onClick={() => createRequests([...selectedEligible])}>{zh ? "选择工单 创建·下发" : "선택 工单 생성·下发"}</Button>
+      <Button type="button" size="sm" variant="secondary" disabled={busy} onClick={() => setSelectedRequests([])}>{zh ? "清除选择" : "선택 해제"}</Button></div>}
     {data.can_manage_defaults && <details className="plan-workflow__diagnostics"><summary>{zh ? "管理员设置" : "관리자 설정"}</summary>
       <details className="plan-workflow__policy"><summary>{zh ? "生产规则" : "생산 규칙"}</summary><p>{zh ? "每个计划日、设备、序号对应一个工单，08:00～次日08:00。创建后下发并核对；不自动开工、关闭或生成检验。" : "계획일·설비·순번당 工单 1건, 08:00~익일 08:00. 생성 후 下发 결과를 확인합니다. 자동 开工·마감·검사 생성은 하지 않습니다."}</p></details>
       {editing && <div className="plan-workflow__connection-read">{(["bom_version", "process_num", "output_unit_id", "output_version"] as const).map(field =>
         <span key={field}>{fieldLabels[field][zh ? 1 : 0]}: {values[field] || "—"}</span>)}</div>}
-      {editing?.approval && <button type="button" onClick={() => leave(() => { const row = editing; clearDraft(); setDefaultTarget(row); setDefaultReason(""); setDefaultConfirmed(false); })}>{zh ? "修改默认原料" : "기본원료 변경"}</button>}
+      {editing?.approval && <Button size="sm" variant="secondary" type="button" onClick={() => leave(() => { const row = editing; clearDraft(); setDefaultTarget(row); setDefaultReason(""); setDefaultConfirmed(false); })}>{zh ? "修改默认原料" : "기본원료 변경"}</Button>}
     </details>}
     {defaultForm}
-    {data.can_manage_defaults && !!data.requests.length && <details className="plan-workflow__requests"><summary>{zh ? "管理员记录" : "관리자 기록"} ({data.requests.length})</summary>{data.requests.map(row => <div key={row.uid}><span>{zh ? "本地准备编号" : "로컬 준비번호"}: <strong>{row.work_order_code}</strong></span><span>{label(planRequestState(row) || row.state)}</span>{safeMesId(row.mes_id) && <span>MES #{row.mes_id}</span>}{row.blockers.map(code => <span key={code}>{label(code)}</span>)}{row.dispatch_blockers?.map(code => <span key={`dispatch:${code}`}>下发 · {label(code)}</span>)}{canRecheckPlanRequest(row) && <button type="button" disabled={serviceLocked} onClick={() => recheck(row.uid)}>{zh ? "复查MES" : "MES 재조회"}</button>}</div>)}</details>}
+    {data.can_manage_defaults && !!data.requests.length && <details className="plan-workflow__requests"><summary>{zh ? "管理员记录" : "관리자 기록"} ({data.requests.length})</summary>{data.requests.map(row => <div key={row.uid}><span>{zh ? "本地准备编号" : "로컬 준비번호"}: <strong>{row.work_order_code}</strong></span><span>{label(planRequestState(row) || row.state)}</span>{safeMesId(row.mes_id) && <span>MES #{row.mes_id}</span>}{row.blockers.map(code => <span key={code}>{label(code)}</span>)}{row.dispatch_blockers?.map(code => <span key={`dispatch:${code}`}>下发 · {label(code)}</span>)}{canRecheckPlanRequest(row) && <Button size="sm" variant="secondary" type="button" disabled={serviceLocked} onClick={() => recheck(row.uid)}>{zh ? "复查MES" : "MES 재조회"}</Button>}</div>)}</details>}
     </>}
     </fieldset>
-    <PlanLifecyclePanel key={`${start}:${type}`} scope={{ date: start, plan_type: type }} language={language}
-      locked={serviceLocked} attempts={lifecycleAttempts} onPendingChange={setLifecyclePending} />
   </div>;
 }
