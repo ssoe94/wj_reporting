@@ -100,6 +100,25 @@ class PlanLifecycleViewTests(PlanServiceFixture, TransactionTestCase):
         return next(item for item in response.data['changes'] if item['plan_uid'] == str(plan.work_uid)
                     and item['kind'] != 'removed')
 
+    def test_flow_timeline_uses_only_confirmed_receipts_and_preserves_exact_actor_time(self):
+        from .models import PlanMesRequestEvent, PlanOrderActionEvent
+        creation = PlanMesRequestEvent.objects.create(request=self.req, state='confirmed')
+        dispatched = PlanMesRequestEvent.objects.create(request=self.req, state='dispatch_confirmed')
+        action = self.action_record(state='confirmed')
+        started = PlanOrderActionEvent.objects.create(action=action, state='confirmed')
+        PlanOrderActionEvent.objects.create(action=action, state='uncertain')
+        row = self.row(self.get_rows())
+        for event in (creation, dispatched, started):
+            event.refresh_from_db()
+        self.assertEqual(row['stage_events'], [
+            {'stage': stage, 'actor_name': self.user.get_full_name() or self.user.username,
+             'confirmed_at': event.created_at.isoformat()}
+            for stage, event in [('created', creation), ('dispatched', dispatched), ('started', started)]])
+        self.assertEqual(row['mes_id'], WORK_ID)
+        # Confirmed command time is not manufactured actual production time.
+        self.assertIsNone(row['actual_started_at'])
+        self.assertEqual(PlanOrderActionEvent.objects.filter(action=action).count(), 2)
+
     def test_anonymous_get_and_post_are_denied(self):
         self.api.force_authenticate(None)
         self.assertIn(self.get_rows().status_code, (401, 403))

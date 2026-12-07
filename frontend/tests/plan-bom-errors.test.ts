@@ -21,3 +21,10 @@ test('login, denied access and temporary failures give actionable fallback text'
     assert.match(planBomErrorMessage(error, false), /초안.*보존/);
   }
 });
+
+
+test('material exception and immutable-row failures give a specific recovery action', () => {
+  assert.match(planBomErrorMessage({ response: { status: 400, data: ['mes_bom_external_reason_required'] } }, false), /사유/);
+  assert.match(planBomErrorMessage({ response: { status: 400, data: ['mes_bom_search_required'] } }, true), /重新搜索/);
+  assert.match(planBomErrorMessage({ response: { status: 400, data: ['mes_bom_fixed_input_changed'] } }, false), /고정 자재/);
+});

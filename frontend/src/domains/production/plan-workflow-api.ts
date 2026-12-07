@@ -2,12 +2,12 @@ import { http } from "@/shared/api/http";
 import { getAuthSessionSnapshot } from "@/domains/auth/auth-storage";
 import { assertAuthSessionCurrent } from "@/domains/auth/auth-transition";
 import type { PlanType } from "./api";
-import type { MaterialProvenance, PlanBomSource } from "./components/PlanBomInputs";
+import type { MaterialProvenance, PlanBomSource, PlanMaterialOption } from "./components/PlanBomInputs";
 export type MaterialOption = { key: string; material_id: string; material_code: string; material_name: string;
   material_version: string; unit_id: string; unit_name: string; selectable: boolean };
 export type MaterialInput = MaterialOption & { source_row_id?: string; numerator: string; denominator: string; required_quantity: string | null; source?: MaterialProvenance };
 export type MaterialSnapshot = Record<string, unknown> & { inputs: MaterialInput[]; bom_source?: PlanBomSource };
-export type MaterialProposal = { bom_source: PlanBomSource | null; inputs: MaterialInput[]; resource_code: string;
+export type MaterialProposal = { bom_source: PlanBomSource | null; inputs: MaterialInput[]; material_options: PlanMaterialOption[]; resource_code: string;
   source: MaterialProvenance; warnings: string[]; can_batch_approve: boolean; proposal_hash: string; refreshed_at: string | null };
 export type PlanCandidate = { uid: string; snapshot: { plan_date: string; machine_name: string; sequence: number;
   planned_quantity: string; part_no?: string; lot_no?: string; model_name?: string; part_spec?: string } };
@@ -28,7 +28,8 @@ export type WorkflowRequest = { uid: string; work_order_code: string; operation:
   dispatch_state?: string; dispatch_attempt?: number; dispatch_blockers?: string[] };
 export type WorkflowData = { write_enabled: boolean; can_edit: boolean; can_manage_defaults: boolean; rows: WorkflowRow[];
   catalog: { dataset_id: number | null; refreshed_at: string | null; materials: MaterialOption[] };
-  preview: WorkflowGroup[]; requests: WorkflowRequest[]; daily_order_machines?: string[] };
+  preview: WorkflowGroup[]; requests: WorkflowRequest[]; daily_order_machines?: string[];
+  latest_upload_at?: string | null; current_business_date?: string; tomorrow_pending?: boolean };
 export type WorkflowScope = { start: string; end: string; plan_type: PlanType };
 export async function getPlanWorkflow(scope: WorkflowScope) {
   return (await http.get<WorkflowData>("/production/plan-workflow/", { params: scope })).data;
@@ -42,6 +43,21 @@ export async function refreshPlanMaterials(scope: WorkflowScope, row: Pick<Workf
   }, { authSessionId: session, skipAuthRefresh: true });
   assertAuthSessionCurrent(session);
   return response.data;
+}
+/** Read-only exception search; the server restricts category, unit, count, and selected-plan authority. */
+export async function searchPlanMaterials(scope: WorkflowScope, row: Pick<WorkflowRow, "id">,
+  code: string): Promise<PlanMaterialOption[]> {
+  const query = code.trim();
+  if (query.length < 2 || query.length > 100) throw Error("Material search requires 2–100 characters");
+  const session = getAuthSessionSnapshot().id;
+  assertAuthSessionCurrent(session);
+  const response = await http.get<{ material_options: PlanMaterialOption[] }>("/production/plan-workflow/", {
+    params: { ...scope, action: "material_search", plan_id: row.id, code: query },
+    authSessionId: session, skipAuthRefresh: true,
+  });
+  assertAuthSessionCurrent(session);
+  if (!Array.isArray(response.data.material_options) || response.data.material_options.length > 20) throw Error("Invalid material search response");
+  return response.data.material_options;
 }
 /** Explicit source refresh only; one read per Part, scoped to one owner and date. */
 export async function refreshPlanDayMaterials(scope: WorkflowScope, rows: readonly WorkflowRow[], onComplete: () => void) {
@@ -71,7 +87,10 @@ export const workflowLabels: Record<string, [string, string]> = {
   material_proposal_changed: ["추천 원료 변경 · 다시 확인", "推荐原料已变更 · 请重新确认"],
   material_default_unmapped: ["이전 원료와 BOM 연결 확인", "需核对历史原料与BOM映射"],
   material_source_conflict: ["원료 출처 간 차이 · 개별 확인", "原料来源不一致 · 请逐项确认"],
-  material_not_in_inventory: ["재고 목록 원료 확인 필요", "需核对库存物料"],
+  material_not_in_inventory: ["원료 정보 확인 필요", "需核对原料信息"],
+  material_choice_required: ["지정 원료 중 실제 사용 원료를 개별 확인하세요", "请逐项确认指定原料中的实际用料"],
+  mes_bom_external_reason_required: ["BOM 외 원료 사유가 필요합니다", "请填写BOM外原料原因"],
+  mes_bom_search_required: ["원료 검색이 만료되었습니다. 다시 검색하세요", "原料搜索已过期，请重新搜索"],
   material_source_refresh_required: ["원료 출처 조회 필요", "请先读取原料来源"],
   material_source_refresh_failed: ["원료 출처 조회 실패 · 다시 조회", "原料来源读取失败 · 请重试"],
   material_source_process_mismatch: ["BOM 공정 확인 필요", "需核对BOM工序"],

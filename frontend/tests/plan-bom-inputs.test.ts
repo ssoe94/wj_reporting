@@ -2,175 +2,167 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { createElement } from 'react';
+import * as react from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ts from 'typescript';
 import { materialRequirement } from '../src/domains/production/plan-workflow-form.ts';
-import type { PlanBomInputSelection, PlanBomInputsProps, PlanBomSource, PlanBomCatalogMaterial } from '../src/domains/production/components/PlanBomInputs.tsx';
+import type { PlanBomInputSelection, PlanBomInputsProps, PlanBomSource, PlanMaterialOption } from '../src/domains/production/components/PlanBomInputs.tsx';
 
 const compiled = ts.transpileModule(readFileSync(new URL('../src/domains/production/components/PlanBomInputs.tsx', import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
-const dependencies: Record<string, unknown> = { 'react/jsx-runtime': jsxRuntime, '../plan-workflow-form': { materialRequirement } };
+const dependencies: Record<string, unknown> = { react, 'react/jsx-runtime': jsxRuntime,
+  '../plan-workflow-form': { materialRequirement }, './plan-material-options.css': {},
+  '@/components/ui/button': { Button: ({ children, variant: _variant, size: _size, ...props }: any) => createElement('button', props, children) } };
 const component: Record<string, any> = {};
-new Function('require', 'exports', compiled)((name: string) => {
-  assert.ok(name in dependencies, name); return dependencies[name];
-}, component);
-const { PlanBomInputs, PlanBomPrimaryInput, initialPlanBomInputs, isPlanBomSelectionValid } = component;
+new Function('require', 'exports', compiled)((name: string) => { assert.ok(name in dependencies, name); return dependencies[name]; }, component);
+const { PlanBomInputs, initialPlanBomInputs, isPlanBomSelectionValid, planMaterialOptions,
+  choosePlanMaterial, arePlanBomRequirementsValid } = component;
 const source: PlanBomSource = {
   id: '19000000000000001', version: '1.0', material_id: '19000000000000002', part_no: 'SYNTHETIC-PART', hash: 'synthetic-bom-hash',
   setup: { bom_version: '1.0', process_code: 'ZS10', process_num: '1', route_code: 'SYNTHETIC',
     output_unit_id: '19000000000000003', output_unit_name: 'EA', output_version: '' },
   inputs: [
     { source_row_id: '19000000000000011', seq: '1', material_id: '19000000000000101', material_code: 'RESIN-A', material_name: '원본 수지',
-      material_version: '', unit_id: '19000000000000201', unit_name: 'KG', numerator: '0.429', denominator: '1', category_code: 'ANY', category_name: '服务端可替换', replaceable: true },
+      material_version: '', unit_id: '19000000000000201', unit_name: 'KG', numerator: '0.429', denominator: '1', category_code: 'CAT-011', category_name: '原料', replaceable: true },
     { source_row_id: '19000000000000012', seq: '2', material_id: '19000000000000102', material_code: 'INSERT-A', material_name: '철물 A',
       material_version: '', unit_id: '19000000000000202', unit_name: 'EA', numerator: '3', denominator: '1', category_code: 'RAW', category_name: '原料', replaceable: false },
     { source_row_id: '19000000000000013', seq: '3', material_id: '19000000000000103', material_code: 'INSERT-B', material_name: '철물 B',
       material_version: '', unit_id: '19000000000000202', unit_name: 'EA', numerator: '1', denominator: '1', category_code: '', category_name: '', replaceable: false },
   ],
 };
-const catalog: PlanBomCatalogMaterial[] = [
-  { material_code: 'RESIN-B', material_name: '교체 수지', unit_id: '19000000000000201', unit_name: 'KG', selectable: true },
-  { material_code: 'UNSELECTABLE', material_name: '사용 불가', unit_id: '19000000000000201', unit_name: 'KG', selectable: false },
-  { material_code: 'WRONG-UNIT', material_name: '다른 단위', unit_id: '19000000000000202', unit_name: 'EA', selectable: true },
+const options: PlanMaterialOption[] = [
+  { ...source.inputs[0], source: { kind: 'bom', bom_rank: 1 } },
+  { ...source.inputs[0], material_id: '19000000000000104', material_code: 'RESIN-B', material_name: '지난 확정 수지',
+    source: { kind: 'wj_confirmation', date: '2026-12-06', same_machine: true, actor_name: 'SYNTHETIC' }, recommended: true },
 ];
 type Element = { type: unknown; props: Record<string, any> };
 const nodes = (value: any): Element[] => Array.isArray(value) ? value.flatMap(nodes)
   : value?.props ? [value, ...nodes(value.props.children)] : [];
 const props = (overrides: Partial<PlanBomInputsProps> = {}): PlanBomInputsProps => ({
-  source, catalog, quantity: '1920', value: initialPlanBomInputs(source), onChange: () => {}, ko: true, ...overrides,
+  source, options, quantity: '1920', value: initialPlanBomInputs(source, options), onChange: () => {}, ko: true, ...overrides,
 });
 const html = (overrides: Partial<PlanBomInputsProps> = {}) => renderToStaticMarkup(createElement(PlanBomInputs, props(overrides)));
 
-test('renders every BOM row, exact quantities and IDs; only server-replaceable material is editable', () => {
+test('shows designated candidates with provenance, exact requirements and immutable fixed materials', () => {
   const markup = html();
-  assert.equal((markup.match(/data-source-row-id=/g) || []).length, 3);
-  source.inputs.forEach(row => assert.ok(markup.includes(`data-source-row-id="${row.source_row_id}"`)));
-  assert.equal((markup.match(/<select /g) || []).length, 1);
-  assert.ok(!markup.includes('<input') && !markup.includes('<button'));
-  assert.ok(markup.includes('필요량 823.68 KG'));
-  assert.ok(markup.includes('필요량 5760 EA'));
-  assert.ok(markup.includes('필요량 1920 EA'));
-  assert.ok(markup.includes('3 EA / 1 EA'));
-  assert.ok(markup.includes('value="RESIN-A" selected=""'));
-  assert.ok(!markup.includes('UNSELECTABLE') && !markup.includes('WRONG-UNIT'));
-  assert.equal(isPlanBomSelectionValid(source, catalog, initialPlanBomInputs(source)), true);
+  assert.equal((markup.match(/type="radio"/g) || []).length, 2);
+  assert.ok(!markup.includes('<select'));
+  assert.ok(markup.includes('823.68 KG'));
+  assert.ok(markup.includes('필요량 5760 EA') && markup.includes('필요량 1920 EA'));
+  assert.ok(markup.includes('BOM 1순위') && markup.includes('지난 확인 · 12/06 · SYNTHETIC · 같은 설비'));
+  assert.ok(markup.includes('고정 자재 2종 · BOM 그대로'));
+  assert.equal(isPlanBomSelectionValid(source, options, initialPlanBomInputs(source, options)), true);
+  assert.equal(arePlanBomRequirementsValid(source, options, initialPlanBomInputs(source, options), '1920'), true);
 });
 
-test('source option remains selected without catalog; replacement preserves all fixed rows and source ratios', () => {
-  assert.ok(html({ catalog: [] }).includes('value="RESIN-A" selected=""'));
-  const original = initialPlanBomInputs(source);
+test('default follows the recommended server candidate; catalog never supplies additional choices', () => {
+  assert.equal(initialPlanBomInputs(source, options)[0].material_code, 'RESIN-B');
+  assert.equal(initialPlanBomInputs(source)[0].material_code, 'RESIN-A');
+  assert.equal(planMaterialOptions(source, options).length, 2);
+  assert.ok(!html().includes('INVENTORY-NOT-A-CANDIDATE'));
+  const original = initialPlanBomInputs(source, options);
   let next: PlanBomInputSelection[] | undefined;
-  const tree = PlanBomInputs(props({ value: original, onChange: value => { next = value; } }));
-  nodes(tree).find(node => node.type === 'select')!.props.onChange({ target: { value: 'RESIN-B' } });
-  assert.deepEqual(next, [{ source_row_id: source.inputs[0].source_row_id, material_code: 'RESIN-B' }, ...original.slice(1)]);
-  assert.equal(original[0].material_code, 'RESIN-A');
-  assert.equal(isPlanBomSelectionValid(source, catalog, next), true);
-  const markup = html({ value: next });
-  assert.ok(markup.includes('value="RESIN-B" selected=""'));
-  assert.ok(markup.includes('value="RESIN-A"'));
-  assert.ok(markup.includes('필요량 823.68 KG') && markup.includes('필요량 5760 EA'));
+  nodes(PlanBomInputs(props({ value: original, onChange: value => { next = value; } })))
+    .find(node => node.type === 'input' && node.props.type === 'radio')!.props.onChange();
+  assert.equal(next?.[0].material_code, 'RESIN-A');
+  assert.deepEqual(next?.slice(1), original.slice(1));
+  assert.equal(original[0].material_code, 'RESIN-B');
 });
 
-test('rejects omitted, duplicate, extra or tampered fixed rows and unavailable replacement codes', () => {
-  const original = initialPlanBomInputs(source);
-  for (const value of [original.slice(1), [original[0], original[0], original[2]], [...original, original[0]],
+test('four raw BOM alternatives form one slot: choose one, or blend up to three; fixed rows never drop', () => {
+  const multi: PlanBomSource = { ...source, inputs: [...Array.from({ length: 4 }, (_, index) => ({ ...source.inputs[0],
+    source_row_id: `raw-${index}`, material_id: `material-${index}`, material_code: `SYNTHETIC-ABS-${index}`, numerator: '0.84' })), ...source.inputs.slice(1)] };
+  const candidates = planMaterialOptions(multi);
+  const initial = initialPlanBomInputs(multi);
+  assert.equal(initial.length, 3);
+  assert.equal(initial.filter((row: PlanBomInputSelection) => row.material_code.startsWith('SYNTHETIC-ABS')).length, 1);
+  assert.ok(html({ source: multi, options: candidates, quantity: '800', value: initial }).includes('672 KG'));
+  let value = choosePlanMaterial(multi, candidates, initial, 'SYNTHETIC-ABS-1', true);
+  assert.equal(value.length, 4);
+  assert.equal(isPlanBomSelectionValid(multi, candidates, value), true);
+  value = choosePlanMaterial(multi, candidates, value, 'SYNTHETIC-ABS-2', true);
+  assert.deepEqual(choosePlanMaterial(multi, candidates, value, 'SYNTHETIC-ABS-3', true), value);
+  assert.equal(isPlanBomSelectionValid(multi, candidates, [...value, { source_row_id: 'raw-3', material_code: 'SYNTHETIC-ABS-3' }]), false);
+  assert.equal(choosePlanMaterial(multi, candidates, value, 'SYNTHETIC-ABS-3', false).length, 3);
+});
+
+test('rejects missing, duplicate, extra, unknown or tampered fixed rows and unknown raw candidates', () => {
+  const original = initialPlanBomInputs(source, options);
+  for (const value of [original.slice(1), [original[0], original[0], ...original.slice(1)], original.slice(0, 2),
     original.map((row: PlanBomInputSelection, index: number) => index === 1 ? { ...row, material_code: 'RESIN-B' } : row),
-    original.map((row: PlanBomInputSelection, index: number) => index === 0 ? { ...row, material_code: 'WRONG-UNIT' } : row)]) {
-    assert.equal(isPlanBomSelectionValid(source, catalog, value), false);
+    original.map((row: PlanBomInputSelection, index: number) => index === 1 ? { ...row, numerator: '3' } : row),
+    [{ ...original[0], material_code: 'OUTSIDE' }, ...original.slice(1)]]) {
+    assert.equal(isPlanBomSelectionValid(source, options, value), false);
     assert.ok(html({ value }).includes('role="alert"'));
   }
-  const value = original.map((row: PlanBomInputSelection, index: number) => index === 0 ? { ...row, material_code: 'MISSING' } : row);
-  const markup = html({ value });
-  assert.ok(markup.includes('value="MISSING" disabled="" selected=""'));
-  assert.ok(markup.includes('aria-invalid="true"'));
-  assert.ok(!markup.includes('value="RESIN-A" selected=""'));
+  assert.deepEqual(choosePlanMaterial(source, options, original, 'OUTSIDE', false), original);
+  const stale = original.slice(0, 2);
+  assert.deepEqual(choosePlanMaterial(source, options, stale, 'RESIN-A', false), stale);
 });
 
-test('disabled or structurally stale form and invalid selection events cannot mutate values', () => {
+test('signed exception search selection needs a separate reason and exact token before confirmation', () => {
+  const external: PlanMaterialOption = { ...options[0], material_id: 'external', material_code: 'EXTERNAL-ABS',
+    source: { kind: 'search' }, search_token: 'synthetic-signed-search-token' };
+  const all = [...options, external];
+  const selected = choosePlanMaterial(source, all, initialPlanBomInputs(source, options), external.material_code, false);
+  assert.equal(selected[0].search_token, external.search_token);
+  assert.equal(isPlanBomSelectionValid(source, all, selected), false);
+  selected[0].external_reason = '현장 재고 확인';
+  assert.equal(isPlanBomSelectionValid(source, all, selected), true);
+  assert.equal(isPlanBomSelectionValid(source, all, [{ ...selected[0], search_token: 'different' }, ...selected.slice(1)]), false);
+  assert.equal(isPlanBomSelectionValid(source, options, selected), false);
+  assert.ok(html({ options: all, value: selected }).includes('BOM 외 원료 사유 (필수)'));
+});
+
+test('disabled or structurally stale edits cannot mutate values; ratios only raw denominator one', () => {
   let changes = 0;
-  for (const overrides of [{ disabled: true }, { value: initialPlanBomInputs(source).slice(1) }]) {
+  for (const overrides of [{ disabled: true }, { value: initialPlanBomInputs(source, options).slice(0, 2) }]) {
     const tree = PlanBomInputs(props({ ...overrides, onChange: () => { changes += 1; } }));
-    const select = nodes(tree).find(node => node.type === 'select')!;
-    assert.equal(select.props.disabled, true);
-    select.props.onChange({ target: { value: 'RESIN-B' } });
+    const radio = nodes(tree).find(node => node.type === 'input' && node.props.type === 'radio')!;
+    assert.equal(radio.props.disabled, true); radio.props.onChange();
   }
-  const tree = PlanBomInputs(props({ onChange: () => { changes += 1; } }));
-  const select = nodes(tree).find(node => node.type === 'select')!;
-  for (const code of ['WRONG-UNIT', 'UNSELECTABLE', 'INVENTED']) select.props.onChange({ target: { value: code } });
   assert.equal(changes, 0);
-});
-
-test('unavailable source has no manual fallback and invalid quantities are not rounded or shown as zero', () => {
-  const absent = html({ source: null });
-  assert.ok(absent.includes('role="alert"'));
-  assert.ok(!absent.includes('<select') && !absent.includes('<input'));
-  assert.equal(isPlanBomSelectionValid(null, catalog, []), false);
-  const repeating = { ...source, inputs: [{ ...source.inputs[0], numerator: '1', denominator: '3' }] };
-  const markup = html({ source: repeating, value: initialPlanBomInputs(repeating), quantity: '1', ko: false });
-  assert.ok(markup.includes('需求量 待核对'));
-  assert.ok(!markup.includes('0.333'));
-  assert.ok(html({ quantity: '0' }).includes('필요량 확인 필요'));
-});
-
-test('primary cell uses the first replaceable row; body retains its ratio and requirement without a duplicate editor or name', () => {
-  const reordered = { ...source, inputs: [source.inputs[1], source.inputs[0], source.inputs[2]] };
-  const inputProps = props({ source: reordered, value: initialPlanBomInputs(reordered), hidePrimary: true });
-  const cell = renderToStaticMarkup(createElement(PlanBomPrimaryInput, inputProps));
-  const body = renderToStaticMarkup(createElement(PlanBomInputs, inputProps));
-  assert.equal((cell.match(/<select /g) || []).length, 1);
-  assert.ok(cell.includes('사용 원료 2. RESIN-A'));
-  assert.ok(!cell.includes('필요량'));
-  assert.ok(body.includes('plan-workflow__bom-inputs') && !body.includes('plan-workflow__editor'));
-  assert.equal((body.match(/data-source-row-id=/g) || []).length, 3);
-  assert.ok(!body.includes('<select') && !body.includes('RESIN-A'));
-  assert.ok(body.includes('원료 배합') && body.includes('0.429 KG / 1 EA') && body.includes('필요량 823.68 KG'));
-  assert.ok(body.includes('필요량 5760 EA') && body.includes('필요량 1920 EA'));
+  const original = initialPlanBomInputs(source, options);
   let changed: PlanBomInputSelection[] | undefined;
-  const tree = PlanBomPrimaryInput({ ...inputProps, onChange: (value: PlanBomInputSelection[]) => { changed = value; } });
-  nodes(tree).find(node => node.type === 'select')!.props.onChange({ target: { value: 'RESIN-B' } });
-  assert.deepEqual(changed, [inputProps.value[0], { ...inputProps.value[1], material_code: 'RESIN-B' }, inputProps.value[2]]);
-});
-
-test('fixed materials render each name once, including when the name is the code; no raw material is inferred', () => {
-  const fixed = { ...source, inputs: source.inputs.slice(1).map(row => ({ ...row, material_name: row.material_code })) };
-  const inputProps = props({ source: fixed, value: initialPlanBomInputs(fixed), hidePrimary: true });
-  const body = renderToStaticMarkup(createElement(PlanBomInputs, inputProps));
-  for (const row of fixed.inputs) assert.equal((body.match(new RegExp(row.material_code, 'g')) || []).length, 1);
-  assert.ok(!body.includes('<select'));
-  const cell = renderToStaticMarkup(createElement(PlanBomPrimaryInput, inputProps));
-  assert.ok(cell.includes('고정 자재만 사용') && !cell.includes('<select'));
-  const absent = renderToStaticMarkup(createElement(PlanBomPrimaryInput, props({ source: null })));
-  assert.ok(absent.includes('BOM 확인 필요') && !absent.includes('<select'));
-});
-
-test('only trusted raw per-piece ratios are editable and exact daily totals follow the draft without changing the BOM', () => {
-  const rawSource = { ...source, inputs: source.inputs.map((row, index) => index === 0 ? { ...row, category_code: 'CAT-011' } : row) };
-  const original = initialPlanBomInputs(rawSource);
-  let changed: PlanBomInputSelection[] | undefined;
-  const tree = PlanBomInputs(props({ source: rawSource, value: original, onChange: value => { changed = value; } }));
-  const editors = nodes(tree).filter(node => node.type === 'input');
-  assert.equal(editors.length, 1); assert.match(editors[0].props['aria-label'], /RESIN-A/);
-  editors[0].props.onChange({ target: { value: '0.4312500001' } });
-  assert.deepEqual(changed, [{ ...original[0], numerator: '0.4312500001' }, ...original.slice(1)]);
-  assert.equal(rawSource.inputs[0].numerator, '0.429');
-  assert.equal(isPlanBomSelectionValid(rawSource, catalog, changed), true);
-  const markup = html({ source: rawSource, value: changed });
-  assert.ok(markup.includes('필요량 828.000000192 KG'));
-  assert.ok(markup.includes('필요량 5760 EA') && markup.includes('필요량 1920 EA'));
-  for (const value of ['', '0', '-1', '1e-3', '0.12345678901', '0.42900000000']) {
-    const invalid = [{ ...original[0], numerator: value }, ...original.slice(1)];
-    assert.equal(isPlanBomSelectionValid(rawSource, catalog, invalid), false, value);
+  const editor = nodes(PlanBomInputs(props({ onChange: value => { changed = value; } })))
+    .find(node => node.type === 'input' && node.props.inputMode === 'decimal')!;
+  editor.props.onChange({ target: { value: '0.4312500001' } });
+  assert.equal(changed?.[0].numerator, '0.4312500001');
+  assert.equal(isPlanBomSelectionValid(source, options, changed), true);
+  assert.ok(html({ value: changed }).includes('828.000000192 KG'));
+  for (const numerator of ['', '0', '-1', '1e-3', '0.12345678901', '0.42900000000']) {
+    assert.equal(isPlanBomSelectionValid(source, options, [{ ...original[0], numerator }, ...original.slice(1)]), false, numerator);
   }
-  assert.equal(isPlanBomSelectionValid(rawSource, catalog, [original[0], { ...original[1], numerator: '3' }, original[2]]), false);
-  const perTwo = { ...rawSource, inputs: [{ ...rawSource.inputs[0], denominator: '2' }] };
-  assert.ok(!html({ source: perTwo, value: initialPlanBomInputs(perTwo) }).includes('<input'));
-  assert.equal(isPlanBomSelectionValid(perTwo, catalog, [{ ...initialPlanBomInputs(perTwo)[0], numerator: '0.5' }]), false);
+  const perTwo = { ...source, inputs: [{ ...source.inputs[0], denominator: '2' }] };
+  assert.equal(isPlanBomSelectionValid(perTwo, [], [{ ...initialPlanBomInputs(perTwo)[0], numerator: '0.5' }]), false);
 });
 
+test('missing sources and imprecise requirements cannot confirm; fixed-only source stays immutable', () => {
+  const absent = html({ source: null });
+  assert.ok(absent.includes('role="alert"') && !absent.includes('<select') && !absent.includes('<input'));
+  assert.equal(isPlanBomSelectionValid(null, options, []), false);
+  assert.equal(arePlanBomRequirementsValid(source, options, initialPlanBomInputs(source, options), '0'), false);
+  const repeating = { ...source, inputs: [{ ...source.inputs[0], numerator: '1', denominator: '3' }] };
+  assert.equal(arePlanBomRequirementsValid(repeating, [], initialPlanBomInputs(repeating), '1'), false);
+  assert.ok(!html({ source: repeating, options: [], value: initialPlanBomInputs(repeating), quantity: '1', ko: false }).includes('0.333'));
+  const fixed = { ...source, inputs: source.inputs.slice(1) };
+  const selection = initialPlanBomInputs(fixed);
+  assert.equal(isPlanBomSelectionValid(fixed, [], selection), true);
+  assert.ok(!html({ source: fixed, options: [], value: selection }).includes('<input'));
+});
 
-test('confirmation provenance renders only month/day for ISO timestamps and date-only values in both languages', () => {
+test('candidate deduplication is by material identity, not inventory entries, and unit/category must fit the slot', () => {
+  const candidates = [...options, { ...options[0], material_code: 'SAME-ID' },
+    { ...options[0], material_id: 'WRONG-UNIT', unit_id: 'OTHER' },
+    { ...options[0], material_id: 'NON-RAW', category_code: 'CAT-099' }];
+  assert.equal(planMaterialOptions(source, candidates).length, 2);
+  const unknownCategory = { ...source, inputs: source.inputs.map(row => ({ ...row, category_code: 'ANY' })) };
+  assert.equal(planMaterialOptions(unknownCategory, options).length, 0);
+});
+
+test('confirmation provenance formats dates in Korean and Chinese without losing actor evidence', () => {
   for (const date of ['2026-12-03', '2026-12-03T02:00:00+00:00']) {
     assert.equal(component.materialSourceLabel({ kind: 'wj_confirmation', date, actor_name: 'SYNTHETIC' }, true), '지난 확인 · 12/03 · SYNTHETIC');
     assert.equal(component.materialSourceLabel({ kind: 'wj_confirmation', date, actor_name: 'SYNTHETIC' }, false), '上次确认 · 12/03 · SYNTHETIC');

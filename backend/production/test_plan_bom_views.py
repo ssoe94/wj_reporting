@@ -7,7 +7,7 @@ from rest_framework.test import APIClient
 
 from .models import PlanMaterialApproval, PlanMesRequest, PlanMaterialSourceSnapshot
 from .plan_bom import read_bom, resolve_inputs
-from .test_plan_bom import FixtureReader, PART, submitted
+from .test_plan_bom import FixtureReader, PART, submitted, searched_submission
 from .test_plan_workflow import new_plan
 
 
@@ -26,7 +26,7 @@ class PlanBomViewTests(TestCase):
         return {**self.scope, 'action': 'approve', 'plan_id': self.plan.pk,
             'uid': str(self.plan.work_uid), 'version': self.plan.work_version,
             'bom_hash': self.source['hash'], 'bom_version': self.source['version'],
-            'inputs': submitted(self.source, 'RESIN'), 'resource_code': self.plan.machine_name,
+            'inputs': searched_submission(self.source, self.plan, self.user.pk, self.reader), 'resource_code': self.plan.machine_name,
             'mold_code': '', 'reason': 'synthetic verified replacement', **changes}
 
     def post(self, data):

@@ -7,7 +7,6 @@ material masters before saving any approval.
 """
 from copy import deepcopy
 from decimal import Decimal, InvalidOperation, localcontext
-from fractions import Fraction
 import hashlib
 import json
 
@@ -74,84 +73,106 @@ def _source(kind, evidence, machine_name):
     return result
 
 
-def _inventory_options(catalog, code, unit_id, unit_name):
-    materials = catalog.get('materials') if isinstance(catalog, dict) else None
-    return [row for row in materials if isinstance(row, dict)
-            and row.get('selectable') is True and row.get('material_code') == code
-            and _identity(row.get('unit_id')) == _identity(unit_id)
-            and row.get('unit_name') == unit_name] if isinstance(materials, list) else []
+def is_raw(row):
+    return row.get('replaceable') is True and row.get('category_code') == RAW_CATEGORY
 
 
-def _map_rows(original, candidate):
-    rows = candidate.get('inputs')
-    if (not isinstance(rows, list) or len(rows) != len(original)
-            or not all(isinstance(row, dict) for row in rows)):
+def _candidate_rows(original, evidence, provenance):
+    """Old full recipes and new selected recipes both yield raw candidates.
+
+    Category evidence (or an exact old BOM row identity) is required. Fixed rows
+    are never copied from history; current BOM controls always win.
+    """
+    raw = [row for row in original if is_raw(row)]
+    rows = evidence.get('inputs')
+    if not raw or not isinstance(rows, list) or not 1 <= len(rows) <= MAX_INPUTS:
         raise _InvalidProposal()
-    mapped, used = [], set()
-    for source in original:
-        source_id = _identity(source.get('source_row_id'))
-        matches = [(index, row) for index, row in enumerate(rows)
-                   if source_id is not None and _identity(row.get('source_row_id')) == source_id]
-        if not matches:
-            sequence = _seq(source.get('seq'))
-            matches = [(index, row) for index, row in enumerate(rows)
-                       if sequence is not None and _seq(row.get('seq')) == sequence]
-        if len(matches) != 1 or matches[0][0] in used:
+    candidates, seen = [], set()
+    for earlier in rows:
+        if not isinstance(earlier, dict):
             raise _InvalidProposal()
-        index, row = matches[0]
-        used.add(index)
-        if (not isinstance(row.get('material_code'), str) or not row['material_code'].strip()
-                or _identity(row.get('unit_id')) != _identity(source.get('unit_id'))
-                or row.get('unit_name') != source.get('unit_name')):
-            raise _InvalidProposal()
-        _ratio(row)
-        mapped.append(row)
-    return mapped
-
-
-def _fingerprint(rows):
-    # Rational equality avoids treating 1/3 and 2/6 as different recipes.
-    result = []
-    for row in rows:
-        numerator = _number(row.get('numerator'), positive=True)
-        denominator = _number(row.get('denominator'), positive=True)
-        ratio = Fraction(numerator) / Fraction(denominator)
-        n, d = ratio.numerator, ratio.denominator
-        result.append((row['material_code'], n, d, _identity(row.get('unit_id'))))
-    return tuple(result)
-
-
-def _propose_inputs(original, mapped, source, catalog):
-    result = deepcopy(original)
-    for row, earlier in zip(result, mapped):
-        row['source'] = {'kind': 'bom'}
-        if row.get('replaceable') is not True or row.get('category_code') != RAW_CATEGORY:
+        matching = next((row for row in raw if row['material_code'] == earlier.get('material_code')), None)
+        old_row = next((row for row in original if
+            _identity(earlier.get('source_row_id')) == _identity(row.get('source_row_id'))), None)
+        if old_row is None:
+            old_row = next((row for row in original if _seq(earlier.get('seq')) is not None
+                            and _seq(earlier.get('seq')) == _seq(row.get('seq'))), None)
+        category = earlier.get('category_code')
+        if category != RAW_CATEGORY and not (category is None and (matching or old_row and is_raw(old_row))):
             continue
-        # Existing resolve_inputs supports editable raw-material ratios only /1.
-        if _number(row.get('denominator'), positive=True) != 1:
+        base = matching or raw[0]
+        if (_identity(earlier.get('material_id')) is None
+                or not isinstance(earlier.get('material_code'), str) or not earlier['material_code'].strip()
+                or _identity(earlier.get('unit_id')) != _identity(base.get('unit_id'))
+                or earlier.get('unit_name') != base.get('unit_name')):
             raise _InvalidProposal()
-        with localcontext() as context:
-            context.prec = 100
-            numerator = _ratio(earlier)
-            numerator_text = _decimal_text(numerator)
-        _number(numerator_text, positive=True)
-        code = earlier['material_code']
-        if code != row['material_code']:
-            # History supplies display data only. Current inventory identity is
-            # preferred when available; fresh master validation remains mandatory.
-            options = _inventory_options(catalog, code, row.get('unit_id'), row.get('unit_name'))
-            identities = {_identity(item.get('material_id')) for item in options}
-            metadata = options[0] if options and len(identities) == 1 and None not in identities else earlier
+        identity = _identity(earlier['material_id'])
+        if identity in seen:
+            raise _InvalidProposal()
+        seen.add(identity)
+        numerator = _decimal_text(_ratio(earlier))
+        _number(numerator, positive=True)
+        if _number(base['denominator'], positive=True) != 1:
+            raise _InvalidProposal()
+        row = deepcopy(base)
+        for key in ('material_id', 'material_code', 'material_name', 'material_version'):
+            row[key] = earlier.get(key, '')
+        # A BOM member retains its own current identity and controls.
+        if matching:
             for key in ('material_id', 'material_code', 'material_name', 'material_version'):
-                row[key] = metadata.get(key, '' if key != 'material_code' else code)
-            row['material_code'] = code
-        row['numerator'] = numerator_text
+                row[key] = matching[key]
+        row['numerator'] = numerator
         if isinstance(row.get('feeding_control'), dict):
-            row['feeding_control']['inputAmountNumerator'] = numerator_text
-        row['source'] = deepcopy(source)
-    if len({row['material_code'] for row in result}) != len(result):
+            row['feeding_control']['inputAmountNumerator'] = numerator
+        row['source'] = deepcopy(provenance)
+        candidates.append(row)
+    if not candidates:
         raise _InvalidProposal()
-    return result
+    return candidates
+
+
+def material_choices(original, previous, mes_history, machine_name):
+    raw = [row for row in original if is_raw(row)]
+    options = []
+    for rank, row in enumerate(raw, 1):
+        source = {'kind': 'bom', 'bom_rank': rank}
+        options.append({**deepcopy(row), 'source': source, 'sources': [source]})
+    histories, warnings = {}, set()
+    for kind, evidence in (('wj_confirmation', previous), ('mes_work_order', mes_history)):
+        if not isinstance(evidence, dict) or not raw:
+            continue
+        provenance = _source(kind, evidence, machine_name)
+        try:
+            candidates = _candidate_rows(original, evidence, provenance)
+        except _InvalidProposal:
+            warnings.add('material_default_unmapped')
+            continue
+        histories[kind] = candidates
+        for row in candidates:
+            existing = next((item for item in options if item['material_id'] == row['material_id']), None)
+            if existing:
+                existing['sources'].append(deepcopy(provenance))
+            else:
+                options.append({**deepcopy(row), 'sources': [deepcopy(provenance)]})
+    preferred = histories.get('wj_confirmation') if previous and previous.get('machine_name') == machine_name else None
+    preferred = preferred or histories.get('mes_work_order') or raw[:1]
+    # Historic blends remain selectable, but a recipe with >3 raws is never
+    # silently carried forward as a valid confirmation.
+    if len(preferred) > 3:
+        warnings.add('material_choice_required')
+        preferred = raw[:1]
+    chosen = {row['material_id']: row for row in preferred}
+    for option in options:
+        option['recommended'] = option['material_id'] in chosen
+        if option['recommended']:
+            selected = chosen[option['material_id']]
+            option['numerator'] = selected['numerator']
+            option['source'] = deepcopy(selected.get('source', {'kind': 'bom'}))
+    inputs = [deepcopy(row) for row in original if not is_raw(row)] + [deepcopy(row) for row in preferred]
+    for row in inputs:
+        row.setdefault('source', {'kind': 'bom'})
+    inputs.sort(key=lambda row: (row['seq'], row['material_code']))
+    return options, inputs, warnings
 
 
 def _hash_proposal(plan, proposal, catalog):
@@ -169,7 +190,8 @@ def _hash_proposal(plan, proposal, catalog):
         'inputs': [{key: row.get(key) for key in fields} for row in proposal['inputs']],
         'source': {key: value for key, value in proposal['source'].items() if key != 'actor_name'},
         'resource_code': proposal['resource_code'], 'warnings': proposal['warnings'],
-        'catalog_id': catalog.get('dataset_id') if isinstance(catalog, dict) else None,
+        'options': [{key: row.get(key) for key in fields} for row in proposal['material_options']],
+        'batch_eligible': proposal['can_batch_approve'],
     }
     raw = json.dumps(evidence, sort_keys=True, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
     return hashlib.sha256(raw.encode()).hexdigest()
@@ -187,7 +209,8 @@ def build_proposal(*, plan, bom_source, mes_history, previous, catalog, refreshe
                  and bom_source.get('part_no') == part and bool(bom_source.get('hash')))
     if valid_bom:
         try:
-            _fingerprint(original)
+            for row in original:
+                _ratio(row)
             ids = [_identity(row.get('source_row_id')) for row in original]
             valid_bom = (None not in ids and len(set(ids)) == len(ids)
                          and all(_identity(row.get('material_id')) is not None
@@ -201,36 +224,15 @@ def build_proposal(*, plan, bom_source, mes_history, previous, catalog, refreshe
         warnings.add('bom_missing')
         original, bom_source = [], None
 
-    source = {'kind': 'bom'}
-    inputs = [{**deepcopy(row), 'source': {'kind': 'bom'}} for row in original]
-    candidates = [(kind, evidence) for kind, evidence in
-                  (('wj_confirmation', previous), ('mes_work_order', mes_history))
-                  if isinstance(evidence, dict)]
-    mapped_candidates = []
-    for kind, evidence in candidates:
-        try:
-            mapped = _map_rows(original, evidence) if original else None
-            if mapped is None:
-                raise _InvalidProposal()
-            mapped_candidates.append((kind, evidence, mapped))
-        except _InvalidProposal:
-            mapped_candidates.append((kind, evidence, None))
-            warnings.add('material_default_unmapped')
-
-    if original:
-        fingerprints = {_fingerprint(original)}
-        fingerprints.update(_fingerprint(mapped) for _, _, mapped in mapped_candidates if mapped is not None)
-        if len(fingerprints) > 1:
-            warnings.add('material_source_conflict')
-        if mapped_candidates:
-            kind, evidence, mapped = mapped_candidates[0]
-            if mapped is not None:
-                candidate_source = _source(kind, evidence, plan.get('machine_name'))
-                try:
-                    inputs = _propose_inputs(original, mapped, candidate_source, catalog)
-                    source = candidate_source
-                except _InvalidProposal:
-                    warnings.add('material_default_unmapped')
+    options, inputs, choice_warnings = material_choices(original, previous, mes_history, plan.get('machine_name'))
+    warnings.update(choice_warnings)
+    selected_raw = [row for row in inputs if is_raw(row)]
+    source = selected_raw[0].get('source', {'kind': 'bom'}) if selected_raw else {'kind': 'bom'}
+    previous_same_bom = bool(previous and previous.get('machine_name') == plan.get('machine_name')
+                             and previous.get('bom_hash') == (bom_source or {}).get('hash')
+                             and source.get('kind') == 'wj_confirmation')
+    if len(options) > 1 and not previous_same_bom:
+        warnings.add('material_choice_required')
 
     try:
         quantity = _number(plan.get('planned_quantity'))
@@ -249,15 +251,11 @@ def build_proposal(*, plan, bom_source, mes_history, previous, catalog, refreshe
                 row['required_quantity'] = required
             except _InvalidProposal:
                 warnings.add('plan_quantity_review')
-        options = _inventory_options(catalog, row.get('material_code'), row.get('unit_id'), row.get('unit_name'))
-        if not options or not any(_identity(option.get('material_id')) == _identity(row.get('material_id'))
-                                  for option in options):
-            warnings.add('material_not_in_inventory')
         control = row.get('feeding_control')
         if not isinstance(control, dict) or approved_quality_states(control.get('inputQcState')) != [1, 2]:
             warnings.add('input_quality_default_unverified')
     proposal = {
-        'bom_source': deepcopy(bom_source), 'inputs': inputs,
+        'bom_source': deepcopy(bom_source), 'inputs': inputs, 'material_options': options,
         'resource_code': plan.get('machine_name', ''), 'source': source,
         'warnings': sorted(warnings), 'can_batch_approve': bool(valid_bom and not warnings),
         'refreshed_at': refreshed_at,

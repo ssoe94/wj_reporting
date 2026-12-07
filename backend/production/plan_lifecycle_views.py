@@ -137,6 +137,8 @@ def tracking_payload(day, plan_type, user):
         and action.state in (*PENDING, 'blocked')}
     shown_orders = orders + [order for order in previous if order.pk in previous_pending]
     rows = read_tracking_rows(shown_orders)
+    from .plan_flow_evidence import timeline_events
+    timelines = timeline_events(shown_orders)
     by_uid = {str(order.pk): order for order in shown_orders}
     per_order = {order.pk: [] for order in orders + previous}
     for action in actions:
@@ -175,6 +177,9 @@ def tracking_payload(day, plan_type, user):
     changes = []
     for row in rows:
         order = by_uid[row['order_uid']]
+        row['stage_events'] = timelines[order.pk]
+        row['mes_id'] = str(order.mes_id) if order.mes_id else None
+        row['actual_started_at'] = order.actual_started_at.isoformat() if order.actual_started_at else None
         if order.pk in late:
             row['warnings'] = sorted(set(row['warnings']) | {'late_progress_report'})
         history = per_order[order.pk]

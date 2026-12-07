@@ -8,6 +8,8 @@ export type LifecycleRow = {
   first_qc: { state: string; result: string | null; done: number; total: number } | null;
   patrol: { done: number; total: number } | null; warnings: string[]; observed_at: string | null;
   can_start: boolean; can_recheck: boolean; action_uid: string | null; start_key: string;
+  mes_id?: string | null; actual_started_at?: string | null;
+  stage_events?: { stage: "created" | "dispatched" | "started" | "finished" | "closed"; actor_name: string | null; confirmed_at: string }[];
   task_planned_quantity?: string | null; planned_quantity?: string | null;
 };
 export type LifecycleMachine = { machine_name: string; key: string; can_execute: boolean; blockers: string[];
@@ -90,6 +92,11 @@ export const lifecycleLabels: Record<string, [string, string]> = {
   resumed: ["任务 재개 확인", "任务继续已核验"],
   previous_order_open: ["이전 工单 마감 대기", "前序工单待关闭"],
 };
+/** A current-day open order is not overdue when reviewing tomorrow's plan. */
+export function lifecycleBacklogNeedsAttention(row: LifecycleBacklogRow, currentBusinessDate: string): boolean {
+  return row.business_date < currentBusinessDate
+    || !["previous_order_open", "report_sync_pending"].includes(row.reason_code);
+}
 export function lifecycleLabel(code: string | null | undefined, zh: boolean) {
   return code && lifecycleLabels[code] ? lifecycleLabels[code][zh ? 1 : 0] : "—";
 }
@@ -201,7 +208,14 @@ export function parseLifecycleData(value: unknown): LifecycleData {
   const rows = data.rows.map((value): LifecycleRow => {
     const row = object(value);
     if (typeof row.uid !== "string" || typeof row.machine_name !== "string" || typeof row.part_no !== "string" || !Array.isArray(row.warnings)) throw Error("Invalid lifecycle row");
+    const stageEvents = Array.isArray(row.stage_events) ? row.stage_events.flatMap(value => {
+      const event = object(value);
+      return ["created", "dispatched", "started", "finished", "closed"].includes(String(event.stage))
+        && typeof event.confirmed_at === "string" && Number.isFinite(Date.parse(event.confirmed_at))
+        ? [{ stage: event.stage, actor_name: optionalText(event.actor_name), confirmed_at: event.confirmed_at }] : [];
+    }) : undefined;
     return { ...row, stage: LIFECYCLE_STAGES.includes(row.stage as LifecycleStage) ? row.stage : null,
+      stage_events: stageEvents, actual_started_at: optionalText(row.actual_started_at), mes_id: optionalText(row.mes_id),
       can_start: row.can_start === true && LIFECYCLE_STAGES.includes(row.stage as LifecycleStage)
         && typeof row.start_key === "string" && !!row.start_key, can_recheck: row.can_recheck === true } as LifecycleRow;
   });

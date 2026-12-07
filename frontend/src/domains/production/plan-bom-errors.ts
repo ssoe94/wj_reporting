@@ -1,5 +1,9 @@
 // Only translate known service codes; provider text can contain sensitive data.
 const messages: Record<string, [string, string]> = {
+  mes_bom_external_reason_required: ["BOM 외 원료 사유를 입력하세요.", "请填写BOM外原料原因。"],
+  mes_bom_search_required: ["BOM 외 원료를 다시 검색해 선택하세요. 검색 확인이 만료됐거나 계획이 바뀌었습니다.", "请重新搜索并选择BOM外原料，查询确认已过期或计划已变更。"],
+  mes_bom_fixed_input_changed: ["고정 자재는 BOM 그대로 유지해야 합니다. 다시 조회하세요.", "固定物料必须与BOM一致，请重新查询。"],
+  mes_bom_material_identity: ["원료 정보가 바뀌었습니다. 다시 조회하세요.", "原料信息已变更，请重新查询。"],
   mes_bom_not_found: ["이 품번의 MES BOM이 없습니다. BOM 등록을 확인하세요.", "该物料没有MES BOM，请确认BOM是否已建。"],
   mes_bom_list_incomplete: ["MES BOM 목록이 완전하지 않습니다. 다시 조회하세요.", "MES BOM列表不完整，请重新查询。"],
   mes_bom_default_ambiguous: ["사용할 기본 BOM이 하나로 정해져 있지 않습니다. MES 기본 버전을 확인하세요.", "无法确定唯一默认BOM，请确认MES默认版本。"],

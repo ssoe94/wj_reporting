@@ -6,6 +6,8 @@
 --preview-port=8030: optional local preview port; the default remains 8029.
 --daily-fixture: use the 2026-12-07 daily-order/material-source fixture (with --preview).
 --lifecycle-fixture: add stored lifecycle states to the daily fixture; no live actions.
+--flow-board-fixture: synthetic 12/08 flow-board rows and 12/07 lifecycle stages.
+--fixture-check: seed and validate --flow-board-fixture without starting the server.
 """
 from pathlib import Path
 import sys
@@ -24,6 +26,9 @@ import decouple
 decouple.config = decouple.Config(decouple.RepositoryEmpty())
 from django.conf import settings
 preview = '--preview' in sys.argv
+flow_board_fixture = '--flow-board-fixture' in sys.argv
+if flow_board_fixture and (not preview or any(flag in sys.argv for flag in ('--daily-fixture', '--lifecycle-fixture', '--review-fixture'))):
+    raise SystemExit('--flow-board-fixture requires --preview and cannot be combined with another fixture.')
 lifecycle_fixture = '--lifecycle-fixture' in sys.argv
 daily_fixture = '--daily-fixture' in sys.argv or lifecycle_fixture
 if daily_fixture and (not preview or '--review-fixture' in sys.argv):
@@ -80,6 +85,10 @@ elif preview:
         from production.plan_lifecycle_views import PlanLifecycleView
         PlanLifecycleView.authentication_classes = [SyntheticAuthentication]
     ProductionPlanListView.authentication_classes = [SyntheticAuthentication]
+    if flow_board_fixture:
+        from plan_flow_board_fixture import serve_flow_preview
+        serve_flow_preview(ROOT, user, preview_port, check_only='--fixture-check' in sys.argv)
+        raise SystemExit(0)
     from production.test_plan_workflow import seed_catalog, new_plan, approval_data
     from production.test_plan_bom import FixtureReader
     from production.plan_bom import BOM_LIST, BOM_DETAIL, ROUTE_DETAIL, MATERIAL_LIST
@@ -372,6 +381,8 @@ elif preview:
             from rest_framework.test import APIClient
             from production.plan_bom import read_bom
             source = read_bom(approved_plan.part_no, user.pk)
+            from production.plan_material_selection import search_materials
+            external = search_materials(approved_plan, source, 'RESIN', user.pk, reader=SyntheticBomReader(user.pk))[0]
             api = APIClient()
             api.force_authenticate(user)
             result = api.post('/api/production/plan-workflow/', {
@@ -380,7 +391,9 @@ elif preview:
                 'uid': str(approved_plan.work_uid), 'version': approved_plan.work_version,
                 'bom_hash': source['hash'], 'bom_version': source['version'],
                 'inputs': [{'source_row_id': row['source_row_id'],
-                    'material_code': 'RESIN' if row['replaceable'] else row['material_code']}
+                    'material_code': 'RESIN' if row['replaceable'] else row['material_code'],
+                    **({'external_reason': 'SYNTHETIC reviewed exception', 'search_token': external['search_token']}
+                       if row['replaceable'] else {})}
                     for row in source['inputs']],
                 'resource_code': approved_plan.machine_name, 'mold_code': '',
                 'reason': 'SYNTHETIC complete three-input approval for local UI review'}, format='json')
@@ -400,10 +413,13 @@ else:
     from django.test.runner import DiscoverRunner
     labels = ['production.test_plan_master_gaps', 'production.test_plan_master_gaps_views',
         'production.test_plan_daily_orders', 'production.test_plan_daily_dispatch',
-        'production.test_plan_material_sources', 'production.test_plan_material_proposal_logic', 'production.test_plan_material_batch',
+        'production.test_plan_material_sources', 'production.test_plan_material_proposal_logic', 'production.test_plan_material_selection', 'production.test_plan_material_batch',
         'production.test_plan_bom', 'production.test_plan_bom_views', 'production.test_plan_service_transport', 'production.test_plan_service_recovery', 'production.test_mes_create_diagnostic', 'production.test_mes_create_diagnostic_views', 'production.test_plan_workflow_credentials', 'production.test_plan_workflow', 'production.test_plan_workflow_read_context', 'production.test_plan_workflow_performance', 'production.test_plan_workflow_transport', 'production.test_mes_execution_contract',
         'production.test_plan_workflow_concurrency', 'production.test_mes_delivery', 'production.test_mes_task_actions', 'injection.tests']
     if '--diagnostic' in sys.argv:
         labels = ['production.test_mes_create_diagnostic', 'production.test_mes_create_diagnostic_views', 'production.test_plan_workflow_credentials']
+    requested_labels = [arg for arg in sys.argv[1:] if arg.startswith(('production.', 'injection.', 'analytics.'))]
+    if requested_labels:
+        labels = requested_labels
     with patch('requests.sessions.Session.request', side_effect=AssertionError('MES network forbidden in isolated tests')):
         raise SystemExit(DiscoverRunner(verbosity=2).run_tests(labels))
