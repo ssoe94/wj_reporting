@@ -175,6 +175,29 @@ class DailyDispatchTests(PlanServiceFixture, TransactionTestCase):
             dispatch_daily_order(self.req.uid, self.service())
         self.assertEqual(len(self.calls), before)
 
+    def test_integer_upload_quantity_survives_create_and_dispatch_without_rewriting_revision(self):
+        from .models import PlanWorkRevision
+        from .plan_workflow import snapshot
+        from .test_plan_workflow import new_plan
+        self.plan = new_plan(quantity=1000, sequence=0, actor=self.user)
+        revision = PlanWorkRevision.objects.get(work_id=self.plan.work_uid, version=self.plan.work_version)
+        original = (deepcopy(revision.snapshot), revision.fingerprint)
+        self.assertEqual(revision.snapshot['planned_quantity'], '1000')
+        self.plan.refresh_from_db()
+        self.assertEqual(snapshot(self.plan)['planned_quantity'], '1000.0')
+        self.approve(resource_code=self.plan.machine_name)
+        self.prepare()
+
+        result = self.send_batch()
+
+        self.assertEqual(result['state'], 'created')
+        self.assertEqual(result['dispatch_state'], 'confirmed')
+        self.assertEqual(self.paths().count(CREATE_PATH), 1)
+        self.assertEqual(self.paths().count(DISPATCH_PATH), 1)
+        revision.refresh_from_db()
+        self.assertEqual((revision.snapshot, revision.fingerprint), original)
+        self.assertEqual(PlanWorkRevision.objects.filter(work_id=self.plan.work_uid).count(), 1)
+
     def test_dispatch_ack_id_is_never_used_as_task_identity(self):
         self.mark_created()
         self.assertEqual(dispatch_daily_order(self.req.uid, self.service())['dispatch_state'], 'confirmed')

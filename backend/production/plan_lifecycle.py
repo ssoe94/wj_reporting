@@ -18,7 +18,7 @@ from .plan_daily_orders import machine_allowed, pilot_machines
 from .plan_lifecycle_transport import PlanLifecycleTransport
 from .plan_service_transport import writes_enabled
 from .plan_workflow import (SHANGHAI, WorkflowConflict, _intent, digest, lock_type, prepare,
-                            preview, setup_snapshot, snapshot)
+                            preview, revision_matches_plan, setup_snapshot, snapshot)
 from .plan_workflow_transport import PlanTransportError
 from .mes_task_actions import ActionItem, _task_body
 
@@ -135,7 +135,7 @@ def desired_intent(order):
         raise WorkflowConflict('work_target_changed_review')
     approved = PlanMaterialApproval.objects.filter(revision__work_id=plan.work_uid,
         revision__version=plan.work_version).select_related('revision').order_by('-id').first()
-    if approved is None or approved.revision.snapshot != snapshot(plan):
+    if approved is None or not revision_matches_plan(approved.revision, plan):
         raise WorkflowConflict('material_confirmation')
     if digest(setup_snapshot(approved)) != order.setup_fingerprint:
         raise WorkflowConflict('material_confirmation')
@@ -150,8 +150,8 @@ def desired_intent(order):
 def _plan_matches(intent):
     for uid, version in intent.get('versions', {}).items():
         plan = ProductionPlan.objects.filter(work_uid=uid, work_version=version).first()
-        if plan is None or not PlanWorkRevision.objects.filter(work_id=uid, version=version,
-                fingerprint=digest(snapshot(plan)), work__active=True).exists():
+        revision = PlanWorkRevision.objects.filter(work_id=uid, version=version, work__active=True).first()
+        if plan is None or not revision_matches_plan(revision, plan):
             return False
     return bool(intent.get('versions'))
 

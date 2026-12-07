@@ -49,7 +49,7 @@ def new_plan(day=8, quantity=1000, part='SYNTHETIC-PART', machine='imm01', actor
 
 def approval_data(plan):
     catalog = material_catalog()
-    return {'uid': str(plan.work_uid), 'version': plan.work_version, 'dataset_id': catalog['dataset_id'],
+    return {'uid': str(plan.work_uid), 'version': plan.work_version, 'confirmed': True, 'dataset_id': catalog['dataset_id'],
         'inputs': [{'key': catalog['materials'][0]['key'], 'numerator': '0.02', 'denominator': '1', 'material_version': 'V1'}],
         'bom_version': 'SYNTHETIC-BOM-V1', 'mold_code': 'SYNTHETIC-MOLD', 'resource_code': plan.machine_name,
         'process_code': 'ZS', 'process_num': '10', 'route_code': 'SYNTHETIC-ROUTE',
@@ -80,6 +80,43 @@ class PlanWorkflowTests(TestCase):
     def clone(self, plan, **changes):
         data = {key: getattr(plan, key) for key in snapshot(plan)}
         return ProductionPlan(**{**data, **changes})
+
+    def test_float_reload_keeps_existing_integer_revision_and_fingerprint(self):
+        from .plan_workflow import revision_matches_plan
+        plan = new_plan(quantity=780, actor=self.user)
+        revision = PlanWorkRevision.objects.get(work_id=plan.work_uid, version=plan.work_version)
+        original = (revision.pk, revision.snapshot, revision.fingerprint)
+        self.assertEqual(revision.snapshot['planned_quantity'], '780')
+        plan.refresh_from_db()
+        self.assertEqual(snapshot(plan)['planned_quantity'], '780.0')
+        self.assertTrue(revision_matches_plan(revision, plan))
+
+        with transaction.atomic():
+            lock_type(plan.plan_type)
+            recorded = _record(plan, self.user, 'updated')
+
+        self.assertEqual(recorded.pk, revision.pk)
+        revision.refresh_from_db()
+        plan.refresh_from_db()
+        self.assertEqual((revision.pk, revision.snapshot, revision.fingerprint), original)
+        self.assertEqual((plan.work_version, revision.work.current_version), (1, 1))
+        self.assertEqual(PlanWorkRevision.objects.filter(work_id=plan.work_uid).count(), 1)
+
+    def test_quantity_format_compatibility_still_requires_valid_historical_fingerprint(self):
+        from copy import deepcopy
+        from .plan_workflow import revision_matches_plan
+        plan = new_plan(quantity=780, actor=self.user)
+        revision = PlanWorkRevision.objects.get(work_id=plan.work_uid, version=plan.work_version)
+        plan.refresh_from_db()
+        self.assertTrue(revision_matches_plan(revision, plan))
+        original_snapshot, original_hash = deepcopy(revision.snapshot), revision.fingerprint
+        revision.fingerprint = '0' * 64
+        self.assertFalse(revision_matches_plan(revision, plan))
+        revision.fingerprint = original_hash
+        revision.snapshot = {**original_snapshot, 'planned_quantity': '780.0'}
+        self.assertFalse(revision_matches_plan(revision, plan))
+        revision.snapshot = original_snapshot
+        self.assertTrue(revision_matches_plan(revision, plan))
 
     def test_past_legacy_precision_does_not_block_valid_today_read(self):
         old = new_plan(day=8, quantity=123.4567890123456, actor=self.user)
@@ -531,7 +568,7 @@ class PlanWorkflowTests(TestCase):
         first['unitId'] = first['material']['unitList'][0]['id'] = 17000000000000002
         source = read_bom(PART, self.user.pk, reader=reader)
         payload = {'start': '2026-10-08', 'end': '2026-10-08', 'plan_type': 'injection',
-            'plan_id': plan.pk, 'action': 'approve', 'uid': str(plan.work_uid), 'version': plan.work_version,
+            'plan_id': plan.pk, 'action': 'approve', 'confirmed': True, 'uid': str(plan.work_uid), 'version': plan.work_version,
             'bom_hash': source['hash'], 'bom_version': source['version'], 'inputs': submitted(source),
             'resource_code': plan.machine_name, 'mold_code': '', 'reason': 'SYNTHETIC complete BOM review'}
         with patch('production.plan_workflow_views.read_bom', return_value=source) as read, \

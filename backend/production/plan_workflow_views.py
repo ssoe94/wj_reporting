@@ -199,6 +199,8 @@ class PlanWorkflowView(APIView):
                 request.data.get('reason'), request.user)})
         bom_source = bom_inputs = bom_plan = None
         if action == 'approve':
+            if request.data.get('confirmed') is not True:
+                raise ValidationError('material_confirmation_required')
             # Provider IO must finish before acquiring the plan mutation lock.
             bom_plan = selected_plan(request.data.get('plan_id'), start, end, plan_type)
             plan_version_matches(bom_plan, request.data)

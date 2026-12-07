@@ -387,7 +387,7 @@ elif preview:
             api.force_authenticate(user)
             result = api.post('/api/production/plan-workflow/', {
                 'start': '2026-10-14', 'end': '2026-10-14', 'plan_type': 'injection',
-                'action': 'approve', 'plan_id': approved_plan.pk,
+                'action': 'approve', 'confirmed': True, 'plan_id': approved_plan.pk,
                 'uid': str(approved_plan.work_uid), 'version': approved_plan.work_version,
                 'bom_hash': source['hash'], 'bom_version': source['version'],
                 'inputs': [{'source_row_id': row['source_row_id'],

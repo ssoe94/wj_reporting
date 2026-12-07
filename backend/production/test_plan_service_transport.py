@@ -1182,7 +1182,7 @@ class PlanServiceBomRevalidationTests(PlanServiceFixture, TransactionTestCase):
                 patch('production.plan_workflow_views.resolve_inputs',
                     side_effect=lambda source, rows, actor:
                         resolve_inputs(source, rows, actor, reader=self.reader)) as resolve:
-            response = self.action('approve', plan_id=self.plan.pk,
+            response = self.action('approve', confirmed=True, plan_id=self.plan.pk,
                 uid=str(self.plan.work_uid), version=self.plan.work_version,
                 bom_hash=self.source['hash'], bom_version=self.source['version'],
                 inputs=inputs, resource_code=self.plan.machine_name,
@@ -1344,6 +1344,56 @@ class PlanServiceBomRevalidationTests(PlanServiceFixture, TransactionTestCase):
         self.validate_call.assert_not_called()
         self.resolve_call.assert_not_called()
         self.assertEqual(self.paths().count(CREATE_PATH), 1)
+
+    def prepare_integer_quantity_plan(self):
+        # Excel upload records the in-memory integer before the FloatField
+        # reload. Keep that historical snapshot/hash exactly as recorded.
+        self.plan = new_plan(quantity=780, sequence=0, actor=self.user)
+        revision = PlanWorkRevision.objects.get(work_id=self.plan.work_uid,
+                                                version=self.plan.work_version)
+        self.assertEqual(revision.snapshot['planned_quantity'], '780')
+        original = (deepcopy(revision.snapshot), revision.fingerprint)
+        self.plan.refresh_from_db()
+        self.assertEqual(snapshot(self.plan)['planned_quantity'], '780.0')
+        self.approve_complete_bom()
+        return revision, original
+
+    def test_http_send_accepts_integer_upload_quantity_after_float_reload_without_rewriting_history(self):
+        from .plan_workflow import digest
+        from .plan_workflow_contract import CREATE_PATH
+        revision, original = self.prepare_integer_quantity_plan()
+        current = self.api.get(URL, SCOPE)
+        request = next(row for row in current.data['requests'] if row['uid'] == str(self.req.uid))
+        self.assertTrue(request['can_send'])
+
+        result = self.send_bom()
+
+        self.assertEqual((result['state'], result['mes_id']), ('created', WORK_ID))
+        self.assertEqual(self.paths().count(CREATE_PATH), 1)
+        revision.refresh_from_db()
+        self.assertEqual((revision.snapshot, revision.fingerprint), original)
+        self.assertEqual(revision.fingerprint, digest(revision.snapshot))
+        self.assertEqual(PlanWorkRevision.objects.filter(work_id=self.plan.work_uid).count(), 1)
+
+    def test_quantity_representation_compatibility_does_not_accept_changed_plan_fields(self):
+        revision, original = self.prepare_integer_quantity_plan()
+        before_events = list(self.req.events.values())
+        for field, value in (('planned_quantity', 781), ('part_no', 'SYNTHETIC-CHANGED'), ('sequence', 9)):
+            with self.subTest(field=field):
+                old_value = getattr(self.plan, field)
+                ProductionPlan.objects.filter(pk=self.plan.pk).update(**{field: value})
+                result = self.send_bom()
+                self.assertEqual(result['state'], 'blocked')
+                self.assertEqual(result['blockers'], ['request_scope_or_replay_rejected'])
+                self.validate_call.assert_not_called()
+                self.resolve_call.assert_not_called()
+                self.assert_no_transport()
+                self.req.refresh_from_db()
+                self.assertEqual((self.req.state, self.req.attempt), ('disabled', 0))
+                self.assertEqual(list(self.req.events.values()), before_events)
+                revision.refresh_from_db()
+                self.assertEqual((revision.snapshot, revision.fingerprint), original)
+                ProductionPlan.objects.filter(pk=self.plan.pk).update(**{field: old_value})
 
     def test_quality_omission_changes_wire_digest_without_mutating_approved_expectations(self):
         from .plan_service_contract import build_contract

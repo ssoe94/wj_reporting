@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 import { materialRequirement } from "../plan-workflow-form";
 import "./plan-material-options.css";
@@ -36,6 +36,7 @@ export type PlanBomInputsProps = {
   onSearch?: (code: string) => Promise<PlanMaterialOption[]>;
   onOptionsChange?: (options: PlanMaterialOption[]) => void;
   disabled?: boolean; ko: boolean;
+  renderAdvanced?: (content: ReactNode) => ReactNode;
 };
 const isRaw = (row: PlanBomSourceInput) => row.category_code === "CAT-011" && row.replaceable === true;
 const selectedKey = (row: Pick<PlanBomInputSelection, "source_row_id" | "material_code">) => `${row.source_row_id}\u0000${row.material_code}`;
@@ -166,6 +167,23 @@ export function PlanBomInputs(props: PlanBomInputsProps) {
     if (!editable) return;
     props.onChange(value.map(row => selectedKey(row) === selectedKey(selection) ? { ...row, [field]: text } : { ...row }));
   };
+  const advanced = <>
+    {candidates.length > 1 && <details className="plan-material-options__blend" open={rawSelected.length > 1 || undefined}>
+      <summary>{ko ? `배합 원료 추가·조정 (${rawSelected.length}/3)` : `添加／调整混配原料（${rawSelected.length}/3）`}</summary>
+      {candidates.map(row => <label key={row.material_id}><input type="checkbox" checked={rawSelected.some(input => selectedKey(row) === selectedKey(input))}
+        disabled={!editable || (rawSelected.length >= 3 && !rawSelected.some(input => selectedKey(row) === selectedKey(input)))}
+        onChange={() => { if (editable) props.onChange(choosePlanMaterial(source, options, value, row.material_code, true)); }} />
+        <span title={materialLabel(row)}>{materialLabel(row)}</span></label>)}
+    </details>}
+    {props.onSearch && props.onOptionsChange && candidates.length > 0 && <MaterialSearch key={source.hash} onSearch={props.onSearch} disabled={disabled} ko={ko}
+      onResults={results => props.onOptionsChange?.(planMaterialOptions(source, [
+        ...candidates.filter(row => !row.search_token || !results.some(result => result.material_id === row.material_id)), ...results]))} />}
+    {!!fixed.length && <details className="plan-material-options__fixed"><summary>{ko ? `고정 자재 ${fixed.length}종 · BOM 그대로` : `固定物料${fixed.length}种 · 保持BOM`}</summary>
+      {fixed.map(row => <div key={row.source_row_id} data-source-row-id={row.source_row_id}><span title={materialLabel(row)}>{materialLabel(row)}</span>
+        <span>{row.numerator} {row.unit_name} / {row.denominator} {source.setup.output_unit_name}</span>
+        <b>{ko ? "필요량 " : "需求量 "}{materialRequirement(props.quantity, row.numerator, row.denominator) ?? (ko ? "확인 필요" : "待核对")} {row.unit_name}</b></div>)}
+    </details>}
+  </>;
   return <div className="plan-material-options">
     {!isPlanBomSelectionValid(source, options, value) && <p className="plan-workflow__blocked" role="alert">
       {ko ? "원료 1–3종, 배합, BOM 외 원료 사유와 고정 자재를 확인하세요." : "请核对1–3种原料、配比、BOM外原因和固定物料。"}</p>}
@@ -185,13 +203,6 @@ export function PlanBomInputs(props: PlanBomInputsProps) {
         </label>;
       })}
     </div>
-    {candidates.length > 1 && <details className="plan-material-options__blend" open={rawSelected.length > 1 || undefined}>
-      <summary>{ko ? `배합 원료 추가·조정 (${rawSelected.length}/3)` : `添加／调整混配原料（${rawSelected.length}/3）`}</summary>
-      {candidates.map(row => <label key={row.material_id}><input type="checkbox" checked={rawSelected.some(input => selectedKey(row) === selectedKey(input))}
-        disabled={!editable || (rawSelected.length >= 3 && !rawSelected.some(input => selectedKey(row) === selectedKey(input)))}
-        onChange={() => { if (editable) props.onChange(choosePlanMaterial(source, options, value, row.material_code, true)); }} />
-        <span title={materialLabel(row)}>{materialLabel(row)}</span></label>)}
-    </details>}
     {rawSelected.map(selected => {
       const row = candidates.find(candidate => selectedKey(candidate) === selectedKey(selected));
       if (!row) return <p key={selectedKey(selected)} role="alert" className="plan-workflow__blocked">{ko ? "선택값 확인 필요" : "需核对所选值"}: {selected.material_code}</p>;
@@ -206,13 +217,6 @@ export function PlanBomInputs(props: PlanBomInputsProps) {
             aria-label={`${ko ? "BOM 외 원료 사유" : "BOM外原料原因"} ${row.material_code}`} onChange={event => update(selected, "external_reason", event.target.value)} /></label>}
       </div>;
     })}
-    {props.onSearch && props.onOptionsChange && candidates.length > 0 && <MaterialSearch key={source.hash} onSearch={props.onSearch} disabled={disabled} ko={ko}
-      onResults={results => props.onOptionsChange?.(planMaterialOptions(source, [
-        ...candidates.filter(row => !row.search_token || !results.some(result => result.material_id === row.material_id)), ...results]))} />}
-    {!!fixed.length && <details className="plan-material-options__fixed"><summary>{ko ? `고정 자재 ${fixed.length}종 · BOM 그대로` : `固定物料${fixed.length}种 · 保持BOM`}</summary>
-      {fixed.map(row => <div key={row.source_row_id} data-source-row-id={row.source_row_id}><span title={materialLabel(row)}>{materialLabel(row)}</span>
-        <span>{row.numerator} {row.unit_name} / {row.denominator} {source.setup.output_unit_name}</span>
-        <b>{ko ? "필요량 " : "需求量 "}{materialRequirement(props.quantity, row.numerator, row.denominator) ?? (ko ? "확인 필요" : "待核对")} {row.unit_name}</b></div>)}
-    </details>}
+    {props.renderAdvanced ? props.renderAdvanced(advanced) : advanced}
   </div>;
 }

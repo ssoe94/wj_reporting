@@ -16,7 +16,7 @@ from .models import PlanMesRequest, PlanMesRequestEvent, PlanWorkOrder
 from .permissions import user_can_edit_plan
 from .plan_daily_orders import machine_allowed
 from .plan_request_recovery import latest_request
-from .plan_workflow import WorkflowConflict, digest, lock_type, snapshot, decimal_text, text
+from .plan_workflow import WorkflowConflict, digest, lock_type, revision_matches_plan, decimal_text, text
 from .plan_workflow_read_context import PlanWorkflowReadContext
 from .plan_workflow_transport import PlanTransportError
 
@@ -39,7 +39,7 @@ def _matches_plan(req, context):
     return bool(plan and work and work.active and approval
         and plan.work_version == version and plan.machine_name == intent.get('machine_name')
         and intent['members'] == [uid] and approval.pk == intent['approval_ids'][0]
-        and snapshot(plan) == approval.revision.snapshot
+        and revision_matches_plan(approval.revision, plan)
         and intent.get('setup', {}).get('resource_code') == plan.machine_name
         and digest(req.work_order.approved_snapshot) == digest(intent))
 

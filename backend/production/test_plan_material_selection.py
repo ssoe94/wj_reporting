@@ -39,7 +39,7 @@ class RawSlotSelectionTests(TestCase):
                  'material_code': self.source['inputs'][index]['material_code']} for index in (*choices, 4)]
 
     def approval(self, inputs):
-        return {**SCOPE, 'action': 'approve', 'plan_id': self.plan.pk, 'uid': str(self.plan.work_uid),
+        return {**SCOPE, 'action': 'approve', 'confirmed': True, 'plan_id': self.plan.pk, 'uid': str(self.plan.work_uid),
             'version': self.plan.work_version, 'bom_hash': self.source['hash'],
             'bom_version': self.source['version'], 'inputs': inputs, 'resource_code': self.plan.machine_name,
             'mold_code': '', 'reason': 'SYNTHETIC selected resin confirmation'}
