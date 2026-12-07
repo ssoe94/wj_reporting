@@ -20,7 +20,7 @@ def machine_allowed(machine_name):
 
 
 def daily_code(plan_type, machine_name, plan_date, sequence):
-    if type(sequence) is not int or not 1 <= sequence <= 9999:
+    if type(sequence) is not int or not 0 <= sequence <= 9999:
         return None
     process = {'injection': 'ZS', 'machining': 'JG'}.get(plan_type)
     if not process or not isinstance(machine_name, str):

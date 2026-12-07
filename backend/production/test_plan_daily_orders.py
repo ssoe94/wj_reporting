@@ -87,6 +87,25 @@ class DailyPlanOrderTests(TestCase):
         self.assertEqual(end.isoformat(), '2026-10-09T08:00:00+08:00')
         self.assertEqual(end - start, timedelta(days=1))
 
+    def test_zero_and_one_sequences_have_distinct_daily_codes_and_prepare(self):
+        selected = date(2026, 12, 8)
+        for sequence, quantity in ((0, 444), (1, 1476)):
+            plan = new_plan(machine='850T-1', sequence=sequence, quantity=quantity, actor=self.user)
+            plan = self.upload(plan, plan_date=selected)
+            self.approve(plan)
+        groups = preview(selected, selected, 'injection')
+        self.assertEqual({group['daily_code'] for group in groups}, {
+            'WJ-ZS-20261208-1-0', 'WJ-ZS-20261208-1-1',
+        })
+        self.assertEqual({group['sequence'] for group in groups}, {0, 1})
+        for group in groups:
+            self.assertNotIn('daily_order_identity_invalid', group['blockers'])
+            self.assertNotIn('daily_order_duplicate_slot', group['blockers'])
+        prepare(selected, selected, 'injection', [group['key'] for group in groups], self.user)
+        self.assertEqual(set(PlanWorkOrder.objects.values_list('code', flat=True)), {
+            'WJ-ZS-20261208-1-0', 'WJ-ZS-20261208-1-1',
+        })
+
     def test_repeated_prepare_keeps_same_code_order_and_request(self):
         plan = new_plan(machine='850T-17', actor=self.user)
         self.approve(plan)
@@ -229,6 +248,12 @@ class DailyPlanOrderTests(TestCase):
 
 
 class DailyOrderIdentityTests(TestCase):
+    def test_zero_based_sequence_boundaries(self):
+        for sequence in (0, 1, 9999):
+            with self.subTest(sequence=sequence):
+                self.assertEqual(daily_code('injection', '850T-1', date(2026, 12, 8), sequence),
+                                 f'WJ-ZS-20261208-1-{sequence}')
+
     def test_readable_code_uses_machine_number_and_process(self):
         self.assertEqual(daily_code('injection', '850T-17', date(2026, 12, 7), 1), 'WJ-ZS-20261207-17-1')
         self.assertEqual(daily_code('injection', '1400T-4', date(2026, 12, 7), 2), 'WJ-ZS-20261207-4-2')
@@ -237,7 +262,8 @@ class DailyOrderIdentityTests(TestCase):
     def test_invalid_identity_never_generates_fallback_or_random_code(self):
         for plan_type, machine, sequence in (
             ('injection', '850T-18', 1), ('injection', '', 1), ('unknown', '850T-17', 1),
-            ('injection', '850T-17', 0), ('injection', '850T-17', True),
+            ('injection', '850T-17', -1), ('injection', '850T-17', True),
+            ('injection', '850T-17', False), ('injection', '850T-17', None),
             ('injection', '850T-17', '1'), ('injection', '850T-17', 10000),
         ):
             with self.subTest(plan_type=plan_type, machine=machine, sequence=sequence):

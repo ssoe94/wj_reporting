@@ -521,7 +521,7 @@ function SchedulePlanCard({
   const statusLabel = plan.status === "completed" ? c.completed : plan.status === "current" ? c.current : c.waiting;
   const StatusIcon = plan.status === "completed" ? CheckCircle2 : plan.status === "current" ? CircleDot : Clock3;
   const progress = Math.min(100, Math.max(0, plan.progress));
-  const sourceSequence = plan.source_sequence > 0 ? plan.source_sequence : null;
+  const sourceSequence = plan.source_sequence;
   const workInstructionNeedsRepair = Boolean(
     plan.work_instruction
     && plan.work_instruction.repairable
@@ -539,7 +539,7 @@ function SchedulePlanCard({
       <header>
         <span className="field-material-sequence">
           <ListOrdered />{c.sequence} {plan.display_order}
-          {sourceSequence && sourceSequence !== plan.display_order ? ` · Seq ${sourceSequence}` : ""}
+          {sourceSequence !== null && sourceSequence !== plan.display_order ? ` · Seq ${sourceSequence}` : ""}
         </span>
         <strong className="field-material-plan-status"><StatusIcon />{statusLabel}</strong>
       </header>

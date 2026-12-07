@@ -493,11 +493,25 @@ class DailyLifecycleTests(TransactionTestCase):
         self.assertEqual([row[1] for row in self.writes()], ['cancel', 'close'])
 
     def test_shift_first_mode_does_not_allow_later_sequence(self):
-        self.make_order(sequence=1)
-        later = self.make_order(sequence=2)
+        self.make_order(sequence=0)
+        later = self.make_order(sequence=1)
         result = self.execute(later, context={'date': DAY.isoformat(), 'mode': 'shift', 'start_mode': 'first'})
         self.assertEqual((result['state'], result['code']), ('blocked', 'first_sequence_required'))
         self.assertEqual(self.writes(), [])
+
+    def test_automatic_shift_starts_sequence_zero_before_one(self):
+        later = self.make_order(sequence=1)
+        first = self.make_order(sequence=0)
+        def synthetic_step(*args, **kwargs):
+            return shift_step(*args, **kwargs, transport_factory=self.factory)
+        with override_settings(MES_SHIFT_AUTOMATION_ENABLED=True, MES_SHIFT_AUTOMATION_ACTOR_ID=self.user.pk), \
+                patch('production.plan_lifecycle.shift_step', side_effect=synthetic_step):
+            result = run_automatic_shift(now=NOW)
+        self.assertEqual(result['state'], 'processed')
+        self.assertEqual(result['results'][0]['state'], 'confirmed')
+        self.assertEqual(self.cores[first.pk]['task_status'], 2)
+        self.assertEqual(self.cores[later.pk]['task_status'], 1)
+        self.assertEqual(list(PlanOrderAction.objects.filter(kind='start').values_list('order_id', flat=True)), [first.pk])
 
     def test_uncertain_action_blocks_fresh_calls_and_recheck_only_reads(self):
         order = self.make_order()

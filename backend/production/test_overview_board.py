@@ -1124,14 +1124,14 @@ class OverviewBoardQualityContractTests(TestCase):
         first = context["injection"]["machine_rows"][0]["parts"][0]
         first.update({
             "status": "pending",
-            "sequence": 1,
+            "sequence": 0,
             "part_no": "NEXT-001",
             "model_name": "NEXT-MODEL",
             "production_group_id": "NEXT:1",
         })
         context["injection"]["machine_rows"][0]["parts"].append({
             "status": "pending",
-            "sequence": 2,
+            "sequence": 1,
             "part_no": "LATER-002",
             "model_name": "LATER-MODEL",
             "production_group_id": "LATER:2",
