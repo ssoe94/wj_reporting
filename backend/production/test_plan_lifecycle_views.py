@@ -221,8 +221,8 @@ class PlanLifecycleViewTests(PlanServiceFixture, TransactionTestCase):
         self.assertEqual(PlanOrderAction.objects.get(pk=response.data['action_uid']).attempt, 0)
 
     def test_next_day_preparation_uses_first_sequence_and_configured_warning_clock(self):
-        first = new_plan(day=9, machine='imm01', sequence=1, actor=self.user)
-        new_plan(day=9, machine='imm01', sequence=2, actor=self.user)
+        first = new_plan(day=9, machine='imm01', sequence=0, actor=self.user)
+        new_plan(day=9, machine='imm01', sequence=1, actor=self.user)
         local = ZoneInfo('Asia/Shanghai')
         for minute, warning in ((29, False), (30, True)):
             with self.subTest(warning=warning), patch(
@@ -234,7 +234,7 @@ class PlanLifecycleViewTests(PlanServiceFixture, TransactionTestCase):
                 self.assertEqual(block['business_date'], '2026-10-09')
                 self.assertEqual(block['warning_after'], '07:30')
                 row = block['rows'][0]
-                self.assertEqual((row['sequence'], row['part_no']), (1, first.part_no))
+                self.assertEqual((row['sequence'], row['part_no']), (0, first.part_no))
                 self.assertEqual(row['warning'], warning)
                 self.assertFalse(row['material_confirmed'])
         with override_settings(MES_NEXT_DAY_PREPARATION_WARN_AT='07:45'), patch(

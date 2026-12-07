@@ -186,7 +186,7 @@ export type FieldMaterialScheduleStatus = "completed" | "current" | "waiting";
 export type FieldMaterialSchedulePlan = FieldMaterialModel & {
   plan_id: number | null;
   sequence: number;
-  source_sequence: number;
+  source_sequence: number | null;
   display_order: number;
   lot_no: string;
   actual_quantity: number;
@@ -576,13 +576,15 @@ function normalizeMaterialMachineSchedule(value: unknown): FieldMaterialMachineS
     const plan = asRecord(planValue);
     const model = normalizeMaterialModel(planValue);
     const status = normalizeMaterialScheduleStatus(plan);
-    const sourceSequence = asNumber(plan.source_sequence ?? plan.sequence);
+    const rawSourceSequence = plan.source_sequence ?? plan.sequence;
+    const sourceSequence = rawSourceSequence === null || rawSourceSequence === undefined
+      ? null : asNumber(rawSourceSequence);
     const displayOrder = Math.max(1, asNumber(plan.display_order, index + 1));
     return {
       ...model,
       machine_numbers: [machineNumber],
       plan_id: plan.plan_id === null || plan.plan_id === undefined ? null : asNumber(plan.plan_id),
-      sequence: asNumber(plan.sequence, sourceSequence || displayOrder),
+      sequence: asNumber(plan.sequence ?? sourceSequence ?? displayOrder, sourceSequence ?? displayOrder),
       source_sequence: sourceSequence,
       display_order: displayOrder,
       lot_no: asString(plan.lot_no),
@@ -593,7 +595,8 @@ function normalizeMaterialMachineSchedule(value: unknown): FieldMaterialMachineS
       is_current: status === "current",
       is_completed: status === "completed",
     } satisfies FieldMaterialSchedulePlan;
-  }).sort((left, right) => left.display_order - right.display_order || left.source_sequence - right.source_sequence);
+  }).sort((left, right) => left.display_order - right.display_order
+    || (left.source_sequence ?? Number.POSITIVE_INFINITY) - (right.source_sequence ?? Number.POSITIVE_INFINITY));
   let hasCurrentPlan = false;
   const plans = normalizedPlans.map((plan) => {
     if (!plan.is_current) return plan;

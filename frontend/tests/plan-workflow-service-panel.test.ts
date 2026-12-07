@@ -128,6 +128,15 @@ function fixture(initial = serviceWorkflowFixture(), attempts = new Set<string>(
     state: () => ({ dirty, saving, invalidations }),
   };
 }
+test('daily sequence zero stays visible and selectable beside sequence one in both languages', async () => {
+  const data = serviceWorkflowFixture();
+  data.preview.forEach((group, index) => { group.machine_name = '850T-1'; group.sequence = index; });
+  const f = fixture(data); await f.flush();
+  assert.match(f.text(), /순번 0/); assert.match(f.text(), /순번 1/);
+  await f.select(0); assert.equal(f.checkbox(0).props.checked, true);
+  assert.equal(f.calls.length, 0);
+  await f.language('zh'); assert.match(f.text(), /序号 0/); assert.match(f.text(), /序号 1/);
+});
 test('business queue follows current approvals and preserves actual actor and time', async () => {
   const data = serviceWorkflowFixture(); data.rows[0].approval = null; data.preview[0].blockers = ['material_confirmation'];
   const f = fixture(data); await f.queue('materials'); assert.match(f.text(), /SYN-PART-1/); assert.doesNotMatch(f.text(), /SYN-PART-2/);

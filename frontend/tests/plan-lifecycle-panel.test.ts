@@ -241,18 +241,21 @@ test("forced finish review requires a separate acknowledgement of the exact task
 test("D+1 preparation and plan mismatch recovery stay visible with writes off in both languages", () => {
   const f = fixture(), data = snapshot(); data.write_enabled = false;
   data.next_day_preparation = { business_date: "2026-12-07", warning_after: "07:35", rows: [
-    { machine_name: "850T-1", sequence: 1, part_no: "P-READY", work_order_code: "WO-1",
+    { machine_name: "850T-1", sequence: 0, part_no: "P-READY", work_order_code: "WO-0",
       material_confirmed: true, order_created: true, dispatch_confirmed: true, warning: false },
     { machine_name: "1400T-4", sequence: 1, part_no: "P-BLOCKED", work_order_code: null,
       material_confirmed: false, order_created: false, dispatch_confirmed: false, warning: true, recovery_code: "plan_changed" },
   ] };
+  data.rows[3].sequence = 0;
   f.setData(contract.parseLifecycleData(data));
   const preparation = () => nodes(f.tree).find(node => node.props.className === "plan-lifecycle__preparation");
   const readiness = () => nodes(preparation()).filter(node => node.type === "li");
   assert.match(text(preparation()), /D\+1 준비2026-12-07.*07:35/);
-  assert.match(text(readiness()[0]), /P-READY.*工单 생성 확인.*下发 확인/);
+  assert.match(text(readiness()[0]), /850T-1 · 0P-READY.*工单 생성 확인.*下发 확인/);
+  assert.match(text(nodes(f.tree).filter(node => node.type === "tr")[4]), /850T-1 · 0/);
   assert.match(text(readiness()[1]), /P-BLOCKED.*원료 확정 대기.*08:00 开工 준비 미완료.*새 工单/);
   f.setLanguage("zh");
+  assert.match(text(readiness()[0]), /850T-1 · 0P-READY/);
   assert.match(text(readiness()[1]), /待确认原料.*08:00 开工准备未完成.*创建并下发新工单/);
   assert.equal(f.calls.length, 0);
 });

@@ -640,7 +640,7 @@ def _equipment_display_parts(machine_row: dict[str, Any]) -> tuple[list[dict[str
     if not pending:
         return [], None
 
-    first = min(pending, key=lambda part: (part.get("sequence") or 999999))
+    first = min(pending, key=lambda part: part["sequence"] if part.get("sequence") is not None else 999999)
     group_id = first.get("production_group_id")
     if group_id:
         selected = [part for part in pending if part.get("production_group_id") == group_id]
