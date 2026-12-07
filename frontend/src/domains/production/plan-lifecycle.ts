@@ -94,7 +94,8 @@ export const lifecycleLabels: Record<string, [string, string]> = {
 };
 /** A current-day open order is not overdue when reviewing tomorrow's plan. */
 export function lifecycleBacklogNeedsAttention(row: LifecycleBacklogRow, currentBusinessDate: string): boolean {
-  return row.business_date < currentBusinessDate || row.reason_code !== "previous_order_open";
+  return row.business_date < currentBusinessDate
+    || !["previous_order_open", "report_sync_pending"].includes(row.reason_code);
 }
 export function lifecycleLabel(code: string | null | undefined, zh: boolean) {
   return code && lifecycleLabels[code] ? lifecycleLabels[code][zh ? 1 : 0] : "—";

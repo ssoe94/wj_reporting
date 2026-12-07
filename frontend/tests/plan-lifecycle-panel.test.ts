@@ -318,6 +318,8 @@ test("tomorrow's manual area stays collapsed for today's running order but opens
     business_date: "2026-12-05", machine_name: "850T-1", part_no: "P", reason_code: "previous_order_open" }] };
   const open = () => nodes(f.tree).find(node => node.type === "details" && node.props.className === "plan-lifecycle")!.props.open;
   f.setData(data); assert.equal(open(), false);
+  data.backlog.rows[0].reason_code = "report_sync_pending";
+  f.setData(data); assert.equal(open(), false);
   data.backlog.oldest_date = "2026-12-04"; data.backlog.rows[0].business_date = "2026-12-04";
   f.setData(data); assert.equal(open(), true);
   data.backlog.oldest_date = "2026-12-05"; data.backlog.rows[0].business_date = "2026-12-05"; data.backlog.rows[0].reason_code = "close_rejected";
