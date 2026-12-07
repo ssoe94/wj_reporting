@@ -17,7 +17,7 @@ from django.views.decorators.debug import sensitive_variables
 
 from .mes_execution_contract import encode_exact_json, parse_json_exact, mes_id
 from .models import PlanMesRequest, PlanMesRequestEvent, PlanMaterialApproval, ProductionPlan, PlanWorkRevision
-from .plan_workflow import WorkflowConflict, digest, lock_type, snapshot
+from .plan_workflow import WorkflowConflict, digest, lock_type, revision_matches_plan
 from .plan_workflow_contract import CREATE_PATH, build_contract
 from .plan_service_contract import approved_quality_states
 from .plan_daily_orders import machine_allowed
@@ -262,8 +262,8 @@ def _current(req):
         raise WorkflowConflict('Resource must match the daily pilot machine.')
     for uid, version in req.intent['versions'].items():
         plan = ProductionPlan.objects.filter(work_uid=uid, work_version=version).first()
-        if plan is None or not PlanWorkRevision.objects.filter(work_id=uid, version=version,
-                fingerprint=digest(snapshot(plan)), work__active=True).exists():
+        revision = PlanWorkRevision.objects.filter(work_id=uid, version=version, work__active=True).first()
+        if plan is None or not revision_matches_plan(revision, plan):
             raise WorkflowConflict('Stale plan version.')
     for approval_id in req.intent['approval_ids']:
         approval = PlanMaterialApproval.objects.select_related('revision').get(pk=approval_id)

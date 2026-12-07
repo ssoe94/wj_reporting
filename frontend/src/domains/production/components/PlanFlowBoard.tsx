@@ -6,12 +6,12 @@ import { planConfirmationTime, planPeriodTitle } from '../plan-workflow-service'
 import type { LifecycleData } from '../plan-lifecycle';
 import type { WorkflowRequest } from '../plan-workflow-api';
 import type { AppLanguage } from '@/shared/i18n/language';
-export type PlanFlowItem = FlowItem & { request?: WorkflowRequest; mesId: string | null; dispatchText: string };
+export type PlanFlowItem = FlowItem & { request?: WorkflowRequest; mesId: string | null; dispatchText: string; creationBlocker?: string };
 export type PlanFlowFilter = 'all' | PlanFlowStage | `attention:${FlowAttention}`;
 type Props = { language: AppLanguage; items: PlanFlowItem[]; pilots: string[]; lifecycle?: LifecycleData;
   selectedKey: string | null; filter: PlanFlowFilter; onFilter: (filter: PlanFlowFilter) => void;
   onSelect: (item: PlanFlowItem | null) => void; action: (item: PlanFlowItem, state: FlowState) => ReactNode;
-  status: (item: PlanFlowItem, state: FlowState) => string; detail: ReactNode; lifecycleDetail: ReactNode;
+  status: (item: PlanFlowItem, state: FlowState) => string; detail: (more: ReactNode) => ReactNode; lifecycleDetail: ReactNode;
   manual: ReactNode; actions: ReactNode; locked: boolean; latestUploadAt?: string | null };
 const attentionNames: Record<FlowAttention, [string, string]> = {
   part: ['품번·계획 확인', '品号·计划核对'], materials: ['원료 미조회·BOM 없음', '未读原料·缺BOM'],
@@ -98,6 +98,7 @@ export function PlanFlowBoard({ language, items, pilots, lifecycle, selectedKey,
         <header><div><h4 title={`${selected.item.group.machine_name} · ${selected.item.group.sequence ?? '—'} · ${selected.item.group.part_no}`}>{selected.item.group.machine_name} · {zh ? '序号' : '순번'} {selected.item.group.sequence ?? selected.item.rows[0]?.sequence ?? '—'} · {selected.item.group.part_no || '—'}</h4>
           <p title={planPeriodTitle(selected.item.group)}>{selected.item.group.quantity.replace(/\.0+$/, '')}{zh ? '个' : '개'} · {selected.item.group.planned_start.slice(5, 10)} 08:00 → {selected.item.group.planned_end.slice(5, 10)} 08:00</p></div>
           <Button size="sm" variant="ghost" disabled={locked} aria-label={zh ? '关闭详情' : '상세 닫기'} onClick={() => onSelect(null)}>×</Button></header>
+        <section className="plan-flow__detail-section">{detail(<>
         <section className="plan-flow__detail-section"><h4>{zh ? '进度流程' : '진행 흐름'}</h4>
           <ol className="plan-flow__timeline">{PLAN_FLOW_STAGES.map((stage, index) => {
             const approval = selected.item.rows[0]?.approval;
@@ -118,10 +119,10 @@ export function PlanFlowBoard({ language, items, pilots, lifecycle, selectedKey,
             return <li key={stage} title={`${value} ${at}`}><i data-tone={flowTrack(selected.state)[index]} /><b>{PLAN_FLOW_COPY[stage].name[zh ? 1 : 0]}</b><span>{value}</span>{at && <small>{at}</small>}</li>;
           })}</ol>
         </section>
-        <section className="plan-flow__detail-section">{detail}</section>
         {lifecycleDetail}
         <details className="plan-flow__detail-section"><summary>{zh ? 'MES连接·计划版本' : 'MES 연결·계획 버전'}</summary><p>{selected.item.group.work_order_code || '—'}{selected.item.mesId ? ` · MES #${selected.item.mesId}` : ''}</p>
           {selected.item.rows.map(row => <p key={row.uid}>v{row.version} · {row.identity_state} · {row.uid}</p>)}{selected.item.dispatchText && <p>{selected.item.dispatchText}</p>}</details>
+        </>)}</section>
       </> : <p className="plan-flow__empty">{zh ? '选择一行查看流程及原料。' : '행을 누르면 진행 흐름과 원료 선택이 나옵니다.'}</p>}
     </aside></div>
   </>;

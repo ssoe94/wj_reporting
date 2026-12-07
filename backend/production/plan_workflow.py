@@ -84,6 +84,37 @@ def snapshot(plan):
     return result
 
 
+def revision_matches_plan(revision, plan):
+    """Compare legacy FloatField quantities without rewriting audit fingerprints.
+
+    An upload may record '780' before the ORM reads it back as '780.0'. Only
+    quantity formatting is equivalent; every other field and stored hash must
+    still match, including identity/sequence and the revision's own integrity.
+    """
+    if revision is None or not isinstance(revision.snapshot, dict):
+        return False
+    stored = revision.snapshot
+    if revision.fingerprint != digest(stored):
+        return False
+    current = snapshot(plan)
+    normalized = []
+    for value in (stored, current):
+        quantity = value.get('planned_quantity')
+        if type(quantity) is not str:
+            return False
+        try:
+            number = Decimal(quantity)
+        except InvalidOperation:
+            return False
+        if not number.is_finite():
+            return False
+        text_quantity = format(number, 'f')
+        if '.' in text_quantity:
+            text_quantity = text_quantity.rstrip('0').rstrip('.')
+        normalized.append({**value, 'planned_quantity': text_quantity if number else '0'})
+    return digest(normalized[0]) == digest(normalized[1])
+
+
 def valid_plan_quantity(value):
     try:
         decimal_text(value)
@@ -97,7 +128,7 @@ def _record(plan, actor, change, *, resolution='identified', candidates=None, re
     if plan.work_uid:
         work = PlanWorkIdentity.objects.get(uid=plan.work_uid)
         previous = work.revisions.get(version=work.current_version)
-        if previous.fingerprint == digest(snapshot(plan)) and work.active:
+        if revision_matches_plan(previous, plan) and work.active:
             plan.work_version = work.current_version
             return previous
         work.current_version += 1

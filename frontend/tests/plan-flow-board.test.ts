@@ -14,8 +14,18 @@ const tracking = (stage: LifecycleRow['stage']): LifecycleData => ({ business_da
 test('all eight lifecycle milestones explicitly map into seven current work stages', () => {
   assert.deepEqual(Object.keys(LIFECYCLE_FLOW_MAP), [...LIFECYCLE_STAGES]);
   assert.deepEqual(LIFECYCLE_STAGES.map(stage => flowState(base(), ['850T-1'], tracking(stage)).stage),
-    ['materials','order','order','start','report','finish','inbound','inbound']);
+    ['order','order','order','start','report','finish','inbound','inbound']);
   assert.deepEqual(flowTrack(flowState(base(), ['850T-1'], tracking('complete'))), Array(7).fill('done'));
+});
+test('current approval advances a pilot row despite a stale draft lifecycle', () => {
+  const item = base(), lifecycle = tracking('draft');
+  assert.ok(item.rows[0].approval);
+  const state = flowState(item, ['850T-1'], lifecycle);
+  assert.equal(state.stage, 'order');
+  assert.deepEqual(flowTrack(state), ['done', 'done', 'current', 'pending', 'pending', 'pending', 'pending']);
+  const second = { ...item.rows[0], uid: 'second-sequence', sequence: 1, approval: null };
+  item.rows.push(second);
+  assert.equal(flowState(item, ['850T-1'], lifecycle).stage, 'materials');
 });
 test('unconfirmed plan and materials take precedence over stale lifecycle completion', () => {
   const item=base(); item.rows[0].approval=null;

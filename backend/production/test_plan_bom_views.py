@@ -23,7 +23,7 @@ class PlanBomViewTests(TestCase):
         self.url = '/api/production/plan-workflow/'
 
     def approval(self, **changes):
-        return {**self.scope, 'action': 'approve', 'plan_id': self.plan.pk,
+        return {**self.scope, 'action': 'approve', 'confirmed': True, 'plan_id': self.plan.pk,
             'uid': str(self.plan.work_uid), 'version': self.plan.work_version,
             'bom_hash': self.source['hash'], 'bom_version': self.source['version'],
             'inputs': searched_submission(self.source, self.plan, self.user.pk, self.reader), 'resource_code': self.plan.machine_name,
@@ -34,6 +34,36 @@ class PlanBomViewTests(TestCase):
                 patch('production.plan_workflow_views.resolve_inputs', side_effect=lambda source, rows, actor:
                     resolve_inputs(source, rows, actor, reader=self.reader)):
             return self.client.post(self.url, data, format='json')
+
+    def test_individual_approval_requires_explicit_true_before_any_provider_read(self):
+        missing = object()
+        for confirmed in (missing, None, False, 'true', 'false', 1, 0, 1.0, [], {}):
+            body = self.approval()
+            if confirmed is missing:
+                body.pop('confirmed')
+            else:
+                body['confirmed'] = confirmed
+            with self.subTest(confirmed='missing' if confirmed is missing else confirmed), \
+                    patch('production.plan_workflow_views.read_bom') as read, \
+                    patch('production.plan_workflow_views.resolve_inputs') as resolve:
+                response = self.client.post(self.url, body, format='json')
+                self.assertEqual(response.status_code, 400, response.data)
+                self.assertEqual(str(response.data[0]), 'material_confirmation_required')
+                read.assert_not_called()
+                resolve.assert_not_called()
+                self.assertFalse(PlanMaterialApproval.objects.exists())
+                self.assertFalse(PlanMesRequest.objects.exists())
+
+    def test_explicit_confirmation_still_requires_reason_and_saves_valid_approval(self):
+        rejected = self.post(self.approval(confirmed=True, reason='  '))
+        self.assertEqual(rejected.status_code, 400, rejected.data)
+        self.assertFalse(PlanMaterialApproval.objects.exists())
+        accepted = self.post(self.approval(confirmed=True, reason='SYNTHETIC checked complete BOM'))
+        self.assertEqual(accepted.status_code, 201, accepted.data)
+        approval = PlanMaterialApproval.objects.get(pk=accepted.data['approval_id'])
+        self.assertEqual(approval.reason, 'SYNTHETIC checked complete BOM')
+        self.assertEqual(approval.revision.work_id, self.plan.work_uid)
+        self.assertEqual(approval.revision.version, self.plan.work_version)
 
     def test_get_is_scoped_cached_and_read_only(self):
         PlanMaterialSourceSnapshot.objects.create(plan_type='injection', part_no=PART, payload={'bom_source': self.source})

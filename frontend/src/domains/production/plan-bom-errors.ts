@@ -1,5 +1,7 @@
 // Only translate known service codes; provider text can contain sensitive data.
 const messages: Record<string, [string, string]> = {
+  material_confirmation_required: ["계획·전체 원료 확인에 체크한 뒤 다시 확정하세요.", "请勾选计划及完整用料确认后再提交。"],
+  mes_bom_changed: ["BOM이 변경됐습니다. 원료 불러오기를 다시 하세요.", "BOM已变更，请重新读取原料。"],
   mes_bom_external_reason_required: ["BOM 외 원료 사유를 입력하세요.", "请填写BOM外原料原因。"],
   mes_bom_search_required: ["BOM 외 원료를 다시 검색해 선택하세요. 검색 확인이 만료됐거나 계획이 바뀌었습니다.", "请重新搜索并选择BOM外原料，查询确认已过期或计划已变更。"],
   mes_bom_fixed_input_changed: ["고정 자재는 BOM 그대로 유지해야 합니다. 다시 조회하세요.", "固定物料必须与BOM一致，请重新查询。"],
@@ -30,4 +32,18 @@ export function planBomErrorMessage(error: unknown, zh: boolean): string {
   if (response?.status === 403) return zh ? "没有该计划的查询权限。" : "이 계획을 조회할 권한이 없습니다.";
   if (response?.status === 400) return zh ? "已收到BOM响应，但结构或设置尚不支持。请核对BOM配置。" : "BOM 응답의 구성 또는 설정을 처리할 수 없습니다. BOM 설정을 확인해야 합니다.";
   return zh ? "BOM查询暂时失败。草稿已保留，请重新查询。" : "BOM 조회에 실패했습니다. 초안은 보존됐으며 다시 조회할 수 있습니다.";
+}
+
+/** Approval failures stay next to the confirmation action; never echo provider text. */
+export function planApprovalErrorMessage(error: unknown, zh: boolean): string {
+  const response = (error as { response?: { status?: number; data?: unknown } } | null)?.response;
+  const data = response?.data;
+  const detail = Array.isArray(data) && data.length === 1 ? data[0]
+    : data && typeof data === "object" && "detail" in data ? data.detail : undefined;
+  if (typeof detail === "string" && Object.hasOwn(messages, detail)) return messages[detail][zh ? 1 : 0];
+  if (response?.status === 409) return zh ? "计划或原料已变更。草稿已保留，请核对最新计划后重新确认。"
+    : "계획 또는 원료가 변경됐습니다. 초안을 보존했으니 최신 계획 확인 후 다시 확정하세요.";
+  if (response?.status === 401) return zh ? "WJ登录已过期。草稿已保留，请重新登录。" : "WJ 로그인이 만료됐습니다. 초안을 보존했으니 다시 로그인하세요.";
+  if (response?.status === 403) return zh ? "没有原料确认权限，请联系负责人。" : "원료 확정 권한이 없습니다. 담당자에게 확인하세요.";
+  return zh ? "保存失败，草稿已保留。请核对原料与确认依据后重试。" : "저장 실패 · 초안을 보존했습니다. 원료·확인 근거를 확인하고 다시 시도하세요.";
 }

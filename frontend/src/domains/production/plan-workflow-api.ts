@@ -72,6 +72,7 @@ export async function changePlanWorkflow(scope: WorkflowScope, data: Record<stri
   return (await http.post("/production/plan-workflow/", { ...scope, ...data })).data;
 }
 export const workflowLabels: Record<string, [string, string]> = {
+  request_scope_or_replay_rejected: ["계획·원료 최신 상태 확인 필요", "需核对计划与原料的最新状态"],
   identity_confirmation: ["작업 동일성 확인 필요", "需确认任务标识"],
   plan_quantity_review: ["계획수량 범위·소수 정밀도 확인 필요", "需确认计划量范围及小数精度"],
   material_confirmation: ["원료 확인 필요", "待确认原料"],

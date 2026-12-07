@@ -42,8 +42,10 @@ export function flowState(item: FlowItem, pilotMachines: readonly string[], life
   const missing = !item.group.part_no.trim() || item.rows.some(row => !row.part_no.trim() || row.quantity_valid === false);
   const planIssue = item.group.blockers.find(code => planIssues.has(code));
   const reviewed = item.rows.length > 0 && item.rows.every(row => !!row.approval);
+  // Workflow approvals are version-bound. A separately cached draft lifecycle
+  // must not undo a freshly confirmed material milestone.
   let stage: PlanFlowStage = missing || planIssue || item.stage === 'plan' ? 'plan' : !reviewed ? 'materials'
-    : row?.stage ? LIFECYCLE_FLOW_MAP[row.stage]
+    : row?.stage && row.stage !== 'draft' ? LIFECYCLE_FLOW_MAP[row.stage]
     : item.dispatchState === 'confirmed' ? 'start' : 'order';
   if (!pilot && stage !== 'plan') stage = 'materials';
   const issue = missing ? 'missing_part' : planIssue || (item.creationPermission ? 'permission_required' : null)
