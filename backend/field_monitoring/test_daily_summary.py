@@ -138,22 +138,53 @@ class DailySummaryTests(TestCase):
         self.assertAlmostEqual(uv['defect_rate'], 33.3333)
         self.assertIsNone(uv['extras']['p95_ms'])
 
-    def test_job_ids_cover_compact_and_legacy_multi_label_rows(self):
-        self.event(app='weigh_label', kind='label.reserved', job='one')
-        self.event(app='weigh_label', kind='label.dispatched', ref={'job_id': 'one'},
-                   detail={'job_ids': ['one', 'two', 'three']})
-        self.event(app='weigh_label', kind='label.reread', job='two')
+    def test_per_label_jobs_do_not_inflate_weigh_work_count(self):
+        for job in ['one', 'two', 'three']:
+            self.event(app='weigh_label', kind='weigh.result', part='A', job=job, detail={'quantity': 1})
+            self.event(app='weigh_label', kind='label.reserved', job=job, part='B')
+        self.event(app='weigh_label', kind='label.dispatched', result='info', reason='print_submitted',
+                   ref={'job_id': 'one'}, detail={'quantity': 3, 'job_ids': ['one', 'two', 'three']})
+        self.event(app='weigh_label', kind='label.reread', job='two', reason='reread_match',
+                   moment=self.start + timedelta(hours=2), detail={'label_origin': 'local'})
         row = self.row('weigh_label')
-        self.assertEqual((row['job_count'], row['job_basis']), (3, 'job_id'))
+        self.assertEqual((row['job_count'], row['job_basis']), (1, 'part_segments'))
+        self.assertEqual((row['processed'], row['extras']['labels_issued']), (3, 3))
+        self.assertEqual((row['extras']['reread_confirmed'], row['extras']['reread_unconfirmed']), (1, 2))
 
-    def test_missing_jobs_use_actual_part_transitions_not_event_count(self):
-        for index, part in enumerate(['A', 'A', '', 'B', 'B', 'A']):
+    def test_part_segments_include_first_part_and_return_to_a_previous_part(self):
+        # Arrival order differs from production order; sorting must follow occurred_at.
+        for index, part in [(3, 'A'), (1, 'A'), (2, 'B'), (0, 'A')]:
             self.event(moment=self.start + timedelta(minutes=index), part=part)
         self.event(moment=self.start + timedelta(minutes=20), part='C', suspect=True)
         self.event(moment=self.start + timedelta(minutes=21), part='D', mode='test')
+        self.event(kind='config.applied', moment=self.start + timedelta(minutes=1, seconds=30), part='E')
         row = self.row()
-        self.assertEqual((row['job_count'], row['job_basis']), (2, 'part_changes'))
+        self.assertEqual((row['job_count'], row['job_basis']), (3, 'part_segments'))
         self.assertEqual(row['part_numbers'], ['A', 'B'])
+
+    def test_each_business_day_starts_its_own_first_part_segment(self):
+        for moment in [self.start - timedelta(seconds=1), self.start,
+                       self.start + timedelta(days=1)]:
+            self.event(moment=moment, part='A')
+        self.assertEqual(self.row()['job_count'], 1)
+
+    def test_per_item_jobs_from_other_apps_also_use_part_segments(self):
+        for app, kind in [('barcode', 'scan.recorded'), ('vision_backcover', 'vision.cycle'),
+                          ('vision_stand', 'vision.cycle'), ('vision_uv', 'vision.batch'),
+                          ('vision_capture', 'capture.pair')]:
+            with self.subTest(app=app):
+                for index, part in enumerate(['A', 'A', 'B']):
+                    self.event(app=app, kind=kind, part=part, job=f'{app}-{index}',
+                               moment=self.start + timedelta(minutes=index), products=[{'result': 'ok'}])
+                self.assertEqual((self.row(app)['job_count'], self.row(app)['job_basis']), (2, 'part_segments'))
+
+    def test_unknown_primary_part_does_not_fall_back_to_item_jobs_or_zero(self):
+        self.event(app='weigh_label', kind='weigh.result', part='A', job='one', detail={'quantity': 1})
+        self.event(app='weigh_label', kind='weigh.result', job='two', detail={'quantity': 1})
+        self.assertIsNone(self.row('weigh_label')['job_count'])
+        self.event(job='barcode-item')
+        self.assertIsNone(self.row()['job_count'])
+        self.assertEqual(self.row('vision_stand')['job_count'], 0)
 
     def test_label_dispatch_quantities_and_reread_pending_job_units(self):
         at = self.start + timedelta(hours=1)
