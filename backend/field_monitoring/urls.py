@@ -1,6 +1,7 @@
 from django.urls import path
 
 from .device_views import ArchiveIngestView, HeartbeatView, IngestView
+from .daily_summary import DailySummaryView
 from .issuer_views import IssuerAssignmentsView, IssuerPolicyView, IssuerReleaseView, IssuerStopView
 from .production_context import ProductionContextView
 from .read_views import EventsCsvView, EventsView, ExceptionsView, OverviewView
@@ -15,6 +16,7 @@ urlpatterns = [
     path('production-context/', ProductionContextView.as_view(), name='field-production-context'),
     path('station-config/', WorkstationConfigView.as_view(), name='field-workstation-config'),
     path('overview/', OverviewView.as_view(), name='field-overview'),
+    path('daily-summary/', DailySummaryView.as_view(), name='field-daily-summary'),
     path('exceptions/', ExceptionsView.as_view(), name='field-exceptions'),
     path('events/', EventsView.as_view(), name='field-events'),
     path('events.csv', EventsCsvView.as_view(), name='field-events-csv'),
