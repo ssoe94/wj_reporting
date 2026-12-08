@@ -5,15 +5,18 @@ import { Input } from '@/components/ui/input';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLang } from '@/i18n';
 import { useShanghaiBusinessDate } from '@/shared/hooks/useShanghaiBusinessDate';
-import { fieldExceptions, fieldOverview } from '@/domains/field-monitoring/api';
+import { fieldDailySummary, fieldExceptions, fieldOverview } from '@/domains/field-monitoring/api';
+import { dailySummaryRecordFilters } from '@/domains/field-monitoring/daily-summary';
+import type { FieldDailyRow } from '@/domains/field-monitoring/daily-summary';
 import { exceptionRecordFilters } from '@/domains/field-monitoring/model';
 import type { FieldException, FieldFilters } from '@/domains/field-monitoring/model';
 import FieldStationAdmin from './FieldStationAdmin';
+import FieldDailySummaryView from './FieldDailySummaryView';
 import {
-  FieldExceptionsView, FieldLoadError, FieldNotice, FieldOverviewView, FieldRecordsView, FieldStationSelect, panelClass,
+  FieldExceptionsView, FieldLoadError, FieldNotice, FieldOverviewView, FieldRecordsView, FieldStationSelect, panelClass, selectClass,
 } from './FieldMonitoringViews';
 
-type Tab = 'overview' | 'exceptions' | 'records' | 'stations';
+type Tab = 'daily' | 'overview' | 'exceptions' | 'records' | 'stations';
 
 function FieldMonitoringWorkspace({ authSessionId, superuser }: {
   authSessionId: string | null;
@@ -24,13 +27,23 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
   const currentDay = useShanghaiBusinessDate();
   const [selectedDay, setSelectedDay] = useState('');
   const [station, setStation] = useState('');
+  const [process, setProcess] = useState('');
+  const [line, setLine] = useState('');
   const [tab, setTab] = useState<Tab>('overview');
   const [recordFilters, setRecordFilters] = useState<FieldFilters | null>(null);
   const [recordFormRevision, setRecordFormRevision] = useState(0);
   const recordsTab = useRef<HTMLButtonElement>(null);
   const businessDate = selectedDay || currentDay;
   const scope = { business_date: businessDate, ...(station && { station }) };
-  const scopeVisible = tab === 'overview' || tab === 'exceptions';
+  const scopeVisible = tab === 'overview' || tab === 'exceptions' || tab === 'daily';
+  const dailyScope = { day: businessDate, ...(station && { station }), ...(process && { process }), ...(line && { line }) };
+  const daily = useQuery({
+    queryKey: ['field-monitoring', authSessionId, 'daily-summary', dailyScope],
+    queryFn: ({ signal }) => fieldDailySummary(dailyScope, { authSessionId, signal }),
+    enabled: tab === 'daily',
+    retry: false,
+    refetchInterval: tab === 'daily' ? 60_000 : false,
+  });
   const overview = useQuery({
     queryKey: ['field-monitoring', authSessionId, 'overview', businessDate],
     queryFn: ({ signal }) => fieldOverview({ business_date: businessDate }, { authSessionId, signal }),
@@ -58,6 +71,7 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
   } : overview.data?.summary;
   const tabs: { id: Tab; label: string }[] = [
     { id: 'overview', label: tx('현황', '状态总览') },
+    { id: 'daily', label: tx('하루 요약', '每日摘要') },
     { id: 'exceptions', label: tx('예외', '异常') },
     { id: 'records', label: tx('기록 검색', '记录查询') },
   ];
@@ -72,6 +86,13 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
     setTab(next);
   }
 
+  function dailySearch(row: FieldDailyRow) {
+    setRecordFilters(dailySummaryRecordFilters(daily.data?.business_date ?? businessDate, row));
+    setRecordFormRevision(value => value + 1);
+    setTab('records');
+    recordsTab.current?.focus();
+  }
+
   function exceptionSearch(row: FieldException) {
     setRecordFilters(exceptionRecordFilters(businessDate, row.station_id, row.filters));
     setRecordFormRevision(value => value + 1);
@@ -79,7 +100,7 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
     recordsTab.current?.focus();
   }
 
-  return <div className="mx-auto grid w-full min-w-0 max-w-[1440px] gap-3 px-4 py-4 text-[var(--wj-text)] md:px-6">
+  return <div className={`mx-auto grid w-full min-w-0 gap-3 px-4 py-4 text-[var(--wj-text)] md:px-6 ${tab === 'daily' ? 'max-w-[1680px]' : 'max-w-[1440px]'}`}>
     <header>
       <h1 className="text-2xl font-semibold">{t('nav_injection_field_monitoring')}</h1>
       <p className="mt-1 text-sm leading-6 text-[var(--wj-muted)]">
@@ -91,18 +112,39 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
         variant={tab === item.id ? 'primary' : 'secondary'} aria-pressed={tab === item.id}
         onClick={() => changeTab(item.id)}>{item.label}</Button>)}
     </nav>
-    {scopeVisible && <div className={`${panelClass} grid grid-cols-1 items-end gap-3 p-3 sm:grid-cols-[auto_minmax(0,18rem)_auto] sm:justify-start`}>
+    {scopeVisible && <div className={`${panelClass} grid grid-cols-1 items-end gap-3 p-3 ${tab === 'daily' ? 'sm:grid-cols-2 xl:grid-cols-[auto_minmax(0,18rem)_auto_auto_auto]' : 'sm:grid-cols-[auto_minmax(0,18rem)_auto]'} sm:justify-start`}>
       <label className="block min-w-0 text-sm">
         <span className="mb-1 block font-medium">{tx('업무일 (상하이 08:00)', '业务日 (上海 08:00)')}</span>
         <Input className="min-h-10" type="date" value={businessDate} onChange={event => { setSelectedDay(event.target.value); setRecordFilters(null); }} />
       </label>
       <FieldStationSelect stations={overviewStations} value={station} onChange={value => { setStation(value); setRecordFilters(null); }} tx={tx} />
-      <div><Button type="button" variant="secondary" disabled={tab === 'overview' ? overview.isFetching : exceptions.isFetching} onClick={() => {
-        if (tab === 'overview') void overview.refetch();
+      {tab === 'daily' && <>
+        <label className="block min-w-0 text-sm">
+          <span className="mb-1 block font-medium">{tx('공정', '工序')}</span>
+          <select className={selectClass} value={process} onChange={event => { setProcess(event.target.value); setLine(''); }}>
+            <option value="">{tx('전체 공정', '全部工序')}</option>
+            <option value="injection">{tx('사출', '注塑')}</option>
+            <option value="assembly">{tx('조립', '组装')}</option>
+          </select>
+        </label>
+        <label className="block min-w-0 text-sm">
+          <span className="mb-1 block font-medium">{tx('조립 라인', '组装线')}</span>
+          <select className={selectClass} value={line} disabled={process === 'injection'} onChange={event => setLine(event.target.value)}>
+            <option value="">{tx('전체 라인', '全部线别')}</option>
+            {['A', 'B', 'C', 'D'].map(value => <option key={value} value={value}>{value}</option>)}
+          </select>
+        </label>
+      </>}
+      <div><Button type="button" variant="secondary" disabled={tab === 'daily' ? daily.isFetching : tab === 'overview' ? overview.isFetching : exceptions.isFetching} onClick={() => {
+        if (tab === 'daily') void daily.refetch();
+        else if (tab === 'overview') void overview.refetch();
         else void exceptions.refetch();
       }}>{tx('새로고침', '刷新')}</Button></div>
     </div>}
-    {tab !== 'stations' && overview.isError && <FieldLoadError tx={tx} retry={() => void overview.refetch()} />}
+    {tab !== 'stations' && tab !== 'daily' && overview.isError && <FieldLoadError tx={tx} retry={() => void overview.refetch()} />}
+    {tab === 'daily' && daily.isPending && <FieldNotice>{tx('하루 요약을 불러오는 중입니다.', '正在加载每日摘要。')}</FieldNotice>}
+    {tab === 'daily' && daily.isError && <FieldLoadError tx={tx} retry={() => void daily.refetch()} />}
+    {tab === 'daily' && daily.data && <FieldDailySummaryView data={daily.data} onSearch={dailySearch} tx={tx} />}
     {tab === 'overview' && overview.isPending && <FieldNotice>{tx('현황을 불러오는 중입니다.', '正在加载状态。')}</FieldNotice>}
     {tab === 'overview' && overview.data && overviewSummary &&
       <FieldOverviewView stations={filteredStations} summary={overviewSummary} tx={tx} />}

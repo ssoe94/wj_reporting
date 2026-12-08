@@ -1,0 +1,312 @@
+"""Read-only, product-aware daily summaries of the existing live field ledger.
+
+No source event, station, heartbeat or historical archive is changed here.
+The two-day range uses the existing business_date indexes; raw events never
+leave the server. Heartbeat history is not stored, so silence is not downtime.
+"""
+
+from collections import Counter
+from datetime import datetime, time, timedelta
+from zoneinfo import ZoneInfo
+
+from django.utils import timezone
+from rest_framework.response import Response
+
+from injection.cycle_time_history import business_date_at
+
+from .contract import APP_TYPES
+from .models import FieldEvent, FieldStation, FieldStationHeartbeat
+from .read_views import FieldReadView, QueryError, _conflicted_vision_cycles, _date, _stand_promotions
+
+
+SHANGHAI = ZoneInfo('Asia/Shanghai')
+HOUR = timedelta(hours=1)
+PRIMARY_TYPES = {
+    'barcode': {'scan.recorded'},
+    'weigh_label': {'weigh.result'},
+    'vision_backcover': {'vision.cycle'},
+    'vision_stand': {'vision.cycle'},
+    'vision_uv': {'vision.batch'},
+    'vision_capture': {'capture.pair', 'capture.single'},
+}
+
+
+def day_start(day):
+    return datetime.combine(day, time(8), tzinfo=SHANGHAI)
+
+
+def _quantity(value):
+    return value if type(value) is int and value > 0 else None
+
+
+def _job_ids(event):
+    payload = event['payload']
+    refs = payload.get('ref') or {}
+    detail = payload.get('detail') or {}
+    return {value for value in [event['job_id'], refs.get('job_id'), *detail.get('job_ids', [])]
+            if isinstance(value, str) and value}
+
+
+class AppDay:
+    def __init__(self, start):
+        self.start = start
+        self.counts = Counter()
+        self.hours = [0] * 24
+        self.jobs = set()
+        self.parts = []
+        self.previous_part = None
+        self.part_changes = 0
+        self.submissions = {}
+        self.rereads = {}
+        self.last_received = None
+        self.extras = Counter()
+
+    def add(self, event, *, conflicted=False, promoted=False):
+        self.counts['record_count'] += 1
+        received = event['received_at']
+        self.last_received = max(self.last_received, received) if self.last_received else received
+        if event['clock_suspect']:
+            self.counts['clock_suspect_count'] += 1
+            return
+        if event['mode'] != 'production':
+            self.counts['non_production_count'] += 1
+            return
+        if conflicted:
+            self.counts['conflicted_count'] += 1
+            return
+        kind, app = event['event_type'], event['app']
+        result = 'ng' if promoted else event['result']
+        reason = event['reason']
+        detail = event['payload'].get('detail') or {}
+        moment = event['occurred_at']
+        jobs = _job_ids(event)
+        self.jobs.update(jobs)
+        if result in ('error', 'info'):
+            self.counts[result + '_events'] += 1
+        if event['part_no'] and kind in APP_TYPES.get(app, set()):
+            part = event['part_no']
+            if part not in self.parts:
+                self.parts.append(part)
+            if kind in PRIMARY_TYPES.get(app, set()):
+                if self.previous_part is not None and self.previous_part != part:
+                    self.part_changes += 1
+                self.previous_part = part
+
+        if kind in PRIMARY_TYPES.get(app, set()):
+            if app == 'weigh_label':
+                quantity = _quantity(detail.get('quantity'))
+                results = Counter({result: quantity}) if quantity is not None else Counter()
+                if quantity is None:
+                    self.counts['unknown_quantity_count'] += 1
+            elif app == 'vision_uv':
+                products = event['payload'].get('products') or []
+                results = Counter(product.get('result') for product in products
+                                  if product.get('result') in ('ok', 'ng'))
+                if not products:
+                    self.counts['unknown_quantity_count'] += 1
+            else:
+                results = Counter({result: 1})
+            quantity = sum(results.values())
+            self.counts['processed'] += quantity
+            self.counts['ok'] += results['ok']
+            self.counts['ng'] += results['ng']
+            self.hours[int((moment - self.start).total_seconds() // 3600)] += quantity
+
+        if app == 'weigh_label':
+            if kind == 'label.dispatched' and result == 'info' and reason == 'print_submitted':
+                quantity = _quantity(detail.get('quantity'))
+                if quantity is None:
+                    self.counts['unknown_quantity_count'] += 1
+                else:
+                    self.extras['labels_issued'] += quantity
+                for job in jobs:
+                    # A repeated dispatch after a reread needs a fresh confirmation.
+                    self.submissions[job] = max(self.submissions.get(job, moment), moment)
+                if not jobs:
+                    self.extras['untracked_dispatches'] += 1
+            elif kind == 'label.reread':
+                if result == 'ok' and reason == 'reread_match':
+                    self.extras['reread_confirmed'] += 1
+                    if detail.get('label_origin') == 'local':
+                        for job in jobs:
+                            self.rereads[job] = max(self.rereads.get(job, moment), moment)
+                else:
+                    self.extras['reread_unmatched'] += 1
+            if kind == 'weigh.result' and reason in ('weight_outside_limit', 'weight_at_or_below_zero'):
+                self.extras['weight_deviations'] += 1
+        elif app.startswith('vision_'):
+            if kind in PRIMARY_TYPES.get(app, set()) and result == 'error':
+                self.extras['held_count'] += 1
+        elif app == 'barcode' and kind == 'scan.recorded':
+            self.extras['scan_count'] += 1
+            self.extras['duplicate_count'] += reason == 'scan_duplicate'
+            self.extras['part_mismatch_count'] += reason == 'scan_wrong_product_group'
+
+    def metrics(self, cutoff):
+        result = {key: self.counts[key] for key in (
+            'record_count', 'processed', 'ok', 'ng', 'error_events', 'info_events',
+            'clock_suspect_count', 'non_production_count', 'unknown_quantity_count', 'conflicted_count',
+        )}
+        denominator = result['ok'] + result['ng']
+        active = sum(value > 0 for value in self.hours)
+        missing = [moment for job, moment in self.submissions.items()
+                   if self.rereads.get(job, moment) <= moment]
+        extras = {key: self.extras[key] for key in (
+            'labels_issued', 'reread_confirmed', 'reread_unmatched', 'weight_deviations',
+            'held_count', 'scan_count', 'duplicate_count', 'part_mismatch_count', 'untracked_dispatches',
+        )}
+        extras.update(reread_unconfirmed=len(missing),
+                      scan_missing_estimate=sum(moment < cutoff - timedelta(minutes=30) for moment in missing),
+                      p95_ms=None)
+        result.update(
+            part_numbers=self.parts, job_count=len(self.jobs) if self.jobs else self.part_changes,
+            job_basis='job_id' if self.jobs else 'part_changes', active_hours=active,
+            average_uph=round(result['processed'] / active, 2) if active else None,
+            peak_uph=max(self.hours) if active else None,
+            defect_rate=round(result['ng'] / denominator * 100, 4) if denominator else None,
+            extras=extras,
+        )
+        return result
+
+
+class Disconnects:
+    """Only explicit stop/disconnect intervals, never inferred from zero output."""
+
+    def __init__(self):
+        self.open = {}
+        self.intervals = []
+
+    def add(self, event):
+        if event['clock_suspect']:
+            return
+        kind, moment = event['event_type'], event['occurred_at']
+        detail = event['payload'].get('detail') or {}
+        key = event['payload'].get('device') or 'device'
+        if kind in ('app.started', 'app.stopped'):
+            key = 'app'
+            down = kind == 'app.stopped'
+        elif kind == 'device.state' and detail.get('device_state') in ('connected', 'disconnected', 'fault'):
+            down = detail['device_state'] != 'connected'
+        elif kind == 'device.state' and event['reason'] in ('vision_device_fault', 'vision_runtime_fault'):
+            # These producers do not emit a recovery event. Mark only the
+            # observed fault instant instead of inventing a long outage.
+            self.intervals.append((moment, moment + timedelta(microseconds=1)))
+            return
+        else:
+            return
+        if down:
+            self.open.setdefault(key, moment)
+        elif key in self.open:
+            self.intervals.append((self.open.pop(key), moment))
+
+    def hours(self, start, cutoff, current_gap=None):
+        intervals = [*self.intervals, *((moment, cutoff) for moment in self.open.values())]
+        if current_gap is not None:
+            intervals.append((current_gap, cutoff))
+        return [any(begin < min(start + (index + 1) * HOUR, cutoff)
+                    and end > start + index * HOUR for begin, end in intervals)
+                for index in range(24)]
+
+
+def summarize(day, stations, heartbeats, events, *, now, conflicts=(), promotions=()):
+    """Pure aggregation also used to reconcile an authorized exported ledger."""
+    start = day_start(day)
+    end = start + timedelta(days=1)
+    previous_start = start - timedelta(days=1)
+    cutoff = min(now, end)
+    days, gaps = {}, {}
+
+    def ensure(key):
+        if key not in days:
+            days[key] = (AppDay(previous_start), AppDay(start))
+            gaps[key] = Disconnects()
+        return days[key]
+
+    for station in stations:
+        heartbeat = heartbeats.get(station.pk)
+        names = [*station.apps, *(item['app'] for item in heartbeat.payload.get('apps', []))] if heartbeat else station.apps
+        for app in names:
+            ensure((station.pk, app))
+    # Query is ordered by occurred_at then primary key, preserving part changes
+    # and recovery order even when an outbox is uploaded late/out of order.
+    for event in events:
+        moment = event['occurred_at']
+        if not previous_start <= moment < end:
+            continue
+        key = (event['station_id'], event['app'])
+        buckets = ensure(key)
+        buckets[int(moment >= start)].add(
+            event, conflicted=event['id'] in conflicts, promoted=event['id'] in promotions,
+        )
+        gaps[key].add(event)
+
+    by_station = {station.pk: station for station in stations}
+    rows = []
+    for (station_id, app), (previous, current) in sorted(days.items(), key=lambda item: (
+        by_station[item[0][0]].station_id, item[0][1],
+    )):
+        station = by_station[station_id]
+        heartbeat = heartbeats.get(station_id)
+        status = next((item for item in heartbeat.payload.get('apps', []) if item['app'] == app), None) if heartbeat else None
+        received = heartbeat.received_at if status else current.last_received
+        age = now - received if received else None
+        connection = ('never' if age is None else 'online' if age <= timedelta(minutes=3)
+                      else 'stale' if age <= timedelta(minutes=15) else 'offline')
+        # Current heartbeat staleness is only projected when viewing today.
+        current_gap = (received + timedelta(minutes=3)
+                       if day == business_date_at(now) and status and connection in ('stale', 'offline') else None)
+        disconnected = gaps[(station_id, app)].hours(start, cutoff, current_gap)
+        rows.append({
+            'station_id': station.station_id, 'display_name': station.display_name,
+            'location': station.location, 'line_note': station.line_note, 'enabled': station.enabled,
+            'production_process': station.production_process,
+            'injection_machine_number': station.injection_machine_number, 'assembly_line': station.assembly_line,
+            'app': app, 'connection': connection, 'last_received_at': received,
+            'app_state': status.get('state') if status else None,
+            **current.metrics(cutoff),
+            'hours': [{
+                'hour': (8 + index) % 24, 'label': f'{(8 + index) % 24:02}:00',
+                'processed': current.hours[index] or None, 'previous': previous.hours[index] or None,
+                'disconnected': disconnected[index], 'elapsed': start + index * HOUR < now,
+            } for index in range(24)],
+        })
+    return {
+        'business_date': day, 'comparison_date': day - timedelta(days=1), 'timezone': 'Asia/Shanghai',
+        'starts_at': start, 'ends_at': end, 'generated_at': now, 'rows': rows,
+    }
+
+
+class DailySummaryView(FieldReadView):
+    def read(self, params):
+        now = timezone.now()
+        day = _date(params['day'], 'day') if 'day' in params else business_date_at(now)
+        if not 2 <= day.year <= 9998:
+            raise QueryError('day must be between 0002-01-01 and 9998-12-31.')
+        process, line, station_id = (params.get(key, '') for key in ('process', 'line', 'station'))
+        if process not in ('', 'injection', 'assembly') or line not in ('', 'A', 'B', 'C', 'D'):
+            raise QueryError('Unsupported process or assembly line.')
+        if len(station_id) > 64 or '\x00' in station_id:
+            raise QueryError('Unsupported station.')
+        stations = FieldStation.objects.order_by('station_id')
+        if station_id:
+            stations = stations.filter(station_id=station_id)
+        if process:
+            stations = stations.filter(production_process=process)
+        if line:
+            stations = stations.filter(production_process='assembly', assembly_line=line)
+        stations = list(stations)
+        station_ids = [station.pk for station in stations]
+        heartbeats = {entry.station_id: entry for entry in FieldStationHeartbeat.objects.filter(station_id__in=station_ids)}
+        # business_date is persisted from occurred_at by the ingest contract.
+        # Keep both indexed date bounds and exact half-open timestamp bounds.
+        events = FieldEvent.objects.filter(
+            station_id__in=station_ids, business_date__range=(day - timedelta(days=1), day),
+            occurred_at__gte=day_start(day - timedelta(days=1)), occurred_at__lt=day_start(day) + timedelta(days=1),
+        )
+        conflicts = set(_conflicted_vision_cycles(events).values_list('pk', flat=True))
+        promotions = set(_stand_promotions(events.filter(mode='production', clock_suspect=False)).values_list('pk', flat=True))
+        values = events.order_by('occurred_at', 'pk').values(
+            'id', 'station_id', 'app', 'event_type', 'mode', 'result', 'reason', 'part_no', 'job_id',
+            'occurred_at', 'received_at', 'clock_suspect', 'payload',
+        ).iterator(chunk_size=1000)
+        return Response(summarize(day, stations, heartbeats, values, now=now, conflicts=conflicts, promotions=promotions))

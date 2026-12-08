@@ -1,0 +1,96 @@
+import type { FieldFilters } from './model';
+
+export type FieldDailyHour = {
+  hour: number;
+  label: string;
+  processed: number | null;
+  previous: number | null;
+  disconnected: boolean;
+  elapsed: boolean;
+};
+
+export type FieldDailyRow = {
+  station_id: string;
+  display_name: string;
+  location: string;
+  line_note: string;
+  enabled: boolean;
+  production_process: string | null;
+  injection_machine_number: number | null;
+  assembly_line: string | null;
+  app: string;
+  connection: 'online' | 'stale' | 'offline' | 'never';
+  last_received_at: string | null;
+  app_state: string | null;
+  part_numbers: string[];
+  record_count: number;
+  processed: number;
+  ok: number;
+  ng: number;
+  error_events: number;
+  info_events: number;
+  clock_suspect_count: number;
+  non_production_count: number;
+  unknown_quantity_count: number;
+  conflicted_count: number;
+  defect_rate: number | null;
+  job_count: number;
+  job_basis: 'job_id' | 'part_changes';
+  active_hours: number;
+  average_uph: number | null;
+  peak_uph: number | null;
+  hours: FieldDailyHour[];
+  extras: {
+    labels_issued: number;
+    untracked_dispatches: number;
+    reread_confirmed: number;
+    reread_unconfirmed: number;
+    scan_missing_estimate: number;
+    reread_unmatched: number;
+    weight_deviations: number;
+    p95_ms: number | null;
+    held_count: number;
+    scan_count: number;
+    duplicate_count: number;
+    part_mismatch_count: number;
+  };
+};
+
+export type FieldDailySummary = {
+  business_date: string;
+  comparison_date: string;
+  timezone: 'Asia/Shanghai';
+  starts_at: string;
+  ends_at: string;
+  generated_at: string;
+  rows: FieldDailyRow[];
+};
+
+export type FieldDailyScope = {
+  day: string;
+  station?: string;
+  process?: string;
+  line?: string;
+};
+
+export function dailySummaryRecordFilters(day: string, row: Pick<FieldDailyRow, 'station_id' | 'app'>): FieldFilters {
+  return { from: day, to: day, station: row.station_id, app: row.app, mode: 'production' };
+}
+
+/** Chart geometry only. Missing comparison observations stay separate SVG paths. */
+export function dailyComparisonSegments(hours: FieldDailyHour[], scale: number): string[] {
+  const paths: string[] = [];
+  let current = '';
+  hours.forEach((hour, index) => {
+    if (hour.previous === null) {
+      if (current) paths.push(current);
+      current = '';
+      return;
+    }
+    const x = 10 + index * 20;
+    const y = 88 - (hour.previous / scale) * 70;
+    current += `${current ? ' L' : 'M'}${x},${y}`;
+  });
+  if (current) paths.push(current);
+  return paths;
+}
