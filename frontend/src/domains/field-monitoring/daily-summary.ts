@@ -34,8 +34,8 @@ export type FieldDailyRow = {
   unknown_quantity_count: number;
   conflicted_count: number;
   defect_rate: number | null;
-  job_count: number;
-  job_basis: 'job_id' | 'part_changes';
+  job_count: number | null;
+  job_basis: 'part_segments' | 'job_id' | 'part_changes';
   active_hours: number;
   average_uph: number | null;
   peak_uph: number | null;

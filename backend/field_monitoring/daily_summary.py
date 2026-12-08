@@ -52,10 +52,10 @@ class AppDay:
         self.start = start
         self.counts = Counter()
         self.hours = [0] * 24
-        self.jobs = set()
         self.parts = []
         self.previous_part = None
-        self.part_changes = 0
+        self.part_segments = 0
+        self.has_unknown_part = False
         self.submissions = {}
         self.rereads = {}
         self.last_received = None
@@ -79,20 +79,24 @@ class AppDay:
         reason = event['reason']
         detail = event['payload'].get('detail') or {}
         moment = event['occurred_at']
-        jobs = _job_ids(event)
-        self.jobs.update(jobs)
         if result in ('error', 'info'):
             self.counts[result + '_events'] += 1
         if event['part_no'] and kind in APP_TYPES.get(app, set()):
             part = event['part_no']
             if part not in self.parts:
                 self.parts.append(part)
-            if kind in PRIMARY_TYPES.get(app, set()):
-                if self.previous_part is not None and self.previous_part != part:
-                    self.part_changes += 1
-                self.previous_part = part
 
         if kind in PRIMARY_TYPES.get(app, set()):
+            # Current producers do not define a production-work job ID.
+            # Weigh jobs identify individual labels; per-item IDs from other
+            # apps must not turn a product count into a production-work count.
+            part = event['part_no']
+            if not part:
+                self.has_unknown_part = True
+            else:
+                if self.previous_part != part:
+                    self.part_segments += 1
+                self.previous_part = part
             if app == 'weigh_label':
                 quantity = _quantity(detail.get('quantity'))
                 results = Counter({result: quantity}) if quantity is not None else Counter()
@@ -113,6 +117,7 @@ class AppDay:
             self.hours[int((moment - self.start).total_seconds() // 3600)] += quantity
 
         if app == 'weigh_label':
+            jobs = _job_ids(event)
             if kind == 'label.dispatched' and result == 'info' and reason == 'print_submitted':
                 quantity = _quantity(detail.get('quantity'))
                 if quantity is None:
@@ -159,8 +164,8 @@ class AppDay:
                       scan_missing_estimate=sum(moment < cutoff - timedelta(minutes=30) for moment in missing),
                       p95_ms=None)
         result.update(
-            part_numbers=self.parts, job_count=len(self.jobs) if self.jobs else self.part_changes,
-            job_basis='job_id' if self.jobs else 'part_changes', active_hours=active,
+            part_numbers=self.parts, job_count=None if self.has_unknown_part else self.part_segments,
+            job_basis='part_segments', active_hours=active,
             average_uph=round(result['processed'] / active, 2) if active else None,
             peak_uph=max(self.hours) if active else None,
             defect_rate=round(result['ng'] / denominator * 100, 4) if denominator else None,
