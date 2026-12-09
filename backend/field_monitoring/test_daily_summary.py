@@ -215,6 +215,48 @@ class DailySummaryTests(TestCase):
                    moment=self.start + timedelta(days=1, minutes=1), detail={'label_origin': 'local'})
         self.assertEqual(self.row('weigh_label')['extras']['reread_unconfirmed'], 1)
 
+    def test_first_production_duplicate_rereads_are_separate_from_mismatches(self):
+        # Dec 9 07:37 Shanghai belongs to the Dec 8 business day.
+        at = self.start + timedelta(hours=23, minutes=37)
+        for seconds, quantity in [(40, 2), (48, 3)]:
+            self.event(app='weigh_label', kind='weigh.result', reason='weight_within_limit',
+                       moment=at + timedelta(seconds=seconds), part='PART-A', detail={'quantity': quantity})
+        self.event(app='weigh_label', kind='label.dispatched', result='info', reason='print_submitted',
+                   moment=at + timedelta(seconds=49),
+                   detail={'quantity': 3, 'job_ids': ['one', 'two', 'three']})
+        confirmations = []
+        for seconds, job in [(112, 'three'), (118, 'one'), (122, 'two')]:
+            confirmations.append(self.event(
+                app='weigh_label', kind='label.reread', reason='reread_match', job=job,
+                moment=at + timedelta(seconds=seconds), detail={'label_origin': 'local'}))
+        for seconds in (114, 116):
+            self.event(app='weigh_label', kind='label.reread', result='ng', reason='scan_duplicate',
+                       job='three', moment=at + timedelta(seconds=seconds),
+                       detail={'label_origin': 'local', 'duplicate_of': confirmations[0].seq})
+        for excluded in ({'mode': 'test'}, {'suspect': True}):
+            self.event(app='weigh_label', kind='label.reread', result='ng', reason='scan_duplicate',
+                       moment=at + timedelta(minutes=3), detail={'duplicate_of': confirmations[0].seq},
+                       **excluded)
+        with patch('field_monitoring.daily_summary.timezone.now', return_value=self.start + timedelta(days=1, minutes=5)):
+            row = self.row('weigh_label')
+        self.assertEqual((row['processed'], row['ok'], row['ng'], row['job_count']), (5, 5, 0, 1))
+        self.assertEqual(row['defect_rate'], 0)
+        self.assertEqual(row['hours'][-1]['processed'], 5)
+        self.assertEqual((row['extras']['labels_issued'], row['extras']['reread_confirmed']), (3, 3))
+        self.assertEqual((row['extras']['reread_unmatched'], row['extras']['duplicate_count']), (0, 2))
+        self.assertEqual((row['extras']['reread_unconfirmed'], row['extras']['scan_missing_estimate']), (0, 0))
+
+    def test_duplicate_reread_does_not_confirm_a_redispatched_label_or_hide_a_real_mismatch(self):
+        self.event(app='weigh_label', kind='label.dispatched', result='info', reason='print_submitted',
+                   detail={'quantity': 1}, job='one')
+        self.event(app='weigh_label', kind='label.reread', result='ng', reason='scan_duplicate',
+                   moment=self.start + timedelta(hours=2), job='one', detail={'label_origin': 'local'})
+        self.event(app='weigh_label', kind='label.reread', result='ng', reason='reread_wrong_part',
+                   moment=self.start + timedelta(hours=3), job='one')
+        extras = self.row('weigh_label')['extras']
+        self.assertEqual((extras['reread_confirmed'], extras['reread_unconfirmed']), (0, 1))
+        self.assertEqual((extras['reread_unmatched'], extras['duplicate_count']), (1, 1))
+
     def test_stand_late_ng_and_backcover_conflicts_follow_existing_read_contract(self):
         self.event(app='vision_stand', kind='vision.cycle', result='error', reason='vision_incomplete', ref={'cycle_id': 'stand'})
         self.event(app='vision_stand', kind='operator.action', result='ng', reason='stand_late_ng',

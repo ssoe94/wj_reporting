@@ -46,6 +46,26 @@
 .field-daily-extras > div { display: flex; gap: 5px; }
 .field-daily-extras dt { color: var(--wj-muted); }
 .field-daily-extras dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
+.field-app-current { grid-column: 1 / -1; min-width: 0; padding-top: 8px; border-top: 1px solid var(--wj-border); line-height: 1.5; }
+.field-app-current-line { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 20px; }
+.field-app-status-line, .field-app-outbox { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 8px; min-width: 0; }
+.field-app-current-label { color: var(--wj-muted); flex-shrink: 0; }
+.field-app-version { color: var(--wj-muted); overflow-wrap: anywhere; }
+.field-app-current-time { color: var(--wj-text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.field-app-current-time > span { color: var(--wj-muted); }
+.field-app-outbox strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+.field-app-state { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.field-app-state--success { color: var(--wj-success); }
+.field-app-state--warning { color: var(--wj-warning); }
+.field-app-state--danger { color: var(--wj-danger); }
+.field-app-state--neutral { color: var(--wj-muted); }
+.field-app-state-dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; background: currentColor; flex-shrink: 0; }
+.field-app-device-line, .field-app-warning-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 10px; margin-top: 4px; }
+.field-app-devices, .field-app-warnings { display: flex; flex-wrap: wrap; gap: 3px 16px; list-style: none; padding: 0; margin: 0; min-width: 0; }
+.field-app-devices > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 7px; min-width: 0; }
+.field-app-device-time { color: var(--wj-muted); font-variant-numeric: tabular-nums; }
+.field-app-warnings { gap: 3px 8px; }
+.field-app-warnings > li { color: var(--wj-warning); background: var(--wj-warning-bg); border: 1px solid var(--wj-warning-border); border-radius: 4px; padding: 0 5px; overflow-wrap: anywhere; }
 .field-daily-exclusions { grid-column: 1 / -1; margin: 0; color: var(--wj-warning); }
 .field-daily-open { position: absolute; right: 14px; bottom: 3px; color: var(--wj-muted); font-size: 12px; }
 .field-daily-footer { display: flex; align-items: start; justify-content: space-between; gap: 16px; margin-top: 12px; color: var(--wj-muted); }
@@ -73,6 +93,10 @@
   .field-daily-metric dd { font-size: 18px; }
   .field-daily-footer { display: block; }
   .field-daily-footer > p { margin-top: 12px; white-space: normal; }
+  .field-app-current-line { display: grid; gap: 5px; }
+  .field-app-device-line, .field-app-warning-line { display: grid; gap: 3px; margin-top: 6px; }
+  .field-app-devices { display: grid; gap: 4px; }
+  .field-app-devices > li { justify-content: space-between; gap: 2px 8px; }
 }
 @media (min-width: 768px) and (max-width: 1000px) {
   .field-daily-metrics { grid-template-columns: repeat(4, minmax(0, 1fr)); }

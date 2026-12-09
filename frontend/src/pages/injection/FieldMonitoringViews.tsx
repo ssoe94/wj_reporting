@@ -9,6 +9,7 @@ import { clockMinutes, fieldDeviceText, fieldText, formatFieldTime } from '@/dom
 import type { Tx } from '@/domains/field-monitoring/labels';
 import { FIELD_APPS, FIELD_LANES, FIELD_MODES, FIELD_RESULTS, FIELD_TYPES } from '@/domains/field-monitoring/model';
 import type { FieldEvent, FieldException, FieldFilterKey, FieldFilters, FieldOverviewStation, FieldOverviewSummary } from '@/domains/field-monitoring/model';
+import { stationDetailId } from '@/domains/field-monitoring/station-summary';
 
 export const panelClass = 'rounded-lg border border-[var(--wj-border)] bg-[var(--wj-surface)]';
 export const selectClass = 'ui-input block min-h-10 w-full min-w-0 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[var(--wj-accent)]';
@@ -19,10 +20,10 @@ export function FieldNotice({ children, role = 'status' }: { children: React.Rea
   return <div role={role} className={`${panelClass} p-4 text-sm ${role === 'alert' ? 'text-[var(--wj-danger)]' : muted}`}>{children}</div>;
 }
 
-export function FieldLoadError({ tx, retry }: { tx: Tx; retry: () => void }) {
+export function FieldLoadError({ tx, retry, message }: { tx: Tx; retry: () => void; message?: string }) {
   return <FieldNotice role="alert">
     <div className="flex flex-wrap items-center gap-3">
-      <span>{tx('자료를 불러오지 못했습니다.', '无法加载资料。')}</span>
+      <span>{message ?? tx('자료를 불러오지 못했습니다.', '无法加载资料。')}</span>
       <Button type="button" size="sm" variant="secondary" onClick={retry}>{tx('다시 시도', '重试')}</Button>
     </div>
   </FieldNotice>;
@@ -64,7 +65,7 @@ export function FieldStationSelect({ stations, value, onChange, tx }: {
   </label>;
 }
 
-function OverviewSummary({ summary, tx }: { summary: FieldOverviewSummary; tx: Tx }) {
+export function FieldOverviewSummaryView({ summary, tx }: { summary: FieldOverviewSummary; tx: Tx }) {
   const items = [
     { label: tx('등록 PC', '已登记电脑'), value: summary.registered_pc_count },
     { label: tx('접속 중', '在线'), value: summary.online_pc_count },
@@ -79,13 +80,14 @@ function OverviewSummary({ summary, tx }: { summary: FieldOverviewSummary; tx: T
   </dl>;
 }
 
-export function FieldOverviewView({ stations, summary, tx }: {
+export function FieldOverviewView({ stations, summary, tx, showSummary = true }: {
   stations: FieldOverviewStation[];
   summary: FieldOverviewSummary;
   tx: Tx;
+  showSummary?: boolean;
 }) {
   return <div className="grid gap-3">
-    <OverviewSummary summary={summary} tx={tx} />
+    {showSummary && <FieldOverviewSummaryView summary={summary} tx={tx} />}
     {!stations.length && <FieldNotice>{tx('등록된 현장 PC가 없습니다.', '暂无已登记的现场电脑。')}</FieldNotice>}
     <div className="grid grid-cols-1 items-start gap-3 xl:grid-cols-2">
       {stations.map(station => <StationOverviewCard key={station.station_id} station={station} tx={tx} />)}
@@ -94,7 +96,7 @@ export function FieldOverviewView({ stations, summary, tx }: {
 }
 
 function StationOverviewCard({ station, tx }: { station: FieldOverviewStation; tx: Tx }) {
-  return <article className={`${panelClass} min-w-0`}>
+  return <article id={stationDetailId(station.station_id)} tabIndex={-1} className={`${panelClass} min-w-0`}>
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--wj-border)] px-4 py-3">
         <div className="min-w-0">
           <h2 className="break-words text-base font-semibold">{station.display_name}</h2>
