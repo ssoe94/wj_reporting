@@ -2,7 +2,9 @@ import { dailyComparisonSegments } from '@/domains/field-monitoring/daily-summar
 import type { FieldDailyRow, FieldDailySummary } from '@/domains/field-monitoring/daily-summary';
 import { fieldText, formatFieldTime } from '@/domains/field-monitoring/labels';
 import type { Tx } from '@/domains/field-monitoring/labels';
+import type { FieldOverviewStation } from '@/domains/field-monitoring/model';
 import { FieldBadge, FieldNotice } from './FieldMonitoringViews';
+import FieldAppStatus from './FieldAppStatus';
 import './FieldDailySummaryView.css';
 
 const number = (value: number | null, digits = 0) => value === null ? '—'
@@ -76,7 +78,13 @@ function ExtraMetrics({ row, tx }: { row: FieldDailyRow; tx: Tx }) {
   </dl>;
 }
 
-function DailyRow({ row, onSearch, tx }: { row: FieldDailyRow; onSearch: (row: FieldDailyRow) => void; tx: Tx }) {
+function DailyRow({ row, station, statusAvailable, onSearch, tx }: {
+  row: FieldDailyRow;
+  station?: FieldOverviewStation;
+  statusAvailable: boolean;
+  onSearch: (row: FieldDailyRow) => void;
+  tx: Tx;
+}) {
   const empty = row.record_count === 0;
   const value = (count: number) => empty ? '—' : number(count);
   const binding = row.production_process === 'injection'
@@ -101,7 +109,6 @@ function DailyRow({ row, onSearch, tx }: { row: FieldDailyRow; onSearch: (row: F
       <div className="field-daily-badges">
         <FieldBadge tone={row.connection === 'online' ? 'success' : row.connection === 'never' ? 'neutral' : 'warning'}>{status}</FieldBadge>
         {!row.enabled && <FieldBadge>{tx('사용 중지', '停用')}</FieldBadge>}
-        {row.app_state && row.app_state !== 'running' && <FieldBadge>{fieldText(row.app_state, tx)}</FieldBadge>}
       </div>
       <p className="field-daily-time" title={tx('현재 마지막 수신 시각 · 상하이', '当前最后接收时间 · 上海')}>{formatFieldTime(row.last_received_at)}</p>
       <p className="field-daily-parts" title={row.part_numbers.join(', ')}><span className="field-daily-muted">{tx('품번', '料号')}</span> {row.part_numbers.join(' · ') || '—'}</p>
@@ -121,6 +128,7 @@ function DailyRow({ row, onSearch, tx }: { row: FieldDailyRow; onSearch: (row: F
       </dl>
       <ExtraMetrics row={row} tx={tx} />
     </div>
+    <FieldAppStatus app={row.app} station={station} statusAvailable={statusAvailable} tx={tx} />
     {exclusions.length > 0 && <p className="field-daily-exclusions">{exclusions.join(' · ')}</p>}
     <span className="field-daily-open" aria-hidden="true">{tx('기록 보기', '查看记录')} ↗</span>
   </article>;
@@ -151,9 +159,14 @@ function DefinitionHelp({ tx }: { tx: Tx }) {
   </details>;
 }
 
-export default function FieldDailySummaryView({ data, onSearch, tx }: {
-  data: FieldDailySummary; onSearch: (row: FieldDailyRow) => void; tx: Tx;
+export default function FieldDailySummaryView({ data, stations = [], statusAvailable = true, onSearch, tx }: {
+  data: FieldDailySummary;
+  stations?: FieldOverviewStation[];
+  statusAvailable?: boolean;
+  onSearch: (row: FieldDailyRow) => void;
+  tx: Tx;
 }) {
+  const byStation = new Map(stations.map(station => [station.station_id, station]));
   return <section className="field-daily" aria-label={tx('앱별 하루 요약', '各程序每日摘要')}>
     <div className="field-daily-toolbar">
       <p><strong>{data.rows.length}</strong> {tx('개 앱', '个程序')} <span className="field-daily-muted">· {tx('생산 모드', '生产模式')} · {tx('행을 눌러 기록 확인', '点击行查看记录')}</span></p>
@@ -164,7 +177,8 @@ export default function FieldDailySummaryView({ data, onSearch, tx }: {
       </div>
     </div>
     {!data.rows.length && <FieldNotice>{tx('선택한 범위에 등록된 앱이 없습니다.', '所选范围内无已登记程序。')}</FieldNotice>}
-    <div className="field-daily-list">{data.rows.map(row => <DailyRow key={`${row.station_id}/${row.app}`} row={row} onSearch={onSearch} tx={tx} />)}</div>
+    <div className="field-daily-list">{data.rows.map(row => <DailyRow key={`${row.station_id}/${row.app}`} row={row}
+      station={byStation.get(row.station_id)} statusAvailable={statusAvailable} onSearch={onSearch} tx={tx} />)}</div>
     <div className="field-daily-footer"><DefinitionHelp tx={tx} /><p>{tx('집계 시각', '统计时间')} {formatFieldTime(data.generated_at)}</p></div>
   </section>;
 }

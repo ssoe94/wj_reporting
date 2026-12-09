@@ -19,10 +19,10 @@ export function FieldNotice({ children, role = 'status' }: { children: React.Rea
   return <div role={role} className={`${panelClass} p-4 text-sm ${role === 'alert' ? 'text-[var(--wj-danger)]' : muted}`}>{children}</div>;
 }
 
-export function FieldLoadError({ tx, retry }: { tx: Tx; retry: () => void }) {
+export function FieldLoadError({ tx, retry, message }: { tx: Tx; retry: () => void; message?: string }) {
   return <FieldNotice role="alert">
     <div className="flex flex-wrap items-center gap-3">
-      <span>{tx('자료를 불러오지 못했습니다.', '无法加载资料。')}</span>
+      <span>{message ?? tx('자료를 불러오지 못했습니다.', '无法加载资料。')}</span>
       <Button type="button" size="sm" variant="secondary" onClick={retry}>{tx('다시 시도', '重试')}</Button>
     </div>
   </FieldNotice>;
@@ -64,7 +64,7 @@ export function FieldStationSelect({ stations, value, onChange, tx }: {
   </label>;
 }
 
-function OverviewSummary({ summary, tx }: { summary: FieldOverviewSummary; tx: Tx }) {
+export function FieldOverviewSummaryView({ summary, tx }: { summary: FieldOverviewSummary; tx: Tx }) {
   const items = [
     { label: tx('등록 PC', '已登记电脑'), value: summary.registered_pc_count },
     { label: tx('접속 중', '在线'), value: summary.online_pc_count },
@@ -79,13 +79,14 @@ function OverviewSummary({ summary, tx }: { summary: FieldOverviewSummary; tx: T
   </dl>;
 }
 
-export function FieldOverviewView({ stations, summary, tx }: {
+export function FieldOverviewView({ stations, summary, tx, showSummary = true }: {
   stations: FieldOverviewStation[];
   summary: FieldOverviewSummary;
   tx: Tx;
+  showSummary?: boolean;
 }) {
   return <div className="grid gap-3">
-    <OverviewSummary summary={summary} tx={tx} />
+    {showSummary && <FieldOverviewSummaryView summary={summary} tx={tx} />}
     {!stations.length && <FieldNotice>{tx('등록된 현장 PC가 없습니다.', '暂无已登记的现场电脑。')}</FieldNotice>}
     <div className="grid grid-cols-1 items-start gap-3 xl:grid-cols-2">
       {stations.map(station => <StationOverviewCard key={station.station_id} station={station} tx={tx} />)}

@@ -2,7 +2,53 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { canAccessFieldMonitoring, isFieldMonitoringRoute } from '../src/domains/auth/field-monitoring-access.ts';
 import { fieldText } from '../src/domains/field-monitoring/labels.ts';
-import { exceptionRecordFilters, fieldStationBinding, recordParams } from '../src/domains/field-monitoring/model.ts';
+import { exceptionRecordFilters, fieldStationBinding, filterFieldOverviewStations, recordParams, summarizeFieldOverviewStations } from '../src/domains/field-monitoring/model.ts';
+import type { FieldOverviewStation } from '../src/domains/field-monitoring/model.ts';
+
+function overviewStation(overrides: Partial<FieldOverviewStation>): FieldOverviewStation {
+  return {
+    station_id: 'synthetic', display_name: 'Synthetic', apps: [], location: '', line_note: '', enabled: true,
+    connection: 'never', last_heartbeat_at: null, app_status: [], devices: [], outbox: null,
+    production_counts: { ok: 0, ng: 0, error: 0, info: 0 }, non_production_count: 0,
+    app_counts: [], exception_count: 0, clock_offset_seconds: null, warnings: [], ...overrides,
+  };
+}
+
+test('unified status totals follow the same station, process and line intersection as daily output', () => {
+  const stations = [
+    overviewStation({ station_id: 'imm11', production_process: 'injection', injection_machine_number: 11 }),
+    overviewStation({ station_id: 'assembly-a', production_process: 'assembly', assembly_line: 'A' }),
+    overviewStation({ station_id: 'assembly-b', production_process: 'assembly', assembly_line: 'B' }),
+    overviewStation({ station_id: 'unbound', production_process: null, assembly_line: 'B' }),
+  ];
+  const ids = (scope: { station?: string; process?: string; line?: string }) =>
+    filterFieldOverviewStations(stations, scope).map(station => station.station_id);
+  assert.deepEqual(ids({}), ['imm11', 'assembly-a', 'assembly-b', 'unbound']);
+  assert.deepEqual(ids({ process: 'injection' }), ['imm11']);
+  assert.deepEqual(ids({ line: 'B' }), ['assembly-b']);
+  assert.deepEqual(ids({ process: 'assembly', line: 'A' }), ['assembly-a']);
+  assert.deepEqual(ids({ station: 'imm11', process: 'assembly' }), []);
+  assert.deepEqual(ids({ process: 'injection', line: 'B' }), []);
+  assert.deepEqual(ids({ station: 'assembly-b', line: 'B' }), ['assembly-b']);
+});
+
+test('unified overview counts PCs once even when a PC has several app rows', () => {
+  const stations = [
+    overviewStation({ station_id: 'multi-app', connection: 'online', apps: ['weigh_label', 'vision_backcover'], exception_count: 2 }),
+    overviewStation({ station_id: 'delayed', connection: 'stale', exception_count: 3 }),
+    overviewStation({ station_id: 'disabled', enabled: false, connection: 'offline' }),
+    overviewStation({ station_id: 'never' }),
+  ];
+  assert.deepEqual(summarizeFieldOverviewStations(stations), {
+    registered_pc_count: 4, online_pc_count: 1, disconnected_pc_count: 3, exception_count: 5,
+  });
+  assert.deepEqual(summarizeFieldOverviewStations(filterFieldOverviewStations(stations, { station: 'multi-app' })), {
+    registered_pc_count: 1, online_pc_count: 1, disconnected_pc_count: 0, exception_count: 2,
+  });
+  assert.deepEqual(summarizeFieldOverviewStations([]), {
+    registered_pc_count: 0, online_pc_count: 0, disconnected_pc_count: 0, exception_count: 0,
+  });
+});
 
 test('field monitoring navigation requires the dedicated permission or superuser status', () => {
   assert.equal(canAccessFieldMonitoring({ is_superuser: true }), true);

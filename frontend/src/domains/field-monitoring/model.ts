@@ -131,6 +131,27 @@ export type FieldOverview = {
   summary: FieldOverviewSummary;
 };
 
+/** Match the daily read API's scope without treating each app as another PC. */
+export function filterFieldOverviewStations(stations: FieldOverviewStation[], scope: {
+  station?: string; process?: string; line?: string;
+}): FieldOverviewStation[] {
+  return stations.filter(station => {
+    const binding = fieldStationBinding(station);
+    return (!scope.station || station.station_id === scope.station)
+      && (!scope.process || binding.production_process === scope.process)
+      && (!scope.line || (binding.production_process === 'assembly' && binding.assembly_line === scope.line));
+  });
+}
+
+export function summarizeFieldOverviewStations(stations: FieldOverviewStation[]): FieldOverviewSummary {
+  return {
+    registered_pc_count: stations.length,
+    online_pc_count: stations.filter(station => station.connection === 'online').length,
+    disconnected_pc_count: stations.filter(station => station.connection !== 'online').length,
+    exception_count: stations.reduce((count, station) => count + station.exception_count, 0),
+  };
+}
+
 export type FieldException = {
   station_id: string;
   display_name: string;
