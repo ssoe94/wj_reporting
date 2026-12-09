@@ -130,7 +130,11 @@ class AppDay:
                 if not jobs:
                     self.extras['untracked_dispatches'] += 1
             elif kind == 'label.reread':
-                if result == 'ok' and reason == 'reread_match':
+                if reason == 'scan_duplicate':
+                    # A repeated scan is neither a new confirmation nor a
+                    # label mismatch; duplicate_of only identifies its source.
+                    self.extras['duplicate_count'] += 1
+                elif result == 'ok' and reason == 'reread_match':
                     self.extras['reread_confirmed'] += 1
                     if detail.get('label_origin') == 'local':
                         for job in jobs:

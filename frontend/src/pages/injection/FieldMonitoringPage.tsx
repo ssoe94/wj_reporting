@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,8 +10,10 @@ import { dailySummaryRecordFilters } from '@/domains/field-monitoring/daily-summ
 import type { FieldDailyRow } from '@/domains/field-monitoring/daily-summary';
 import { exceptionRecordFilters, filterFieldOverviewStations, summarizeFieldOverviewStations } from '@/domains/field-monitoring/model';
 import type { FieldException, FieldFilters } from '@/domains/field-monitoring/model';
+import { stationDetailId } from '@/domains/field-monitoring/station-summary';
 import FieldStationAdmin from './FieldStationAdmin';
 import FieldDailySummaryView from './FieldDailySummaryView';
+import FieldStationSummaryNav from './FieldStationSummaryNav';
 import {
   FieldExceptionsView, FieldLoadError, FieldNotice, FieldOverviewSummaryView, FieldOverviewView, FieldRecordsView, FieldStationSelect, panelClass, selectClass,
 } from './FieldMonitoringViews';
@@ -32,6 +34,7 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
   const [tab, setTab] = useState<Tab>('overview');
   const [recordFilters, setRecordFilters] = useState<FieldFilters | null>(null);
   const [recordFormRevision, setRecordFormRevision] = useState(0);
+  const [stationJump, setStationJump] = useState<{ stationId: string } | null>(null);
   const recordsTab = useRef<HTMLButtonElement>(null);
   const businessDate = selectedDay || currentDay;
   const scope = { business_date: businessDate, ...(station && { station }) };
@@ -74,8 +77,27 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
   ];
   if (superuser) tabs.push({ id: 'stations', label: tx('현장 PC 관리', '现场电脑管理') });
 
+  useEffect(() => {
+    if (!stationJump || tab !== 'overview' || daily.isFetching || station !== stationJump.stationId) return;
+    const target = document.getElementById(stationDetailId(stationJump.stationId));
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start', behavior: 'auto' });
+    setStationJump(null);
+  }, [stationJump, tab, daily.data, daily.isFetching, overview.data, station]);
+
+  function selectStationSummary(stationId: string) {
+    setStation(stationId);
+    setProcess('');
+    setLine('');
+    setRecordFilters(null);
+    setTab('overview');
+    setStationJump({ stationId });
+  }
+
   function changeTab(next: Tab) {
     if (tab === next) return;
+    setStationJump(null);
     if (next === 'overview' && tab !== 'stations' && overview.data) void overview.refetch();
     if (next === 'records' && recordFilters === null) {
       setRecordFilters({ from: businessDate, to: businessDate, station });
@@ -84,6 +106,7 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
   }
 
   function dailySearch(row: FieldDailyRow) {
+    setStationJump(null);
     setRecordFilters(dailySummaryRecordFilters(daily.data?.business_date ?? businessDate, row));
     setRecordFormRevision(value => value + 1);
     setTab('records');
@@ -91,6 +114,7 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
   }
 
   function exceptionSearch(row: FieldException) {
+    setStationJump(null);
     setRecordFilters(exceptionRecordFilters(businessDate, row.station_id, row.filters));
     setRecordFormRevision(value => value + 1);
     setTab('records');
@@ -109,16 +133,18 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
         variant={tab === item.id ? 'primary' : 'secondary'} aria-pressed={tab === item.id}
         onClick={() => changeTab(item.id)}>{item.label}</Button>)}
     </nav>
+    {tab === 'overview' && <FieldStationSummaryNav stations={overviewStations} selectedStation={station}
+      isLoading={overview.isPending} isError={overview.isError} onSelect={selectStationSummary} tx={tx} />}
     {scopeVisible && <div className={`${panelClass} grid grid-cols-1 items-end gap-3 p-3 ${tab === 'overview' ? 'sm:grid-cols-2 xl:grid-cols-[auto_minmax(0,18rem)_auto_auto_auto]' : 'sm:grid-cols-[auto_minmax(0,18rem)_auto]'} sm:justify-start`}>
       <label className="block min-w-0 text-sm">
         <span className="mb-1 block font-medium">{tx('업무일 (상하이 08:00)', '业务日 (上海 08:00)')}</span>
-        <Input className="min-h-10" type="date" value={businessDate} onChange={event => { setSelectedDay(event.target.value); setRecordFilters(null); }} />
+        <Input className="min-h-10" type="date" value={businessDate} onChange={event => { setSelectedDay(event.target.value); setRecordFilters(null); setStationJump(null); }} />
       </label>
-      <FieldStationSelect stations={stationOptions} value={station} onChange={value => { setStation(value); setRecordFilters(null); }} tx={tx} />
+      <FieldStationSelect stations={stationOptions} value={station} onChange={value => { setStation(value); setRecordFilters(null); setStationJump(null); }} tx={tx} />
       {tab === 'overview' && <>
         <label className="block min-w-0 text-sm">
           <span className="mb-1 block font-medium">{tx('공정', '工序')}</span>
-          <select className={selectClass} value={process} onChange={event => { setProcess(event.target.value); setLine(''); }}>
+          <select className={selectClass} value={process} onChange={event => { setProcess(event.target.value); setLine(''); setStationJump(null); }}>
             <option value="">{tx('전체 공정', '全部工序')}</option>
             <option value="injection">{tx('사출', '注塑')}</option>
             <option value="assembly">{tx('조립', '组装')}</option>
@@ -126,7 +152,7 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
         </label>
         <label className="block min-w-0 text-sm">
           <span className="mb-1 block font-medium">{tx('조립 라인', '组装线')}</span>
-          <select className={selectClass} value={line} disabled={process === 'injection'} onChange={event => setLine(event.target.value)}>
+          <select className={selectClass} value={line} disabled={process === 'injection'} onChange={event => { setLine(event.target.value); setStationJump(null); }}>
             <option value="">{tx('전체 라인', '全部线别')}</option>
             {['A', 'B', 'C', 'D'].map(value => <option key={value} value={value}>{value}</option>)}
           </select>

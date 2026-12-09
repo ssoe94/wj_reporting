@@ -9,6 +9,7 @@ import { clockMinutes, fieldDeviceText, fieldText, formatFieldTime } from '@/dom
 import type { Tx } from '@/domains/field-monitoring/labels';
 import { FIELD_APPS, FIELD_LANES, FIELD_MODES, FIELD_RESULTS, FIELD_TYPES } from '@/domains/field-monitoring/model';
 import type { FieldEvent, FieldException, FieldFilterKey, FieldFilters, FieldOverviewStation, FieldOverviewSummary } from '@/domains/field-monitoring/model';
+import { stationDetailId } from '@/domains/field-monitoring/station-summary';
 
 export const panelClass = 'rounded-lg border border-[var(--wj-border)] bg-[var(--wj-surface)]';
 export const selectClass = 'ui-input block min-h-10 w-full min-w-0 px-3 py-2 focus:outline-none focus:ring-2 focus:ring-[var(--wj-accent)]';
@@ -95,7 +96,7 @@ export function FieldOverviewView({ stations, summary, tx, showSummary = true }:
 }
 
 function StationOverviewCard({ station, tx }: { station: FieldOverviewStation; tx: Tx }) {
-  return <article className={`${panelClass} min-w-0`}>
+  return <article id={stationDetailId(station.station_id)} tabIndex={-1} className={`${panelClass} min-w-0`}>
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--wj-border)] px-4 py-3">
         <div className="min-w-0">
           <h2 className="break-words text-base font-semibold">{station.display_name}</h2>
