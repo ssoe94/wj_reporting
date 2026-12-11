@@ -870,6 +870,119 @@
   }
 }
 
+/* Wall displays have room for one complete equipment record per row.
+   Use the same row geometry regardless of the number of machines in a band. */
+@media (min-width: 1600px) and (min-height: 900px) {
+  .injection-kiosk { --kiosk-gap: 7px; }
+  .injection-kiosk__attention-list[data-dense="false"] li { min-height: clamp(42px, 8vh, 88px); }
+  .injection-kiosk__floor { min-height: 0; }
+  .injection-kiosk__floor .injection-kiosk__group--running { flex-basis: 0; min-height: 0; }
+  .injection-kiosk__running-grid { min-height: 0; }
+  .injection-kiosk__running-grid:has(> li:nth-child(6)):not(:has(> li:nth-child(7))) {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+
+  .injection-kiosk__running-card { padding-block: 4px; }
+  .injection-kiosk__running-card .injection-kiosk__progress { margin-block-start: 0; }
+  .injection-kiosk__running-card .injection-kiosk__timeline .injection-board-timeline { height: 10px; }
+
+  .injection-kiosk__floor .injection-kiosk__secondary[data-paired="true"] {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .injection-kiosk__floor .injection-kiosk__group--rows {
+    display: grid;
+    grid-template-columns: clamp(145px, 10.2vw, 195px) minmax(0, 1fr);
+  }
+
+  .injection-kiosk__floor .injection-kiosk__group--rows .injection-kiosk__band {
+    min-height: 0;
+    flex-wrap: wrap;
+    font-size: clamp(19px, 1.23vw, 27px);
+  }
+
+  .injection-kiosk__floor .injection-kiosk__group--rows .injection-kiosk__rows {
+    --kiosk-columns: 1;
+    padding-inline: 6px;
+  }
+
+  .injection-kiosk__group--rows .injection-kiosk__rows[data-columns] .injection-kiosk__state-row {
+    grid-template-columns: minmax(218px, 0.85fr) minmax(0, 2.18fr) minmax(228px, 1fr);
+    column-gap: 7px;
+    min-height: 40px;
+    padding: 2px 5px;
+  }
+
+  .injection-kiosk__group--rows .injection-kiosk__rows[data-columns] .injection-kiosk__state-id {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+    gap: 2px 6px;
+    max-width: none;
+  }
+
+  .injection-kiosk__group--rows .injection-kiosk__rows .injection-kiosk__machine-number {
+    font-size: clamp(23px, 1.33vw, 26px);
+  }
+
+  .injection-kiosk__group--rows .injection-kiosk__rows .injection-kiosk__reason {
+    padding: 1px 4px;
+    font-size: clamp(14px, 0.78vw, 16px);
+  }
+
+  .injection-kiosk__group--rows .injection-kiosk__rows[data-columns] .injection-kiosk__state-data {
+    grid-template-columns: minmax(0, 1fr) clamp(180px, 11vw, 230px);
+    gap: 0 6px;
+    padding-inline-start: 6px;
+    border-inline-start: 1px solid var(--kiosk-line);
+  }
+
+  .injection-kiosk__group--rows .injection-kiosk__rows .injection-kiosk__output {
+    gap: 1px;
+    line-height: 1.05;
+  }
+
+  .injection-kiosk__group--rows .injection-kiosk__rows .injection-kiosk__quantity-line {
+    flex-wrap: nowrap;
+    gap: 0 4px;
+  }
+
+  .injection-kiosk__group--rows .injection-kiosk__rows :is(.injection-kiosk__quantity, .injection-kiosk__pace, .injection-kiosk__progress) {
+    font-size: clamp(14px, 0.85vw, 17px);
+  }
+
+  .injection-kiosk__group--rows .injection-kiosk__rows .injection-kiosk__signals {
+    grid-column: auto;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1px;
+  }
+
+  .injection-kiosk__group--rows .injection-kiosk__rows .injection-kiosk__timeline .injection-board-timeline {
+    height: 7px;
+  }
+
+  .injection-kiosk__group--rows .injection-kiosk__rows .injection-kiosk__inspection .injection-quality__summary {
+    line-height: 1.12;
+  }
+
+  .injection-kiosk__group--no-plan li:only-child:has(.injection-kiosk__signals) {
+    display: grid;
+    grid-template-columns: max-content auto minmax(0, min(38vw, 560px));
+    align-items: center;
+    column-gap: 10px;
+  }
+
+  .injection-kiosk__group--no-plan li:only-child .injection-kiosk__signals {
+    grid-column: 3;
+    grid-template-columns: minmax(20px, 0.4fr) minmax(0, 1fr);
+    column-gap: 8px;
+    align-items: center;
+  }
+
+  .injection-kiosk__group--no-plan li:only-child .injection-kiosk__inspection:only-child {
+    grid-column: 1 / -1;
+  }
+}
+
 @media (min-width: 1120px) and (min-height: 650px) {
   .injection-kiosk {
     height: 100vh;
