@@ -5,11 +5,12 @@ import { selectBoardInspection } from '../injection-quality-binding';
 import { boardPartQueryOptions } from "../board-part-api";
 import { BOARD_PART_STALE_MS, prefetchBoardParts } from "../board-part-prefetch";
 import { BoardPartSummaryModal } from "../components/BoardPartSummaryModal";
+import { InjectionKioskBoard } from "../components/InjectionKioskBoard";
 import { Fragment, useEffect, useId, useMemo, useState } from "react";
 import { isBoardMachineStale, summarizeBoardAvailability } from "@/domains/production/board-availability";
 import { getBoardCycleTime, getBoardTone, isMesDataReadyForBusinessDate, type BoardTone } from "@/domains/production/board-machine-status";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { MarqueeLine } from "@/shared/components/MarqueeLine";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { History, Maximize2, Minimize2, RefreshCw } from "lucide-react";
@@ -1246,6 +1247,10 @@ function PreviousDaySummary({
 
 export function InjectionBoardPage() {
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+  // The wall display has one passive default. Existing desktop history tools
+  // remain directly addressable without introducing controls on the kiosk.
+  const isDetailView = searchParams.get("view") === "details";
   const [summaryPartNo, setSummaryPartNo] = useState<string | null>(null);
   const [language, setLanguage] = useStoredLanguage();
   const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
@@ -1315,6 +1320,7 @@ export function InjectionBoardPage() {
   const previousPlanQuery = useQuery({
     queryKey: ["production-plan-summary", previousBusinessDate, "injection-board-history"],
     queryFn: () => getProductionPlanSummary(previousBusinessDate),
+    enabled: isDetailView,
     retry: 1,
     staleTime: 30 * 60_000,
     refetchOnWindowFocus: false,
@@ -1322,6 +1328,7 @@ export function InjectionBoardPage() {
   const previousStatusQuery = useQuery({
     queryKey: ["production-status", previousBusinessDate, "injection-board-history"],
     queryFn: () => getProductionStatus(previousBusinessDate, { skipAuth: true }),
+    enabled: isDetailView,
     retry: 1,
     staleTime: 30 * 60_000,
     refetchOnWindowFocus: false,
@@ -1329,6 +1336,7 @@ export function InjectionBoardPage() {
   const previousMesQuery = useQuery({
     queryKey: ["mes", "injection-board-history", previousBusinessDate],
     queryFn: () => getInjectionBoardMatrix(previousBusinessDate),
+    enabled: isDetailView,
     retry: 1,
     staleTime: 30 * 60_000,
     refetchOnWindowFocus: false,
@@ -1372,13 +1380,14 @@ export function InjectionBoardPage() {
   );
   const visiblePartKey = JSON.stringify([...new Set(machines.flatMap(machine => machine.activePartNumbers))].sort());
   useEffect(() => {
+    if (!isDetailView) return;
     let cancelled = false;
     const warm = () => prefetchBoardParts(JSON.parse(visiblePartKey) as string[],
       part => queryClient.prefetchQuery(boardPartQueryOptions(part, businessDate)), () => cancelled);
     void warm();
     const timer = window.setInterval(() => { if (!document.hidden) void warm(); }, BOARD_PART_STALE_MS);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [businessDate, queryClient, visiblePartKey]);
+  }, [businessDate, isDetailView, queryClient, visiblePartKey]);
   const { plannedRunningCount, unplannedRunningCount, totalRunningCount, idleMachineCount, staleMachineCount } = summarizeBoardAvailability(machines);
   const staleMachineLabels = machines.filter((machine) => machine.tone === "stale")
     .map((machine) => `${machine.machineNumber}${language === "ko" ? "호기" : "号机"}`).join(", ");
@@ -1474,6 +1483,18 @@ export function InjectionBoardPage() {
     void planQuery.refetch();
     void statusQuery.refetch();
     void mesQuery.refetch();
+  }
+
+  if (!isDetailView) {
+    return <InjectionKioskBoard
+      machines={machines}
+      businessDate={businessDate}
+      latestMesTime={latestMesTime}
+      refreshedAt={refreshedAt}
+      language={language}
+      isLoading={showBlockingLoading}
+      error={isError || isWaitingForNewDay}
+    />;
   }
 
   return (

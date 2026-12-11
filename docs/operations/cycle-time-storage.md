@@ -34,3 +34,9 @@ Apply the nullable counter timing fields before deploying the two minute collect
 The board profile of the production matrix includes versioned C/T estimates for the latest hour inside the production day. The board shows unavailable when the server returns an empty estimate. Historical C/T uses the same interval rules and aggregates the eligible seconds and shots.
 
 The collector replays at most one closed production day per run out of the last six. Existing archive revisions are retained when detailed observation coverage has fallen. Versioned overview and part histories refresh after the archive replay. For a specific date outside the automatic window, verify the source coverage before using the existing archive command. The database cannot recover an original measurement timestamp that was never stored.
+
+## Passive injection kiosk
+
+`/boards/injection` is the passive default display: production cards, preparation/waiting and inferred-stop rows, a minimal no-plan strip, and an attention lane. It has no on-screen controls or rotating pages. Completed production and unavailable observations have their own sections. Unplanned observed running stays in production and attention; stale collection never becomes an idle/no-plan assertion. A plan without shots is explicitly labeled waiting, not confirmed physical setup. The existing stored language selects Korean or Chinese.
+
+The desktop history and inspection controls remain at `/boards/injection?view=details`. The passive default does not prefetch the hidden previous-day or part-detail endpoints. Both views use the same calculation and minute refresh contract.
