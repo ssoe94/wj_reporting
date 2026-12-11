@@ -9,9 +9,12 @@ import requests
 import pytz
 import logging
 from bisect import bisect_right
+from collections import defaultdict
+from types import SimpleNamespace
 from typing import Any, List, Dict, Optional, Callable, Tuple
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as datetime_timezone
 from django.core.cache import cache
+from django.utils import timezone
 from django.db import connection, transaction
 from django.db.models import Q, Subquery
 from django.db.models.functions import TruncHour
@@ -194,6 +197,17 @@ class MESResourceService:
 
             print(f"MES API error for device {device_code}: {msg}")
             raise
+
+    @staticmethod
+    def _capacity_snapshot_fields(machine_name, measurement, collected_at):
+        source_ms, value = measurement
+        counter = adjust_monitoring_capacity(machine_name, value)
+        return {
+            'capacity': counter,
+            'capacity_source_value': counter,
+            'capacity_source_timestamp': datetime.fromtimestamp(source_ms / 1000, tz=datetime_timezone.utc),
+            'capacity_collected_at': collected_at,
+        }
 
     def _parse_raw_records(self, data_list: List[Dict]) -> tuple[list, list, list]:
         """Helper to parse raw MES records into production, temperature, and power lists."""
@@ -679,17 +693,16 @@ class MESResourceService:
 
                     prod_records, temp_records, power_records = self._parse_raw_records(data_list)
 
-                    def pick_closest(records: list[tuple[int, float]]) -> Optional[float]:
+                    def pick_closest(records: list[tuple[int, float]]) -> Optional[tuple[int, float]]:
                         if not records:
                             return None
-                        ts, val = min(
+                        return min(
                             records,
                             key=lambda item: (
                                 abs(item[0] - target_ts_ms),
                                 0 if item[0] >= target_ts_ms else 1
                             )
                         )
-                        return val
 
                     latest_capacity = pick_closest(prod_records)
                     latest_oil_temp = pick_closest(temp_records)
@@ -697,11 +710,11 @@ class MESResourceService:
 
                     defaults = {'machine_name': f'{machine_num}호기'}
                     if latest_capacity is not None:
-                        defaults['capacity'] = adjust_monitoring_capacity(f'{machine_num}호기', latest_capacity)
+                        defaults.update(self._capacity_snapshot_fields(defaults['machine_name'], latest_capacity, timezone.now()))
                     if latest_oil_temp is not None:
-                        defaults['oil_temperature'] = latest_oil_temp
+                        defaults['oil_temperature'] = latest_oil_temp[1]
                     if latest_power is not None:
-                        defaults['power_kwh'] = latest_power
+                        defaults['power_kwh'] = latest_power[1]
 
                     if len(defaults) == 1:
                         continue
@@ -781,12 +794,19 @@ class MESResourceService:
         latest_capacity = dict.fromkeys(machine_names)
 
         telemetry_fields = ('oil_temperature', 'power_kwh') if include_telemetry else ()
+        cycle_fields = ('capacity_source_timestamp', 'capacity_source_value') if not include_telemetry else ()
+        cycle_samples = defaultdict(lambda: defaultdict(list))
+        cycle_end = min(reference_time or latest_time, generated_at)
+        business_boundary = cycle_end - timedelta(microseconds=1) if reference_time else cycle_end
+        cycle_day_start = (business_boundary - timedelta(hours=8)).replace(hour=8, minute=0, second=0, microsecond=0)
+        cycle_start = max(cycle_day_start, cycle_end - timedelta(hours=1))
+        cycle_seed = cycle_start - timedelta(minutes=10)
         db_records = InjectionMonitoringRecord.objects.filter(
             machine_name__in=machine_names,
             timestamp__gte=start_of_first_slot,
             timestamp__lt=end_of_last_slot,
         ).values_list(
-            'machine_name', 'device_code', 'timestamp', 'capacity', *telemetry_fields,
+            'machine_name', 'device_code', 'timestamp', 'capacity', *telemetry_fields, *cycle_fields,
         ).order_by('machine_name', 'timestamp', 'pk')
         # Keep ordered counter samples and only the final telemetry sample in each slot.
         for machine_name, device_code, timestamp_at, capacity, *telemetry in db_records.iterator(chunk_size=512):
@@ -796,6 +816,12 @@ class MESResourceService:
             if include_telemetry:
                 temperature, power = telemetry
                 telemetry_by_slot[machine_name][slot_index] = (device_code, temperature, power)
+            elif cycle_seed <= timestamp_at <= cycle_end:
+                source_stamp, source_value = telemetry
+                cycle_samples[machine_name][device_code].append(SimpleNamespace(
+                    timestamp=timestamp_at, capacity=capacity,
+                    capacity_source_timestamp=source_stamp, capacity_source_value=source_value,
+                ))
             if capacity is not None and capacity >= 0:
                 capacity_by_slot[machine_name].setdefault(slot_index, []).append((device_code, capacity))
                 sample_count[machine_name] += 1
@@ -939,6 +965,18 @@ class MESResourceService:
             observed_device_matrix=capacity_observed_device_matrix,
         )
 
+        cycle_times = {}
+        if not include_telemetry:
+            from .cycle_time_history import recent_cycle_estimate
+            for machine_num, machine_name in zip(machine_numbers, machine_names):
+                sources = [records for records in cycle_samples[machine_name].values()
+                           if any(row.capacity is not None and row.capacity >= 0 for row in records)]
+                records = sources[0] if len(sources) == 1 else []
+                result = recent_cycle_estimate(records, cycle_start, cycle_end)
+                if len(sources) > 1:
+                    result['warnings'].append('ambiguous_device_mapping')
+                cycle_times[str(machine_num)] = result
+
         return {
             'timestamp': now.isoformat(),
             'generated_at': generated_at.isoformat(),
@@ -974,6 +1012,7 @@ class MESResourceService:
                 'power_kwh_matrix': power_matrix,
                 'power_usage_matrix': power_usage_matrix,
             } if include_telemetry else {}),
+            **({'cycle_time_estimates': cycle_times} if not include_telemetry else {}),
             'mes_source': True
         }
 
@@ -1026,17 +1065,16 @@ class MESResourceService:
                 prod_records, temp_records, power_records = self._parse_raw_records(data_list)
                 logger.info(f"Machine {machine_num}: Parsed {len(prod_records)} production records, {len(temp_records)} temperature records, and {len(power_records)} power records")
 
-                def pick_closest(records: list[tuple[int, float]]) -> Optional[float]:
+                def pick_closest(records: list[tuple[int, float]]) -> Optional[tuple[int, float]]:
                     if not records:
                         return None
-                    ts, val = min(
+                    return min(
                         records,
                         key=lambda item: (
                             abs(item[0] - target_ts_ms),
                             0 if item[0] >= target_ts_ms else 1
                         )
                     )
-                    return val
 
                 latest_capacity = pick_closest(prod_records)
                 latest_oil_temp = pick_closest(temp_records)
@@ -1048,11 +1086,11 @@ class MESResourceService:
 
                 defaults = {'machine_name': machine_name}
                 if latest_capacity is not None:
-                    defaults['capacity'] = adjust_monitoring_capacity(machine_name, latest_capacity)
+                    defaults.update(self._capacity_snapshot_fields(machine_name, latest_capacity, timezone.now()))
                 if latest_oil_temp is not None:
-                    defaults['oil_temperature'] = latest_oil_temp
+                    defaults['oil_temperature'] = latest_oil_temp[1]
                 if latest_power is not None:
-                    defaults['power_kwh'] = latest_power
+                    defaults['power_kwh'] = latest_power[1]
 
                 InjectionMonitoringRecord.objects.update_or_create(
                     device_code=device_code,

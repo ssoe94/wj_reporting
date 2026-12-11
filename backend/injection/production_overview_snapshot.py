@@ -10,7 +10,8 @@ from production.models import ProductionPlan
 from .models import (InjectionProductionDay, InjectionProductionMachineDay, InjectionProductionPartDay,
                      InjectionProductionPartHistory)
 from .production_overview import VERSION, calculate_day
-from .production_overview_constants import BASELINE_TRANSITION_VERSION, HISTORY_VERSION
+from .production_overview_constants import HISTORY_VERSION
+from .cycle_time_history import RECENT_REPLAY_DAYS, refresh_recent_cycle_archive
 from .production_overview_identity import normalize_history_part_no
 
 logger = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ def refresh_day(day, *, now=None, force=False):
             for row in InjectionProductionPartDay.objects.filter(machine_day__day=existing):
                 # Replace legacy registry values only during this transition.
                 # Chosen recent-20 baselines (including insufficient/null) stay frozen.
-                reset_legacy = (VERSION == BASELINE_TRANSITION_VERSION and existing.calc_version != VERSION
+                reset_legacy = (existing.calc_version in ('injection-overview-v1', 'injection-overview-v2')
                                 and row.standard_source != 'part_recent_20')
                 if not reset_legacy:
                     standards[row.plan_id_snapshot] = {name: getattr(row, name) for name in (
@@ -80,8 +81,15 @@ def refresh_due_days(*, now=None):
     saved = {d.business_date: d for d in InjectionProductionDay.objects.filter(
         business_date__range=(latest - timedelta(days=2), latest))}
     results = []
-    for offset in range(3):
-        day = latest - timedelta(days=offset)
+    # Older closed dates are due once when their stored formula changes.
+    older = InjectionProductionDay.objects.filter(
+        business_date__gte=latest - timedelta(days=RECENT_REPLAY_DAYS - 1),
+        business_date__lt=latest - timedelta(days=2),
+    ).exclude(calc_version=VERSION).order_by('business_date').first()
+    days = [latest - timedelta(days=offset) for offset in range(3)]
+    if older:
+        days.append(older.business_date)
+    for day in days:
         previous = saved.get(day)
         if previous and previous.calc_version == VERSION and previous.refreshed_at.astimezone(SHANGHAI_TZ).date() == local.date():
             continue
@@ -96,6 +104,15 @@ def refresh_due_days(*, now=None):
 
 def run_after_collection(*, now=None):
     """Snapshot failure is independent from the collector's success status."""
+    try:
+        replay = refresh_recent_cycle_archive(now=now)
+        if replay and (replay['created'] or replay['revised']):
+            logger.info('Recalculated injection C/T archive: %s', replay)
+            # Build the dependent day/part snapshots after the bounded replay.
+            return []
+    except Exception:
+        logger.exception('C/T replay deferred; live snapshot is saved.')
+        return None
     try:
         from .production_overview_history import refresh_part_histories
         histories = refresh_part_histories(now=now)

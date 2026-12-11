@@ -3,12 +3,12 @@ from datetime import timedelta
 
 from django.core.cache import cache
 
-from .cycle_time_history import read_cycle_time_history, normalized_part
+from .cycle_time_history import VERSION, read_cycle_time_history, normalized_part, supported_cycle_time
 
 
 def read_board_part_summary(part_no, end):
     start = end - timedelta(days=29)
-    key = f'board-part-summaries-v2:{end}'
+    key = f'board-part-summaries-v2:{VERSION}:{end}'
     summaries = cache.get(key)
     if summaries is None:
         history = read_cycle_time_history(start, end, hourly_details=False)
@@ -21,7 +21,7 @@ def read_board_part_summary(part_no, end):
                 daily = groups.setdefault(name, {})
                 group = daily.setdefault(row['business_date'], {'seconds': 0, 'shots': 0, 'machines': set()})
                 group['machines'].add(row['machine_number'])
-                if part['cycle_time_seconds'] is not None and part['shot_count'] > 0:
+                if part['shot_count'] > 0:
                     group['seconds'] += part['positive_interval_seconds']
                     group['shots'] += part['shot_count']
         summaries = {}
@@ -33,9 +33,9 @@ def read_board_part_summary(part_no, end):
                 seconds += group['seconds']
                 shots += group['shots']
                 days.append({'business_date': day,
-                             'cycle_time_seconds': round(group['seconds'] / group['shots'], 1) if group['shots'] else None,
+                             'cycle_time_seconds': round(value, 1) if (value := supported_cycle_time(group['seconds'], group['shots'])) is not None else None,
                              'machine_numbers': sorted(group['machines'])})
-            summaries[name] = {'cycle_time_seconds': round(seconds / shots, 2) if shots else None, 'daily': days}
+            summaries[name] = {'cycle_time_seconds': supported_cycle_time(seconds, shots), 'daily': days}
         cache.set(key, summaries, 300)
     empty = {'cycle_time_seconds': None, 'daily': [
         {'business_date': (start + timedelta(days=offset)).isoformat(), 'cycle_time_seconds': None, 'machine_numbers': []}

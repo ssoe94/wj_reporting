@@ -16,6 +16,18 @@ export type InjectionMachineInfo = {
   display_name: string;
 };
 
+export type InjectionCycleEstimate = {
+  cycle_time_seconds: number | null;
+  accepted_shots: number;
+  excluded_shots: number;
+  version: string;
+  window_start: string;
+  window_end: string;
+  latest_evidence_at: string | null;
+  timestamp_basis: string[];
+  warnings: string[];
+};
+
 export type InjectionProductionMatrix = {
   timestamp: string;
   time_slots: TimeSlot[];
@@ -47,6 +59,7 @@ export type InjectionProductionMatrix = {
     observed_slot_count: number;
     total_slot_count: number;
   }>;
+  cycle_time_estimates?: Record<string, InjectionCycleEstimate>;
   capacity_observed_matrix?: Record<string, boolean[]>;
   stored_rollup_policy?: string;
   warnings?: string[];
@@ -97,6 +110,7 @@ function normalizeInjectionProductionMatrix(data: Partial<InjectionProductionMat
     generated_at: data?.generated_at,
     machine_sources: data?.machine_sources,
     capacity_observed_matrix: data?.capacity_observed_matrix,
+    cycle_time_estimates: data?.cycle_time_estimates,
     stored_rollup_policy: data?.stored_rollup_policy,
     warnings: data?.warnings,
   };

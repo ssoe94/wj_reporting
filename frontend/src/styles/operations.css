@@ -8956,8 +8956,11 @@ select {
 
 .injection-board {
   --board-bg: #eef3f6;
+  --board-metric-surface: #f4f8fa;
+  --board-metric-line: #dce6ec;
+  --board-ct-ink: #0a506d;
   --board-ink: #102a3d;
-  --board-muted: #647786;
+  --board-muted: #4e6674;
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
   display: grid;
@@ -9042,13 +9045,6 @@ select {
   display: grid;
   min-width: 0;
   gap: 1px;
-}
-
-.injection-board__heading > span {
-  color: #31739e;
-  font-size: 0.64rem;
-  font-weight: 800;
-  letter-spacing: 0.12em;
 }
 
 .injection-board__title h1 {
@@ -9234,19 +9230,6 @@ select {
   align-items: center;
   gap: 10px;
   min-width: 0;
-}
-
-.injection-board-summary header > div > span {
-  display: grid;
-  width: 28px;
-  height: 28px;
-  flex: 0 0 auto;
-  place-items: center;
-  border: 1px solid rgba(255, 255, 255, 0.48);
-  border-radius: 50%;
-  color: #ffffff;
-  font-size: 0.72rem;
-  font-weight: 900;
 }
 
 .injection-board-summary header > div > strong {
@@ -9651,9 +9634,9 @@ select {
   font-weight: 900;
 }
 
-.injection-board-card--running .injection-board-card__header em { background: #008449; color: #ffffff; }
+.injection-board-card--running .injection-board-card__header em { background: #006f40; color: #ffffff; }
 .injection-board-card--warning .injection-board-card__header em,
-.injection-board-card--transition_review .injection-board-card__header em { background: #c47e00; color: #ffffff; }
+.injection-board-card--transition_review .injection-board-card__header em { background: #875800; color: #ffffff; }
 .injection-board-card--stopped .injection-board-card__header em,
 .injection-board-card--production_stopped .injection-board-card__header em,
 .injection-board-card--shot_issue .injection-board-card__header em { background: #c43324; color: #ffffff; }
@@ -9737,19 +9720,25 @@ select {
 .injection-board-card__metrics {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-  align-content: center;
+  gap: 0;
+  align-content: stretch;
+  min-width: 0;
+  border: 1px solid var(--board-metric-line);
+  border-radius: 7px;
+  background: var(--board-metric-surface);
 }
 
 .injection-board-card__metrics > div {
   display: grid;
   align-content: center;
-  justify-items: center;
+  justify-items: start;
   min-width: 0;
-  padding: 4px 7px;
-  border: 1px solid #dfe6ea;
-  background: rgba(255, 255, 255, 0.72);
-  text-align: center;
+  padding: 4px 8px;
+  text-align: start;
+}
+
+.injection-board-card__metrics > div + div {
+  border-inline-start: 1px solid var(--board-metric-line);
 }
 
 .injection-board-card__metrics strong {
@@ -9757,7 +9746,12 @@ select {
   margin-top: 2px;
   font-size: 1.4rem;
   line-height: 1;
-  text-align: center;
+  text-align: start;
+  font-variant-numeric: tabular-nums;
+}
+
+.injection-board-card__metric--ct > strong {
+  color: var(--board-ct-ink);
 }
 
 .injection-board-card__metrics strong.injection-board-card__ct-range {
@@ -9805,25 +9799,28 @@ select {
   border-top: 1px solid #e2e8eb;
 }
 
-.injection-board__stale-banner,
-.injection-board__error {
-  position: fixed;
-  z-index: 5;
-  right: 16px;
-  top: 88px;
-  max-width: 620px;
-  padding: 9px 14px;
-  border: 1px solid #dc8d77;
-  border-radius: 6px;
-  background: #fff0eb;
-  color: #9e351e;
-  box-shadow: 0 6px 18px rgba(47, 27, 20, 0.14);
-  font-size: 0.76rem;
-  font-weight: 800;
+.injection-board--with-notices {
+  grid-template-rows: auto auto minmax(0, 1fr);
 }
 
+.injection-board__notices {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  margin: 5px 8px 0;
+}
+
+.injection-board__stale-banner,
 .injection-board__error {
-  top: 130px;
+  padding: 4px 9px;
+  border: 1px solid #d9a291;
+  border-radius: 5px;
+  background: #fff0eb;
+  color: #82301e;
+  font-size: 0.75rem;
+  font-weight: 700;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
 }
 
 .injection-board__loading {
@@ -10380,12 +10377,6 @@ select {
     gap: 6px;
   }
 
-  .injection-board-summary header > div > span {
-    width: 23px;
-    height: 23px;
-    font-size: 0.61rem;
-  }
-
   .injection-board-summary header > div > strong {
     font-size: 0.95rem;
   }
@@ -10500,11 +10491,6 @@ select {
     line-height: 1.15;
   }
 
-  .injection-board-card__metrics {
-    gap: 5px;
-    align-content: stretch;
-  }
-
   .injection-board-card__metrics > div {
     align-content: center;
     overflow: hidden;
@@ -10543,18 +10529,6 @@ select {
   .injection-board-card footer strong {
     font-size: 0.65rem;
     white-space: nowrap;
-  }
-
-  .injection-board__stale-banner,
-  .injection-board__error {
-    right: 8px;
-    top: 68px;
-    padding: 6px 9px;
-    font-size: 0.65rem;
-  }
-
-  .injection-board__error {
-    top: 102px;
   }
 
   .injection-board__loading {
@@ -10716,10 +10690,6 @@ select {
     white-space: normal;
   }
 
-  .injection-board__heading > span {
-    font-size: 0.58rem;
-  }
-
   .injection-board__heading p {
     display: none;
   }
@@ -10848,12 +10818,6 @@ select {
     border-left-width: 8px;
   }
 
-  .injection-board-summary header > div > span {
-    width: 24px;
-    height: 24px;
-    font-size: 0.62rem;
-  }
-
   .injection-board-summary header > div > strong {
     font-size: 1.02rem;
     white-space: normal;
@@ -10968,11 +10932,6 @@ select {
     flex: 1 1 150px;
   }
 
-  .injection-board-card__metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 7px;
-  }
-
   .injection-board-card__metrics > div {
     min-height: 62px;
     padding: 8px 6px;
@@ -11005,15 +10964,6 @@ select {
   .injection-board-card footer strong {
     font-size: 0.74rem;
     white-space: normal;
-  }
-
-  .injection-board__stale-banner,
-  .injection-board__error {
-    position: static;
-    max-width: none;
-    margin: 8px 10px 0;
-    padding: 8px 10px;
-    font-size: 0.7rem;
   }
 
   .injection-board__loading {
@@ -11064,7 +11014,6 @@ select {
   .injection-board__topbar { min-height: 112px; padding: 18px 26px; }
   .injection-board__mode-toggle { width: 78px; height: 68px; }
   .injection-board__mode-toggle svg { width: 38px; height: 38px; }
-  .injection-board__heading > span { font-size: 0.86rem; }
   .injection-board__heading p { font-size: 0.92rem; }
   .injection-board__title h1 { font-size: 2.7rem; }
   .injection-board__meta > div:not(.injection-board__language) { min-width: 126px; padding: 8px 14px; }
@@ -11077,7 +11026,6 @@ select {
   .injection-board__action { width: 68px; height: 68px; }
   .injection-board__grid { gap: 12px; padding: 12px; }
   .injection-board-summary { padding: 18px 20px; }
-  .injection-board-summary header > div > span { width: 38px; height: 38px; font-size: 0.9rem; }
   .injection-board-summary header > div > strong { font-size: 1.95rem; }
   .injection-board-summary header > em { font-size: 0.95rem; }
   .injection-board-summary__hero > strong { font-size: 4.35rem; }
@@ -13396,7 +13344,7 @@ select {
 .injection-board-card__metrics > .injection-board-card__metric small {
   display: flex;
   align-items: baseline;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 4px;
   max-width: 100%;
   margin-top: 4px;
@@ -13429,12 +13377,12 @@ select {
   --board-bar-h: 16px;
   --board-band-h: 23px;
   --board-band-fs: 0.72rem;
-  --board-metric-value-size: 1.5rem;
+  --board-metric-value-size: 1.9rem;
   --board-metric-support-size: 0.75rem;
 }
 
 @media (max-width: 1700px), (max-height: 950px) {
-  .injection-board-card { --board-bar-h: 12px; --board-band-h: 21px; --board-band-fs: 0.66rem; --board-metric-value-size: 1.3rem; --board-metric-support-size: 0.7rem; }
+  .injection-board-card { --board-bar-h: 12px; --board-band-h: 21px; --board-band-fs: 0.66rem; --board-metric-value-size: 1.7rem; --board-metric-support-size: 0.7rem; }
 }
 
 @media (max-height: 760px) {
@@ -13442,7 +13390,7 @@ select {
 }
 
 @media (min-width: 2500px) and (min-height: 1350px) {
-  .injection-board-card { --board-bar-h: 24px; --board-band-h: 30px; --board-band-fs: 0.9rem; --board-metric-value-size: 1.7rem; --board-metric-support-size: 0.85rem; }
+  .injection-board-card { --board-bar-h: 24px; --board-band-h: 30px; --board-band-fs: 0.9rem; --board-metric-value-size: 2.45rem; --board-metric-support-size: 1rem; }
 }
 
 @media (min-width: 761px) {
@@ -13550,7 +13498,6 @@ select {
 .injection-board-card__metric-head .injection-board-card__metric-link {
   width: 20px;
   height: 20px;
-  margin-right: -4px;
 }
 
 /* Card frame: hairline border, soft depth, rounded corners. The state shows in the
@@ -13627,13 +13574,9 @@ select {
 }
 
 .injection-board__title h1 {
-  font-weight: 700;
-  letter-spacing: -0.015em;
+  font-weight: 800;
+  letter-spacing: -0.02em;
   line-height: 1.1;
-}
-
-.injection-board__heading > span {
-  letter-spacing: 0.14em;
 }
 
 @media (max-width: 1700px), (max-height: 950px) {
@@ -13803,7 +13746,7 @@ select {
   }
 
   .injection-board-card__metric .injection-board-card__metric-head {
-    min-height: 14px;
+    min-height: 16px;
   }
 
   .injection-board-card__metric .injection-board-card__metric-label,
@@ -13834,7 +13777,8 @@ select {
     font-size: 1rem;
   }
 
-  .injection-board-card__metrics > .injection-board-card__metric small {
+  .injection-board-card__metrics > .injection-board-card__metric small,
+  .injection-board-card__metric--ct::after {
     margin-top: 0;
     font-size: var(--board-metric-support-size);
     line-height: 1.05;
@@ -13855,12 +13799,12 @@ select {
     }
 
     .injection-board-card__metric .injection-board-card__metric-head {
-      min-height: clamp(9px, 20cqh, 16px);
+      min-height: 16px;
     }
 
     .injection-board-card__metric .injection-board-card__metric-label,
     .injection-board-card__metric .injection-board-card__pace {
-      font-size: clamp(0.6rem, 14cqh, 0.65rem);
+      font-size: clamp(0.65rem, 19cqh, 0.78rem);
     }
 
     .injection-board-card__metric .injection-board-card__metric-link {
@@ -13874,15 +13818,16 @@ select {
     }
 
     .injection-board-card__metrics > .injection-board-card__metric strong {
-      font-size: clamp(1.05rem, 38cqh, var(--board-metric-value-size));
+      font-size: clamp(1.2rem, 43cqh, var(--board-metric-value-size));
     }
 
     .injection-board-card__metrics > .injection-board-card__metric strong.injection-board-card__ct-range {
       font-size: clamp(0.85rem, 28cqh, 1rem);
     }
 
-    .injection-board-card__metrics > .injection-board-card__metric small {
-      font-size: clamp(0.6rem, 20cqh, var(--board-metric-support-size));
+    .injection-board-card__metrics > .injection-board-card__metric small,
+    .injection-board-card__metric--ct::after {
+      font-size: clamp(0.65rem, 20cqh, var(--board-metric-support-size));
     }
   }
 }
@@ -13901,6 +13846,87 @@ select {
 
 .injection-board-card .injection-board-card__part button {
   line-height: inherit;
+}
+
+/* Live board hierarchy is set here after the kiosk feature fallbacks. */
+.injection-board-summary__metrics > span {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+.injection-board-summary__metrics > span + span {
+  border-inline-start: 1px solid rgba(255, 255, 255, 0.35);
+}
+
+.injection-board-card .injection-board-card__header strong {
+  font-size: clamp(1.18rem, 1.6vw, 1.75rem);
+  font-weight: 900;
+}
+
+.injection-board-card .injection-board-card__header em {
+  font-size: clamp(0.69rem, 0.85vw, 0.9rem);
+}
+
+.injection-board-card__metrics > .injection-board-card__metric {
+  padding-inline: 7px;
+}
+
+.injection-board-card__metric--ct::after {
+  content: "";
+  height: 1.05em;
+}
+
+.injection-board-card--stale .injection-board-card__metric--ct > strong,
+.injection-board-card--idle .injection-board-card__metric--ct > strong {
+  color: var(--board-muted);
+}
+
+@media (max-width: 760px) {
+  .injection-board--with-notices { grid-template-rows: auto auto auto; }
+  .injection-board__notices { margin-inline: 10px; }
+  .injection-board-card {
+    min-height: 188px;
+    grid-template-rows: auto auto auto 12px auto;
+    gap: 5px;
+    padding: 8px 12px;
+  }
+
+  .injection-board-card .injection-board-card__header strong { font-size: 1.5rem; }
+  .injection-board-card .injection-board-card__header em { font-size: 0.8rem; }
+  .injection-board-card .injection-board-card__timeline { height: 12px; }
+  .injection-board-card .injection-board-card__metrics > .injection-board-card__metric {
+    min-height: 66px;
+    padding: 4px 9px;
+  }
+
+  .injection-board-card__metric .injection-board-card__metric-label { font-size: 0.76rem; }
+  .injection-board-card__metrics strong { font-size: 1.65rem; }
+  .injection-board-card__metrics > .injection-board-card__metric small,
+  .injection-board-card__metric--ct::after {
+    margin-top: 2px;
+    font-size: 0.76rem;
+    line-height: 1.05;
+  }
+  .injection-board-card__metric .injection-board-card__metric-head { min-height: 24px; }
+  .injection-board-card__metric-head .injection-board-card__metric-link {
+    position: relative;
+    width: 28px;
+    height: 24px;
+    margin: 0;
+  }
+
+  .injection-board-card__metric-head .injection-board-card__metric-link::after {
+    position: absolute;
+    inset: -8px -7px;
+    content: "";
+  }
+}
+
+@media (min-width: 2500px) and (min-height: 1350px) {
+  .injection-board-card .injection-board-card__header strong { font-size: 2.2rem; }
+  .injection-board-card .injection-board-card__header em { font-size: 1.05rem; }
+  .injection-board-card__metrics > .injection-board-card__metric { padding-inline: 12px; }
 }
 
 /* Supporting observations stay in the on-demand machine history dialog. */

@@ -1,8 +1,8 @@
 """Versioned, durable C/T estimates from observed MES counter intervals.
 
-C/T is positive observed elapsed seconds / accepted shots, never wall-clock
-hour / shots. A gap, counter correction/reset or compressed hourly counter
-cannot establish active cycle time. No external requests are made here.
+C/T uses observed counter windows, including short flat samples bracketed by
+increases, never wall-clock hour / shots. Missing samples, long stops and
+counter resets/corrections cannot establish active time.
 """
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta
@@ -11,9 +11,11 @@ from itertools import groupby
 import json
 import math
 import re
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from django.db import connection, transaction
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
 from production.cavity import build_cavity_plan_groups, default_cavity_meta, get_cavity_meta_map
@@ -23,11 +25,111 @@ from .cycle_time_codec import pack, unpack
 from .models import InjectionCycleTimeBucket, InjectionCycleTimeRevision, InjectionMonitoringRecord
 
 TZ = ZoneInfo('Asia/Shanghai')
-VERSION = 'observed-positive-intervals-v1'
+VERSION = 'observed-counter-windows-v3'
 MAX_INTERVAL_SECONDS = 300
+MIN_CYCLE_SHOTS = 3
 MAX_RANGE_DAYS = 366
 ARCHIVE_DELAY_MINUTES = 5
+RECENT_REPLAY_DAYS = 6
 ARCHIVE_LOCK_KEY = 2026091601
+
+
+class CycleWindow(NamedTuple):
+    start: datetime
+    end: datetime
+    shots: float
+    seconds: float
+    reason: str | None
+    source_start: datetime | None
+    source_end: datetime | None
+
+
+def capacity_source_time(record):
+    stamp = getattr(record, 'capacity_source_timestamp', None)
+    if stamp is not None and getattr(record, 'capacity_source_value', None) == record.capacity:
+        return stamp.astimezone(TZ)
+    return None
+
+
+def supported_cycle_time(seconds, shots):
+    if seconds is not None and seconds > 0 and shots is not None and shots >= MIN_CYCLE_SHOTS - 1e-6:
+        return round(seconds / shots, 2)
+    return None
+
+
+def _cycle_windows(records):
+    """Yield C/T evidence on nominal slots, measuring elapsed time on one clock."""
+    anchor = None
+    for previous, current in zip(records, records[1:]):
+        start, end = previous.timestamp.astimezone(TZ), current.timestamp.astimezone(TZ)
+        nominal_seconds = (end - start).total_seconds()
+        if not (_finite(previous.capacity) and _finite(current.capacity)) or nominal_seconds <= 0:
+            anchor = None
+            continue
+        delta = calculate_counter_increment(previous.capacity, current.capacity)
+        source_start, source_end = capacity_source_time(previous), capacity_source_time(current)
+        if nominal_seconds > MAX_INTERVAL_SECONDS or current.capacity < previous.capacity:
+            anchor = None
+            yield CycleWindow(start, end, delta, 0, 'raw_interval_excluded', source_start, source_end)
+            continue
+        error = None
+        if (source_start is None) != (source_end is None):
+            error = 'mixed_counter_clock'
+        elif source_start is not None:
+            observed_seconds = (source_end - source_start).total_seconds()
+            if observed_seconds == 0 and not delta:
+                # A repeated copy of the same reading adds no measurement time.
+                continue
+            if not 0 < observed_seconds <= MAX_INTERVAL_SECONDS:
+                error = 'invalid_counter_clock'
+        if error:
+            anchor = None
+            if delta:
+                yield CycleWindow(start, end, delta, 0, error, source_start, source_end)
+            continue
+        if anchor is None:
+            anchor = (start, source_start, False)
+        if not delta:
+            continue
+        anchor_slot, anchor_source, confirmed_increase = anchor
+        anchor_span = ((source_end or end) - (anchor_source or anchor_slot)).total_seconds()
+        if anchor_span > MAX_INTERVAL_SECONDS:
+            yield CycleWindow(start, end, delta, 0, 'uncertain_counter_resume', source_start, source_end)
+        else:
+            if confirmed_increase and (end - anchor_slot).total_seconds() <= 2 * MAX_INTERVAL_SECONDS:
+                start, source_start = anchor_slot, anchor_source
+            seconds = ((source_end or end) - (source_start or start)).total_seconds()
+            yield CycleWindow(start, end, delta, seconds, None, source_start, source_end)
+        anchor = (end, source_end, True)
+
+
+def recent_cycle_estimate(records, start, end):
+    usable = defaultdict(float)
+    excluded = defaultdict(float)
+    warnings, clock_basis = set(), set()
+    latest_source = None
+    for window in _cycle_windows(records):
+        span = (min(end, window.end) - max(start, window.start)).total_seconds()
+        if span <= 0:
+            continue
+        fraction = span / (window.end - window.start).total_seconds()
+        if window.reason:
+            excluded[window.reason] += window.shots * fraction
+        else:
+            usable['seconds'] += window.seconds * fraction
+            usable['shots'] += window.shots * fraction
+            clock_basis.add('mes_measurement' if window.source_end else 'nominal_snapshot')
+            latest_source = window.source_end or window.end
+    cycle = supported_cycle_time(usable['seconds'], usable['shots'])
+    if cycle is None:
+        warnings.add('insufficient_cycle_samples')
+    return {
+        'cycle_time_seconds': cycle, 'accepted_shots': round(usable['shots'], 6),
+        'excluded_shots': round(sum(excluded.values()), 6), 'version': VERSION,
+        'window_start': start.isoformat(), 'window_end': end.isoformat(),
+        'latest_evidence_at': latest_source.isoformat() if latest_source else None,
+        'timestamp_basis': sorted(clock_basis), 'warnings': sorted(warnings | excluded.keys()),
+    }
 
 
 def business_date_at(value):
@@ -71,9 +173,13 @@ SUM_FIELDS = ('positive_interval_seconds', 'shot_count', 'observed_seconds', 'ex
 
 
 def _finish_metrics(row):
-    row['cycle_time_seconds'] = round(row['positive_interval_seconds'] / row['shot_count'], 2) if row['shot_count'] > 0 else None
+    row['cycle_time_seconds'] = supported_cycle_time(row['positive_interval_seconds'], row['shot_count'])
     row['coverage_percent'] = round(min(100.0, 100 * row['observed_seconds'] / row['expected_seconds']), 1) if row['expected_seconds'] > 0 else None
     warnings = set(row.get('warnings', []))
+    if 0 < row['shot_count'] < MIN_CYCLE_SHOTS - 1e-6:
+        warnings.add('insufficient_cycle_samples')
+    else:
+        warnings.discard('insufficient_cycle_samples')
     if row['gap_count']:
         warnings.add('observation_gap')
     if row['reset_count']:
@@ -179,7 +285,6 @@ def _build_device_day(day, device, number, records, plans, executions, now):
         cursor += timedelta(hours=1)
     cavity_map = {row['part_no']: row.get('cavity') or default_cavity_meta(row['part_no']) for row in plans}
     groups = build_cavity_plan_groups(plans, cavity_map)
-    ordinal = 0.0
     previous = None
     for record in records:
         stamp = record.timestamp.astimezone(TZ)
@@ -191,7 +296,15 @@ def _build_device_day(day, device, number, records, plans, executions, now):
             row['sample_count'] += 1
             row['source_sample_count'] += 1
             row['source_latest_at'] = stamp.isoformat()
-            row['source_records'].append([stamp.isoformat(), float(cap) if _finite(cap) else None])
+            source_stamp = capacity_source_time(record)
+            collected_at = getattr(record, 'capacity_collected_at', None)
+            row['source_records'].append([
+                stamp.isoformat(), float(cap) if _finite(cap) else None,
+                source_stamp.isoformat() if source_stamp else None,
+                collected_at.isoformat() if source_stamp and collected_at else None,
+            ])
+            if source_stamp:
+                row.setdefault('source_clock_evidence', []).append(row['source_records'][-1])
             if not _finite(cap):
                 row['invalid_sample_count'] += 1
         if previous is None or not _finite(cap) or not _finite(previous.capacity):
@@ -207,7 +320,6 @@ def _build_device_day(day, device, number, records, plans, executions, now):
             previous = record
             continue
         delta = calculate_counter_increment(previous.capacity, cap)
-        clipped_shots = delta * (interval_end - interval_start).total_seconds() / seconds
         valid = seconds <= MAX_INTERVAL_SECONDS and float(cap) >= float(previous.capacity)
         target = interval_start
         while target < interval_end:
@@ -221,23 +333,6 @@ def _build_device_day(day, device, number, records, plans, executions, now):
                 row.setdefault('interval_evidence', []).append([prior_stamp.isoformat(), float(previous.capacity), stamp.isoformat(), float(cap)])
                 if valid:
                     row['observed_seconds'] += span
-                    if delta > 0:
-                        accepted_shots = delta * span / seconds
-                        piece_ordinal = ordinal + delta * (target - interval_start).total_seconds() / seconds
-                        attribution = _attributions(target, stop, piece_ordinal, accepted_shots, plans, executions, groups)
-                        row['positive_interval_seconds'] += span
-                        row['shot_count'] += accepted_shots
-                        for entry, share in attribution:
-                            identity = _identity(entry)
-                            part = row['parts_map'].setdefault(identity, {**_new_metrics(), **entry})
-                            part['positive_interval_seconds'] += span * share
-                            part['shot_count'] += accepted_shots * share
-                            part['observed_seconds'] += span * share
-                            part['expected_seconds'] += span * share
-                            part['sample_count'] += 1
-                            part['warnings'] = (['plan_estimated'] if entry['attribution'] == 'plan_estimated' else [])
-                            if entry['attribution'] == 'unattributed':
-                                part['warnings'] = [entry.get('attribution_warning', 'unattributed')]
                 else:
                     row['excluded_shot_count'] += delta * span / seconds
                     if seconds > MAX_INTERVAL_SECONDS:
@@ -245,8 +340,51 @@ def _build_device_day(day, device, number, records, plans, executions, now):
                     if float(cap) < float(previous.capacity):
                         row['reset_count' if delta > 0 or float(cap) == 0 else 'correction_count'] += 1
             target = stop
-        ordinal += clipped_shots
         previous = record
+    ordinal = 0.0
+    for window_start, window_end, delta, measured_seconds, reason, source_start, source_end in _cycle_windows(records):
+        interval_start, interval_end = max(start, window_start), min(window_end, elapsed_end)
+        if interval_start >= interval_end:
+            continue
+        seconds = (window_end - window_start).total_seconds()
+        clipped_shots = delta * (interval_end - interval_start).total_seconds() / seconds
+        target = interval_start
+        while reason != 'raw_interval_excluded' and target < interval_end:
+            bucket_start = target.replace(minute=0, second=0, microsecond=0)
+            stop = min(bucket_start + timedelta(hours=1), interval_end)
+            span = (stop - target).total_seconds()
+            row = by_hour[bucket_start]
+            # A later positive endpoint can complete a flat window in this hour.
+            # Include that dependency in the archived evidence and fingerprint.
+            row.setdefault('cycle_window_evidence', []).append([
+                window_start.isoformat(), window_end.isoformat(), delta, measured_seconds, reason,
+                source_start.isoformat() if source_start else None, source_end.isoformat() if source_end else None,
+            ])
+            row['source_latest_at'] = max(row.get('source_latest_at') or '', window_end.isoformat())
+            accepted_shots = delta * span / seconds
+            if reason:
+                row['excluded_shot_count'] += accepted_shots
+                row['warnings'].append(reason)
+                target = stop
+                continue
+            active_seconds = measured_seconds * span / seconds
+            piece_ordinal = ordinal + delta * (target - interval_start).total_seconds() / seconds
+            attribution = _attributions(target, stop, piece_ordinal, accepted_shots, plans, executions, groups)
+            row['positive_interval_seconds'] += active_seconds
+            row['shot_count'] += accepted_shots
+            for entry, share in attribution:
+                identity = _identity(entry)
+                part = row['parts_map'].setdefault(identity, {**_new_metrics(), **entry})
+                part['positive_interval_seconds'] += active_seconds * share
+                part['shot_count'] += accepted_shots * share
+                part['observed_seconds'] += span * share
+                part['expected_seconds'] += span * share
+                part['sample_count'] += 1
+                part['warnings'] = (['plan_estimated'] if entry['attribution'] == 'plan_estimated' else [])
+                if entry['attribution'] == 'unattributed':
+                    part['warnings'] = [entry.get('attribution_warning', 'unattributed')]
+            target = stop
+        ordinal += clipped_shots
     output = []
     for row in by_hour.values():
         _finish_metrics(row)
@@ -256,7 +394,8 @@ def _build_device_day(day, device, number, records, plans, executions, now):
             _finish_metrics(part)
             part['coverage_percent'] = None
         row['parts'] = sorted(row.pop('parts_map').values(), key=_identity)
-        row['source_fingerprint'] = digest({'records': row.pop('source_records'), 'intervals': row.get('interval_evidence', [])})
+        row['source_fingerprint'] = digest({'records': row.pop('source_records'), 'intervals': row.get('interval_evidence', []),
+                                            'cycle_windows': row.get('cycle_window_evidence', [])})
         row['source_day_sample_count'] = sum(start <= item.timestamp < elapsed_end for item in records)
         row['calculation_version'] = VERSION
         row['preservation_status'] = 'archived'
@@ -291,7 +430,7 @@ def _archive_day(day, machine, now, counts, compact):
     start, end = business_start(day), business_start(day) + timedelta(days=1)
     # One day plus boundary neighbours. A remote old baseline cannot establish C/T.
     records = list(InjectionMonitoringRecord.objects.filter(
-        timestamp__gte=start - timedelta(seconds=MAX_INTERVAL_SECONDS),
+        timestamp__gte=start - timedelta(seconds=2 * MAX_INTERVAL_SECONDS),
         timestamp__lte=min(end + timedelta(seconds=MAX_INTERVAL_SECONDS), now),
     ).order_by('device_code', 'timestamp', 'id'))
     existing = list(InjectionCycleTimeBucket.objects.select_for_update().filter(business_date=day))
@@ -356,7 +495,7 @@ def _archive_day(day, machine, now, counts, compact):
                 continue
             day_sample_count = payload.pop('source_day_sample_count')
             source_hash = digest(payload)
-            summary = {key: value for key, value in payload.items() if key not in ('source_plan_snapshots', 'source_execution_snapshots', 'interval_evidence')}
+            summary = {key: value for key, value in payload.items() if key not in ('source_plan_snapshots', 'source_execution_snapshots', 'interval_evidence', 'cycle_window_evidence', 'source_clock_evidence')}
             if old and old.source_hash == source_hash:
                 if old.source_day_sample_count < day_sample_count:
                     old.source_day_sample_count = day_sample_count
@@ -391,6 +530,26 @@ def archive_cycle_time_window(start_time, end_time):
                                     business_date_at(end_time + timedelta(seconds=MAX_INTERVAL_SECONDS) - timedelta(microseconds=1)))
 
 
+def refresh_recent_cycle_archive(*, now=None):
+    """Recalculate one closed day per collector run while detailed rows remain."""
+    now = now or timezone.now()
+    today = business_date_at(now)
+    oldest = today - timedelta(days=RECENT_REPLAY_DAYS)
+    matching_samples = InjectionMonitoringRecord.objects.filter(
+        device_code=OuterRef('device_code'), machine_name=OuterRef('machine_name'),
+        timestamp__gte=OuterRef('bucket_start'),
+        timestamp__lt=OuterRef('bucket_start') + timedelta(hours=1),
+    )
+    day = (InjectionCycleTimeBucket.objects.filter(
+        Exists(matching_samples), business_date__gte=oldest, business_date__lt=today,
+    ).exclude(calculation_version=VERSION).exclude(
+        source_preservation_note='archived_source_retained',
+    ).order_by('business_date').values_list('business_date', flat=True).first())
+    if day is None:
+        return None
+    return {'date': day.isoformat(), **archive_cycle_time_range(day, day, now=now)}
+
+
 def _public_hour(row, part_no=None):
     payload = row.summary
     parts = [part for part in payload.get('parts', []) if not part_no or part.get('part_no') == part_no]
@@ -401,8 +560,14 @@ def _public_hour(row, part_no=None):
     if part_no:
         for field in ('observed_seconds', 'expected_seconds', 'sample_count', 'coverage_percent'):
             metrics[field] = payload.get(field)
+    if not part_no:
+        metrics = _finish_metrics(metrics)
+    parts = [_finish_metrics(dict(part)) | {'coverage_percent': None} for part in parts]
     if row.source_preservation_note:
         metrics['warnings'] = sorted(set(metrics.get('warnings', [])) | {row.source_preservation_note})
+    if row.calculation_version != VERSION:
+        metrics['warnings'] = sorted(set(metrics.get('warnings', [])) | {'legacy_cycle_time_calculation'})
+        parts = [{**part, 'warnings': sorted(set(part.get('warnings', [])) | {'legacy_cycle_time_calculation'})} for part in parts]
     return {**metrics, **{key: payload[key] for key in ('business_date', 'machine_number', 'machine_name', 'device_code', 'bucket_start', 'bucket_end')},
             'parts': parts, 'revision': row.revision, 'archived_at': row.archived_at.isoformat(),
             'source_latest_at': payload.get('source_latest_at'), 'preservation_status': 'archived',
@@ -483,6 +648,7 @@ def read_cycle_time_history(start_date, end_date, *, machine=None, part_no=None,
         query = query.filter(machine_number=machine)
     include_hourly = hourly_details and bool(machine or part_no) and (end_date - start_date).days < 31
     hours, day_groups, source_days, all_parts = [], {}, {}, {}
+    versions = set()
     summary = _new_metrics()
     for source, hour in _read_hour_stream(query, part_no):
         key = (source['business_date'], source['machine_number'])
@@ -490,6 +656,7 @@ def read_cycle_time_history(start_date, end_date, *, machine=None, part_no=None,
         _add_metrics(source_day, source)
         if hour is None:
             continue
+        versions.add(hour['calculation_version'])
         if include_hourly:
             if part_no:
                 hour['coverage_percent'] = None
@@ -525,10 +692,12 @@ def read_cycle_time_history(start_date, end_date, *, machine=None, part_no=None,
         warnings.append('no_archived_data')
     return {'scope': {'start_date': start_date.isoformat(), 'end_date': end_date.isoformat(),
                       'machine_number': machine, 'part_no': part_no, 'timezone': 'Asia/Shanghai', 'day_start_hour': 8},
-            'calculation': {'version': VERSION, 'method': 'positive_observed_interval_seconds / accepted_counter_shots',
-                            'maximum_interval_seconds': MAX_INTERVAL_SECONDS,
+            'calculation': {'version': next(iter(versions)) if len(versions) == 1 else ('mixed' if versions else VERSION),
+                            'versions': sorted(versions), 'current_version': VERSION,
+                            'method': 'versioned_observed_window_seconds / accepted_counter_shots',
+                            'maximum_interval_seconds': MAX_INTERVAL_SECONDS, 'minimum_shots': MIN_CYCLE_SHOTS,
                             'completed_hours_only': True, 'archive_delay_minutes': ARCHIVE_DELAY_MINUTES,
                             'part_coverage_basis': 'unavailable_without_verified_product_run_duration',
-                            'description': 'Estimated C/T; excludes intervals over 300 seconds and counter resets/corrections. Part assignment from plans is estimated; parallel cavity parts share shots.'},
+                            'description': 'Estimated C/T uses MES measurement times when paired with both counters, otherwise legacy snapshot times. Restarts after an observed flat window over 300 seconds, unusable timing, sampling gaps and counter resets/corrections are excluded. Part assignment from plans is estimated; parallel cavity parts share shots.'},
             'summary': summary, 'daily': daily, 'hourly': hours,
             'hourly_available': include_hourly, 'parts': _finish_parts(all_parts), 'warnings': warnings}

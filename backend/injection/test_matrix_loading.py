@@ -123,7 +123,7 @@ class MatrixLoadingTests(TestCase):
 
         self.sample(self.start - timedelta(minutes=1), 100, machine=7, device='1300T-7')
         with patch.object(service, 'get_resource_monitoring_data', side_effect=fetch), patch.object(
-            service, '_parse_raw_records', return_value=([(int(self.start.timestamp() * 1000), 102)], [], []),
+            service, '_parse_raw_records', return_value=([(int((self.start + timedelta(seconds=30)).timestamp() * 1000), 102)], [], []),
         ):
             service._update_single_hour_snapshot(self.start)
 
@@ -132,6 +132,10 @@ class MatrixLoadingTests(TestCase):
         self.assertTrue(InjectionMonitoringRecord.objects.filter(
             machine_name='7호기', device_code='1300T-7', timestamp=self.start, capacity=102,
         ).exists())
+        stored = InjectionMonitoringRecord.objects.get(device_code='1300T-7', timestamp=self.start)
+        self.assertEqual(stored.capacity_source_timestamp, self.start + timedelta(seconds=30))
+        self.assertEqual(stored.capacity_source_value, stored.capacity)
+        self.assertIsNotNone(stored.capacity_collected_at)
         self.sample(self.start + timedelta(minutes=1), 105, machine=7, device='1300T-7')
         InjectionReport.objects.create(
             date=self.start.date(), machine_no=7, tonnage='1300T', model='QA', section='C/A',

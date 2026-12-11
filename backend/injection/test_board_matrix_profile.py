@@ -30,7 +30,7 @@ class InjectionBoardMatrixProfileTests(TestCase):
                 power_kwh=100 + minutes / 10,
             )
 
-    def test_board_profile_only_removes_unused_telemetry_for_live_and_history(self):
+    def test_board_profile_adds_ct_and_omits_unused_telemetry_for_live_and_history(self):
         with patch('injection.mes_service.datetime', wraps=datetime) as clock:
             clock.now.return_value = self.start + timedelta(days=3)
             for params in (
@@ -45,9 +45,11 @@ class InjectionBoardMatrixProfileTests(TestCase):
                     self.assertEqual(full.status_code, 200)
                     self.assertEqual(board.status_code, 200)
                     self.assertEqual(set(full.data) - set(board.data), TELEMETRY_FIELDS)
-                    self.assertEqual(board.data, {
+                    self.assertEqual({key: value for key, value in board.data.items() if key != 'cycle_time_estimates'}, {
                         key: value for key, value in full.data.items() if key not in TELEMETRY_FIELDS
                     })
+                    self.assertEqual(len(board.data['cycle_time_estimates']), 17)
+                    self.assertIsNone(board.data['cycle_time_estimates']['2']['cycle_time_seconds'])
                     self.assertEqual(len(board.data['machines']), 17)
                     self.assertEqual(len(board.data['time_slots']), params['columns'])
                     self.assertEqual(board.data['machine_sources']['2']['status'], 'missing')

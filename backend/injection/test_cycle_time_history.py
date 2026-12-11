@@ -9,8 +9,8 @@ from django.test import TestCase, override_settings
 from rest_framework.test import APIClient
 
 from production.models import ProductionExecution, ProductionPartCavity, ProductionPlan
-from .cycle_time_history import (TZ, archive_cycle_time_range, business_start,
-                                read_cycle_time_history)
+from .cycle_time_history import (TZ, CycleWindow, archive_cycle_time_range, business_start,
+                                read_cycle_time_history, refresh_recent_cycle_archive)
 from .cycle_time_codec import pack, unpack, serialized
 from .models import InjectionCycleTimeBucket, InjectionCycleTimeRevision, InjectionMonitoringRecord
 
@@ -42,7 +42,7 @@ class CycleTimeEvidenceTests(TestCase):
 
     def test_collector_defaults_to_compressed_hourly_rows(self):
         self.sample(0, 0)
-        self.sample(2, 2)
+        self.sample(4, 4)
         archive_cycle_time_range(DAY, DAY, now=END + timedelta(minutes=10))
         bucket = InjectionCycleTimeBucket.objects.get(bucket_start=START)
         self.assertEqual(bucket.payload.get('_codec'), 'ct-zlib-json-v1')
@@ -52,7 +52,7 @@ class CycleTimeEvidenceTests(TestCase):
     def test_compaction_does_not_accumulate_bulk_sql_in_memory(self):
         from django.db import connection
         self.sample(0, 0)
-        self.sample(2, 2)
+        self.sample(4, 4)
         self.archive()
         call_command('compact_cycle_time_history', apply=True, batch_size=1, stdout=StringIO())
         self.assertLess(len(connection.queries), 20)
@@ -102,7 +102,8 @@ class CycleTimeEvidenceTests(TestCase):
         record = self.sample(2, 2)
         self.archive(compact=True)
         before = self.history(machine=12)
-        self.assertEqual(before['summary']['cycle_time_seconds'], 60)
+        self.assertIsNone(before['summary']['cycle_time_seconds'])
+        self.assertIn('insufficient_cycle_samples', before['warnings'])
         record.capacity = 4
         record.save()
         self.archive(compact=True)
@@ -114,16 +115,154 @@ class CycleTimeEvidenceTests(TestCase):
         bucket.save(update_fields=['summary'])
         self.assertEqual(self.history(machine=12)['summary']['cycle_time_seconds'], 30)
 
-    def test_positive_observed_time_excludes_flat_intervals_and_is_weighted(self):
+    def test_bounded_observed_time_includes_short_flat_intervals_and_is_weighted(self):
         for minute, count in [(0,100), (2,104), (4,104), (6,106), (8,114)]:
             self.sample(minute, count)
         self.archive()
         summary = self.history()['summary']
         self.assertEqual(summary['shot_count'], 14)
-        self.assertEqual(summary['positive_interval_seconds'], 360)
+        self.assertEqual(summary['positive_interval_seconds'], 480)
         self.assertEqual(summary['observed_seconds'], 480)
-        self.assertEqual(summary['cycle_time_seconds'], 25.71)
+        self.assertEqual(summary['cycle_time_seconds'], 34.29)
         self.assertEqual(summary['quality'], 'limited')
+
+    def test_quantized_counter_does_not_turn_120_second_cycles_into_100(self):
+        for machine in (1, 8, 17):
+            for minute, count in [(0,100),(2,101),(4,102),(6,103),(8,104),(10,104),(12,106)]:
+                self.sample(minute, count, machine=machine)
+        self.archive()
+        for machine in (1, 8, 17):
+            result = self.history(machine=machine)['summary']
+            self.assertEqual(result['shot_count'], 6)
+            self.assertEqual(result['positive_interval_seconds'], 720)
+            self.assertEqual(result['cycle_time_seconds'], 120)
+
+    def test_counter_clock_and_resume_protect_ct_without_reassigning_plan_shots(self):
+        self.plan('PART-A', qty=5)
+        self.plan('PART-B', qty=100, seq=1)
+        for minute, count in [(0,100),(2,102),(4,102),(6,102),(8,102),(10,108),(12,110)]:
+            self.sample(minute, count)
+        self.archive()
+        summary = self.history()
+        self.assertEqual(summary['summary']['cycle_time_seconds'], 60)
+        self.assertEqual(summary['summary']['excluded_shot_count'], 6)
+        self.assertEqual({p['part_no']: p['shot_count'] for p in summary['parts']}, {'PART-A': 2, 'PART-B': 2})
+
+    def test_source_clock_drives_ct_and_survives_archive(self):
+        for minute, count, offset in [(0,100,-30),(2,102,30),(4,104,30)]:
+            row = self.sample(minute, count)
+            row.capacity_source_timestamp = row.timestamp + timedelta(seconds=offset)
+            row.capacity_source_value = count
+            row.capacity_collected_at = row.timestamp + timedelta(seconds=40)
+            row.save()
+        self.archive(compact=True)
+        result = self.history(machine=12)
+        self.assertEqual(result['summary']['shot_count'], 4)
+        self.assertEqual(result['summary']['positive_interval_seconds'], 300)
+        self.assertEqual(result['summary']['cycle_time_seconds'], 75)
+        bucket = InjectionCycleTimeBucket.objects.get(bucket_start=START)
+        self.assertEqual(len(unpack(bucket.payload)['source_clock_evidence']), 3)
+
+    def test_mixed_and_duplicate_source_timing_do_not_add_false_intervals(self):
+        from .cycle_time_history import recent_cycle_estimate
+
+        records = []
+        # A legacy endpoint, a clock transition, then a repeated MES reading
+        # and two valid increases from the same measurement clock.
+        for minute, count, source_minute in [(0,100,None),(2,101,2),(4,101,2),(6,103,6),(8,104,8)]:
+            record = self.sample(minute, count)
+            if source_minute is not None:
+                record.capacity_source_timestamp = START + timedelta(minutes=source_minute)
+                record.capacity_source_value = count
+            records.append(record)
+        result = recent_cycle_estimate(records, START, START + timedelta(minutes=8))
+        self.assertEqual(result['cycle_time_seconds'], 120)
+        self.assertEqual(result['accepted_shots'], 3)
+        self.assertEqual(result['excluded_shots'], 1)
+        self.assertEqual(result['timestamp_basis'], ['mes_measurement'])
+        self.assertIn('mixed_counter_clock', result['warnings'])
+
+    def test_business_boundary_keeps_leading_flat_context(self):
+        for minute, count in [(-7,100),(-5,102),(-3,102),(-1,102),(1,108),(3,110)]:
+            self.sample(minute,count)
+        self.archive()
+        summary = self.history(machine=12)['summary']
+        self.assertEqual(summary['excluded_shot_count'], 3)
+        self.assertEqual(summary['shot_count'], 2)
+        self.assertIsNone(summary['cycle_time_seconds'])
+
+    def test_rearchive_revises_old_formula_without_losing_original_or_duplicate_revisions(self):
+        self.plan(qty=100)
+        for minute, count in [(0,100),(2,101),(4,102),(6,103),(8,104),(10,104),(12,106)]:
+            self.sample(minute, count)
+        def legacy_windows(records):
+            for previous, current in zip(records, records[1:]):
+                delta = current.capacity - previous.capacity
+                if delta > 0:
+                    yield CycleWindow(previous.timestamp, current.timestamp, delta, (current.timestamp - previous.timestamp).total_seconds(), None, None, None)
+        legacy = 'observed-positive-intervals-v1'
+        with patch('injection.cycle_time_history.VERSION', legacy), patch('injection.cycle_time_history._cycle_windows', legacy_windows):
+            self.archive(compact=True)
+        old = self.history()
+        self.assertEqual(old['summary']['cycle_time_seconds'], 100)
+        self.assertEqual(old['calculation']['version'], legacy)
+        self.assertIn('legacy_cycle_time_calculation', old['warnings'])
+        revised = refresh_recent_cycle_archive(now=END + timedelta(minutes=10))
+        self.assertEqual(revised['date'], str(DAY))
+        self.assertGreater(revised['revised'], 0)
+        self.assertIsNone(refresh_recent_cycle_archive(now=END + timedelta(minutes=10)))
+        bucket = InjectionCycleTimeBucket.objects.get(bucket_start=START)
+        self.assertEqual(unpack(bucket.revisions.get(revision=1).payload)['cycle_time_seconds'], 100)
+        self.assertEqual(unpack(bucket.revisions.get(revision=2).payload)['cycle_time_seconds'], 120)
+        self.assertEqual(self.history()['summary']['cycle_time_seconds'], 120)
+        self.assertNotIn('legacy_cycle_time_calculation', self.history()['warnings'])
+        self.assertEqual(self.archive(compact=True)['revised'], 0)
+
+    def test_leading_trailing_flats_and_long_stops_are_not_active_time(self):
+        for minute, count in [(0,100),(2,100),(4,101),(6,101),(8,101),(10,101),(12,102),(14,102)]:
+            self.sample(minute, count)
+        self.archive()
+        result = self.history()['summary']
+        self.assertEqual(result['shot_count'], 1)
+        self.assertEqual(result['positive_interval_seconds'], 120)
+        self.assertIsNone(result['cycle_time_seconds'])
+        self.assertEqual(result['excluded_shot_count'], 1)
+        self.assertIn('uncertain_counter_resume', result['warnings'])
+
+    def test_null_correction_reset_or_sampling_gap_breaks_flat_window(self):
+        from .cycle_time_history import _cycle_windows
+        for middle in (None, 99, 0):
+            with self.subTest(middle=middle):
+                records = [InjectionMonitoringRecord(timestamp=START+timedelta(minutes=minute), capacity=count)
+                           for minute, count in [(0,100),(1,101),(2,middle),(3,101),(4,102)]]
+                active = [(w.start, w.end) for w in _cycle_windows(records) if w.reason is None]
+                self.assertIn((START+timedelta(minutes=3), START+timedelta(minutes=4)), active)
+        records = [InjectionMonitoringRecord(timestamp=START+timedelta(minutes=minute), capacity=count)
+                   for minute, count in [(0,100),(2,101),(8,101),(10,102)]]
+        self.assertEqual(sum(w.seconds for w in _cycle_windows(records) if w.reason is None),240)
+
+    def test_flat_window_splits_across_hours_without_losing_time_or_shots(self):
+        for minute, count in [(56,100),(58,101),(60,101),(62,103)]:
+            self.sample(minute, count)
+        self.archive()
+        result = self.history(machine=12)
+        self.assertEqual(result['summary']['shot_count'], 3)
+        self.assertEqual(result['summary']['positive_interval_seconds'], 360)
+        self.assertEqual(result['summary']['cycle_time_seconds'], 120)
+        self.assertEqual([row['cycle_time_seconds'] for row in result['hourly'][:2]], [None, None])
+
+    def test_flat_window_keeps_parallel_part_metrics_and_day_boundaries_consistent(self):
+        self.plan(qty=100)
+        for minute, count in [(1436,100),(1438,101),(1440,101),(1442,103)]:
+            self.sample(minute, count)
+        self.archive()
+        archive_cycle_time_range(DAY+timedelta(days=1), DAY+timedelta(days=1), now=END+timedelta(hours=1,minutes=5))
+        previous = self.history(part_no='PART-A')['summary']
+        following = read_cycle_time_history(DAY+timedelta(days=1), DAY+timedelta(days=1),machine=12)['summary']
+        self.assertIsNone(previous['cycle_time_seconds'])
+        self.assertIsNone(following['cycle_time_seconds'])
+        self.assertEqual(previous['positive_interval_seconds'] + following['positive_interval_seconds'], 360)
+        self.assertEqual(previous['shot_count']+following['shot_count'],3)
 
     def test_gap_reset_correction_null_are_not_cycle_time(self):
         for minute, count in [(0,100), (2,5), (4,9), (6,8), (8,10), (10,None), (12,16), (42,30)]:
@@ -168,7 +307,8 @@ class CycleTimeEvidenceTests(TestCase):
         self.archive(machine=3)
         result = self.history(machine=3)
         self.assertEqual(result['summary']['shot_count'], 2.5)
-        self.assertEqual(result['summary']['cycle_time_seconds'], 48)
+        self.assertEqual(result['summary']['positive_interval_seconds'], 120)
+        self.assertIsNone(result['summary']['cycle_time_seconds'])
 
     def test_device_remap_updates_indexed_machine_and_preserves_previous_revision(self):
         self.sample(0,100,device='SAME-DEVICE')
@@ -209,8 +349,9 @@ class CycleTimeEvidenceTests(TestCase):
         self.archive()
         first = self.history(part_no='part-a')['summary']
         second = self.history(part_no='PART-B')['summary']
-        self.assertEqual(first['cycle_time_seconds'], 60)
-        self.assertEqual(second['cycle_time_seconds'], 120)
+        self.assertIsNone(first['cycle_time_seconds'])
+        self.assertIsNone(second['cycle_time_seconds'])
+        self.assertEqual((first['positive_interval_seconds'], second['positive_interval_seconds']), (120,120))
         self.assertEqual(first['shot_count'], 2)
         self.assertEqual(second['shot_count'], 1)
         self.assertEqual(self.history(part_no='PART-A')['parts'][0]['attribution'], 'plan_estimated')

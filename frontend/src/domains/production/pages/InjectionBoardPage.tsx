@@ -1,15 +1,16 @@
 import { InjectionQualityStatus } from '../components/InjectionQualityStatus';
 import { MesProductionReadStatusPanel } from '../components/MesProductionReadStatusPanel';
-import { reduceInjectionQuality } from '../injection-quality-status';
+import { reduceInjectionQuality, type InjectionQualityState } from '../injection-quality-status';
 import { selectBoardInspection } from '../injection-quality-binding';
 import { boardPartQueryOptions } from "../board-part-api";
 import { BOARD_PART_STALE_MS, prefetchBoardParts } from "../board-part-prefetch";
 import { BoardPartSummaryModal } from "../components/BoardPartSummaryModal";
+import { InjectionKioskBoard } from "../components/InjectionKioskBoard";
 import { Fragment, useEffect, useId, useMemo, useState } from "react";
 import { isBoardMachineStale, summarizeBoardAvailability } from "@/domains/production/board-availability";
 import { getBoardCycleTime, getBoardTone, isMesDataReadyForBusinessDate, type BoardTone } from "@/domains/production/board-machine-status";
 import { createPortal } from "react-dom";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { MarqueeLine } from "@/shared/components/MarqueeLine";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { History, Maximize2, Minimize2, RefreshCw } from "lucide-react";
@@ -78,7 +79,6 @@ type BoardMachine = {
 
 const boardCopy = {
   ko: {
-    eyebrow: "INJECTION LIVE BOARD",
     title: "사출 실시간 현황판",
     subtitle: "계획, 생산 실적과 최근 60분 C/T를 1분마다 갱신합니다.",
     productionDate: "기준일",
@@ -171,7 +171,6 @@ const boardCopy = {
     staleBanner: "일부 설비의 수집 데이터가 없거나 5분 이상 지연됐습니다. 해당 설비의 가동·정지 판단은 보류합니다.",
   },
   zh: {
-    eyebrow: "INJECTION LIVE BOARD",
     title: "注塑实时看板",
     subtitle: "计划、生产实绩与最近60分钟周期每分钟更新。",
     productionDate: "基准日",
@@ -943,6 +942,18 @@ function MachineHistoryDialog({ machine, businessDate, language, onClose }: {
   );
 }
 
+function MachineInspectionStatus({ inspection, state, language, transportError }: {
+  inspection: ReturnType<typeof selectBoardInspection>;
+  state: InjectionQualityState | undefined;
+  language: AppLanguage;
+  transportError: boolean;
+}) {
+  const availability = inspection.payload && typeof inspection.payload === 'object'
+    && 'availability' in inspection.payload ? inspection.payload.availability : undefined;
+  return <InjectionQualityStatus state={state} expectedScope={inspection.scope}
+    language={language} transportError={transportError || availability === 'error'} />;
+}
+
 function MachineBoardCard({
   onPartSummary,
   businessDate,
@@ -951,6 +962,7 @@ function MachineBoardCard({
   language,
   inspection,
   inspectionTransportError,
+  qualityState,
   elapsedRate,
 }: {
   onPartSummary: (partNo: string) => void;
@@ -960,22 +972,11 @@ function MachineBoardCard({
   language: AppLanguage;
   inspection: ReturnType<typeof selectBoardInspection>;
   inspectionTransportError: boolean;
+  qualityState: InjectionQualityState | undefined;
   /** Elapsed share of the business day at the latest MES time, 0-100. */
   elapsedRate: number;
 }) {
   const copy = boardCopy[language];
-  const { businessDate: qualityDate, machineNumber: qualityMachine,
-    currentPlanId: qualityPlan, planVersion: qualityVersion } = inspection.scope;
-  const qualityScope = useMemo(() => ({ businessDate: qualityDate, machineNumber: qualityMachine,
-    currentPlanId: qualityPlan, planVersion: qualityVersion }),
-    [qualityDate, qualityMachine, qualityPlan, qualityVersion]);
-  const sourceAvailability = inspection.payload && typeof inspection.payload === 'object'
-    && 'availability' in inspection.payload ? inspection.payload.availability : undefined;
-  const qualityPayload = sourceAvailability === 'unavailable' ? null : inspection.payload;
-  const [qualityState, setQualityState] = useState(() => reduceInjectionQuality(null, qualityPayload, qualityScope));
-  useEffect(() => {
-    setQualityState(previous => reduceInjectionQuality(previous, qualityPayload, qualityScope));
-  }, [qualityPayload, qualityScope]);
   const row = machine.row;
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyLabel = language === "ko" ? "형합·C/T 이력" : "合模与 C/T 历史";
@@ -1011,7 +1012,7 @@ function MachineBoardCard({
       </MarqueeLine>
 
       <div className="injection-board-card__metrics">
-        <div className="injection-board-card__metric">
+        <div className="injection-board-card__metric injection-board-card__metric--ct">
           <div className="injection-board-card__metric-head">
             <span className="injection-board-card__metric-label" title={copy.recentCt}>
               {isVisitorMode ? copy.visitorCt : copy.currentCt}
@@ -1058,8 +1059,8 @@ function MachineBoardCard({
       />
       {historyOpen && !isVisitorMode ? <MachineHistoryDialog machine={machine} businessDate={businessDate} language={language} onClose={() => setHistoryOpen(false)} /> : null}
       <footer className="injection-board-card__footer-with-quality">
-        <InjectionQualityStatus state={qualityState} expectedScope={qualityScope}
-          language={language} transportError={inspectionTransportError || sourceAvailability === 'error'} />
+        <MachineInspectionStatus inspection={inspection} state={qualityState} language={language}
+          transportError={inspectionTransportError} />
       </footer>
     </article>
   );
@@ -1248,6 +1249,10 @@ function PreviousDaySummary({
 
 export function InjectionBoardPage() {
   const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+  // The wall display has one passive default. Existing desktop history tools
+  // remain directly addressable without introducing controls on the kiosk.
+  const isDetailView = searchParams.get("view") === "details";
   const [summaryPartNo, setSummaryPartNo] = useState<string | null>(null);
   const [language, setLanguage] = useStoredLanguage();
   const [isFullscreen, setIsFullscreen] = useState(Boolean(document.fullscreenElement));
@@ -1317,6 +1322,7 @@ export function InjectionBoardPage() {
   const previousPlanQuery = useQuery({
     queryKey: ["production-plan-summary", previousBusinessDate, "injection-board-history"],
     queryFn: () => getProductionPlanSummary(previousBusinessDate),
+    enabled: isDetailView || isPreviousSummaryOpen,
     retry: 1,
     staleTime: 30 * 60_000,
     refetchOnWindowFocus: false,
@@ -1324,6 +1330,7 @@ export function InjectionBoardPage() {
   const previousStatusQuery = useQuery({
     queryKey: ["production-status", previousBusinessDate, "injection-board-history"],
     queryFn: () => getProductionStatus(previousBusinessDate, { skipAuth: true }),
+    enabled: isDetailView || isPreviousSummaryOpen,
     retry: 1,
     staleTime: 30 * 60_000,
     refetchOnWindowFocus: false,
@@ -1331,6 +1338,7 @@ export function InjectionBoardPage() {
   const previousMesQuery = useQuery({
     queryKey: ["mes", "injection-board-history", previousBusinessDate],
     queryFn: () => getInjectionBoardMatrix(previousBusinessDate),
+    enabled: isDetailView || isPreviousSummaryOpen,
     retry: 1,
     staleTime: 30 * 60_000,
     refetchOnWindowFocus: false,
@@ -1372,15 +1380,35 @@ export function InjectionBoardPage() {
     () => buildBoardMachines(businessDate, summary, mesData, elapsedRate, isStale, copy.noPart, copy.noPlan),
     [businessDate, copy.noPart, copy.noPlan, elapsedRate, isStale, mesData, summary],
   );
+  const inspections = useMemo(() => Object.fromEntries(machines.map(machine => [machine.machineNumber,
+    selectBoardInspection({ businessDate, requestedBusinessDate,
+      machineNumber: machine.machineNumber, currentPlanId: machine.row?.transition?.current_plan_id,
+      planDate: planData?.plan_date, planRecords: planData?.injection.records ?? [],
+      machinePlanIds: (planData?.injection.records ?? [])
+        .filter(record => getMachineNumber(record.machine_name) === machine.machineNumber).map(record => record.id),
+      statusMachines: statusData?.injection ?? [] })])),
+    [businessDate, requestedBusinessDate, machines, planData, statusData]);
+  // Keep generation high-water marks while machines move between status groups.
+  // The reducer still clears data when its business date or production-plan scope changes.
+  const [qualityStates, setQualityStates] = useState<Record<number, InjectionQualityState>>({});
+  useEffect(() => {
+    setQualityStates(previous => Object.fromEntries(Object.entries(inspections).map(([number, inspection]) => {
+      const payload = inspection.payload;
+      const unavailable = payload && typeof payload === 'object' && 'availability' in payload
+        && payload.availability === 'unavailable';
+      return [number, reduceInjectionQuality(previous[Number(number)] ?? null, unavailable ? null : payload, inspection.scope)];
+    })));
+  }, [inspections]);
   const visiblePartKey = JSON.stringify([...new Set(machines.flatMap(machine => machine.activePartNumbers))].sort());
   useEffect(() => {
+    if (!isDetailView) return;
     let cancelled = false;
     const warm = () => prefetchBoardParts(JSON.parse(visiblePartKey) as string[],
       part => queryClient.prefetchQuery(boardPartQueryOptions(part, businessDate)), () => cancelled);
     void warm();
     const timer = window.setInterval(() => { if (!document.hidden) void warm(); }, BOARD_PART_STALE_MS);
     return () => { cancelled = true; window.clearInterval(timer); };
-  }, [businessDate, queryClient, visiblePartKey]);
+  }, [businessDate, isDetailView, queryClient, visiblePartKey]);
   const { plannedRunningCount, unplannedRunningCount, totalRunningCount, idleMachineCount, staleMachineCount } = summarizeBoardAvailability(machines);
   const staleMachineLabels = machines.filter((machine) => machine.tone === "stale")
     .map((machine) => `${machine.machineNumber}${language === "ko" ? "호기" : "号机"}`).join(", ");
@@ -1478,11 +1506,10 @@ export function InjectionBoardPage() {
     void mesQuery.refetch();
   }
 
-  return (
-    <main className={`injection-board${isVisitorMode ? " injection-board--visitor" : ""}`}>
+  const boardHeader = (
       <header className={`injection-board__topbar${isMobileHeaderCompact ? " is-compact" : ""}`}>
         <div className="injection-board__title">
-          <button
+          {isDetailView ? <button
             aria-label={isVisitorMode ? copy.disableVisitorMode : copy.enableVisitorMode}
             aria-pressed={isVisitorMode}
             className="injection-board__mode-toggle"
@@ -1491,9 +1518,9 @@ export function InjectionBoardPage() {
             type="button"
           >
             <img alt="" aria-hidden="true" className="injection-board__logo" src="/logo-transparent.png" />
-          </button>
+          </button> : <div className="injection-board__mode-toggle"><img alt="" aria-hidden="true" className="injection-board__logo" src="/logo-transparent.png" /></div>}
           <div className="injection-board__heading">
-            <span>{copy.eyebrow}</span>
+            <span className="injection-board__eyebrow">INJECTION LIVE BOARD</span>
             <h1>{copy.title}</h1>
             <p>{copy.subtitle}</p>
           </div>
@@ -1508,7 +1535,7 @@ export function InjectionBoardPage() {
             </span>
             <strong>{refreshedAt ? formatTime(new Date(refreshedAt)) : "-"}</strong>
           </div>
-          {!isVisitorMode ? <MesProductionReadStatusPanel businessDate={requestedBusinessDate} language={language} variant="board" /> : null}
+          {!isDetailView || !isVisitorMode ? <MesProductionReadStatusPanel businessDate={requestedBusinessDate} language={language} variant="board" /> : null}
           <button
             className="injection-board__history-button"
             onClick={openPreviousSummary}
@@ -1542,14 +1569,61 @@ export function InjectionBoardPage() {
           </button>
         </div>
       </header>
+  );
+  const previousSummaryDialog = (isPreviousSummaryOpen ? (
+        <PreviousDaySummary
+          businessDate={previousBusinessDate}
+          isError={previousSummaryIsError}
+          isLoading={previousSummaryIsLoading}
+          language={language}
+          onClose={() => setIsPreviousSummaryOpen(false)}
+          summary={visiblePreviousSnapshot.summary}
+          timelines={visiblePreviousSnapshot.timelines}
+        />
+      ) : null);
 
-      {staleMachineCount > 0 ? <div className="injection-board__stale-banner">{copy.staleBanner} {staleMachineLabels} ({staleMachineCount}{copy.machines})</div> : null}
-      {isError ? <div className="injection-board__error">{copy.error}</div> : null}
+  if (!isDetailView) {
+    return <><InjectionKioskBoard
+      header={boardHeader}
+      summary={summary}
+      elapsedRate={elapsedRate}
+      renderInspection={machine => <MachineInspectionStatus inspection={inspections[machine.machineNumber]}
+        state={qualityStates[machine.machineNumber]}
+        language={language} transportError={statusQuery.isError || planQuery.isError} />}
+      renderTimeline={machine => <ProductionTimeline
+        businessDate={businessDate}
+        className="injection-board-card__track injection-board-card__timeline"
+        language={language}
+        machineNumber={machine.machineNumber}
+        nowPct={elapsedRate}
+        segments={machines.find(item => item.machineNumber === machine.machineNumber)?.timelineSegments ?? []}
+        showGaps={Boolean(machine.row?.hasPlan || (machine.row?.shotCount ?? 0) >= TIMELINE_GAP_MIN_SHOTS)}
+      />}
+      machines={machines}
+      businessDate={businessDate}
+      latestMesTime={latestMesTime}
+      refreshedAt={refreshedAt}
+      language={language}
+      isLoading={showBlockingLoading}
+      error={isError || isWaitingForNewDay}
+    />{previousSummaryDialog}</>;
+  }
+
+  return (
+    <main className={`injection-board${isVisitorMode ? " injection-board--visitor" : ""}${staleMachineCount > 0 || isError ? " injection-board--with-notices" : ""}`}>
+      {boardHeader}
+
+      {staleMachineCount > 0 || isError ? (
+        <div className="injection-board__notices">
+          {staleMachineCount > 0 ? <div className="injection-board__stale-banner">{copy.staleBanner} {staleMachineLabels} ({staleMachineCount}{copy.machines})</div> : null}
+          {isError ? <div className="injection-board__error" role="alert">{copy.error}</div> : null}
+        </div>
+      ) : null}
 
       <section className="injection-board__grid" aria-busy={isLoading}>
         <article className="injection-board-summary injection-board-summary--overview">
           <header>
-            <div><span>01</span><strong>{copy.overview}</strong></div>
+            <div><strong>{copy.overview}</strong></div>
             <em>{copy.totalMachines} {MACHINE_COUNT}{copy.machines}</em>
           </header>
           <div className="injection-board-summary__hero">
@@ -1565,7 +1639,7 @@ export function InjectionBoardPage() {
 
         <article className="injection-board-summary injection-board-summary--plan">
           <header>
-            <div><span>02</span><strong>{copy.planProgress}</strong></div>
+            <div><strong>{copy.planProgress}</strong></div>
             <em>{copy.timeProgress} {elapsedRate.toFixed(1)}%</em>
           </header>
           <div className="injection-board-summary__hero">
@@ -1584,8 +1658,7 @@ export function InjectionBoardPage() {
 
         <article className={`injection-board-summary injection-board-summary--alerts${statusCheckCount + warningCount + unplannedRunningCount === 0 ? " injection-board-summary--clear" : ""}`}>
           <header>
-            <div><span>03</span><strong>{copy.actionRequired}</strong></div>
-            <em>{copy.managementRequired}</em>
+            <div><strong>{copy.actionRequired}</strong></div>
           </header>
           <div className="injection-board-summary__hero">
             <strong>{statusCheckCount + warningCount + unplannedRunningCount}{copy.machines}</strong><span>{copy.managementRequired}</span>
@@ -1610,13 +1683,9 @@ export function InjectionBoardPage() {
             key={machine.machineNumber}
             language={language}
             machine={machine}
-            inspection={selectBoardInspection({ businessDate, requestedBusinessDate,
-              machineNumber: machine.machineNumber, currentPlanId: machine.row?.transition?.current_plan_id,
-              planDate: planData?.plan_date, planRecords: planData?.injection.records ?? [],
-              machinePlanIds: (planData?.injection.records ?? [])
-                .filter(record => getMachineNumber(record.machine_name) === machine.machineNumber).map(record => record.id),
-              statusMachines: statusData?.injection ?? [] })}
+            inspection={inspections[machine.machineNumber]}
             inspectionTransportError={statusQuery.isError || planQuery.isError}
+            qualityState={qualityStates[machine.machineNumber]}
           />
         ))}
       </section>
@@ -1630,17 +1699,7 @@ export function InjectionBoardPage() {
         machines={machines.filter((machine) => machine.activePartNumbers.includes(summaryPartNo)).map((machine) => ({ machineNumber: machine.machineNumber, model: machine.activeModel, cycleTime: machine.currentCycleTimeSec, stale: machine.tone === "stale" }))}
       /> : null}
       {showBlockingLoading ? <div className="injection-board__loading">{isWaitingForNewDay ? copy.newDayLoading : copy.loading}</div> : null}
-      {isPreviousSummaryOpen ? (
-        <PreviousDaySummary
-          businessDate={previousBusinessDate}
-          isError={previousSummaryIsError}
-          isLoading={previousSummaryIsLoading}
-          language={language}
-          onClose={() => setIsPreviousSummaryOpen(false)}
-          summary={visiblePreviousSnapshot.summary}
-          timelines={visiblePreviousSnapshot.timelines}
-        />
-      ) : null}
+      {previousSummaryDialog}
     </main>
   );
 }

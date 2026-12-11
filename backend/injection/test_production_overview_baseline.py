@@ -34,7 +34,7 @@ class ProductionOverviewBaselineTests(TestCase):
     def test_latest_twenty_days_are_weighted_and_exclude_selected_date(self):
         self.plan()
         for offset in range(1, BASELINE_DAYS+3):
-            seconds, shots = (100, 1) if offset == 1 else (600, 10)
+            seconds, shots = (300, 3) if offset == 1 else (600, 10)
             if offset > BASELINE_DAYS:
                 seconds, shots = 99999, 1
             self.bucket([self.part(seconds=seconds, shots=shots)], day=DAY-timedelta(days=offset), packed=True)
@@ -44,12 +44,12 @@ class ProductionOverviewBaselineTests(TestCase):
         self.assertEqual(result, [dict(date=DAY.isoformat(), parts=1, calc_version=HISTORY_VERSION)])
         history = InjectionProductionPartHistory.objects.get()
         self.assertEqual(history.baseline_sample_count, BASELINE_DAYS)
-        self.assertAlmostEqual(history.baseline_ct, (100+19*600)/(1+19*10))
+        self.assertAlmostEqual(history.baseline_ct, (300+19*600)/(3+19*10))
         self.assertNotEqual(history.baseline_ct, (100+19*60)/20)
         self.assertEqual([point['date'] for point in history.points],
                          [(DAY-timedelta(days=offset)).isoformat() for offset in range(20, 0, -1)])
         self.assertEqual(history.points[-1], dict(date=(DAY-timedelta(days=1)).isoformat(), ct=100,
-                                                positive_interval_seconds=100, accepted_shots=1))
+                                                positive_interval_seconds=300, accepted_shots=3))
         archive_sql = [query['sql'] for query in queries if 'injectioncycletimebucket' in query['sql'].lower()]
         self.assertEqual(len(archive_sql), 1)
 

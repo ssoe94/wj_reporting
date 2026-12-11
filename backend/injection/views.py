@@ -2245,14 +2245,19 @@ class SingleDeviceMonitorView(generics.GenericAPIView):
             records = response_data.get('data', {}).get('list', [])
             
             latest_capacity = None
+            capacity_measurement = None
             latest_oil_temp = None
             latest_power = None
 
             for record in sorted(records, key=lambda x: x.get('recordTime', 0), reverse=True):
                 param_name = record.get('paramName')
                 if param_name == '产能' and latest_capacity is None:
-                    try: latest_capacity = float(record.get('val'))
-                    except (ValueError, TypeError): pass
+                    try:
+                        latest_capacity = float(record.get('val'))
+                        if record.get('recordTime'):
+                            capacity_measurement = (record['recordTime'], latest_capacity)
+                    except (ValueError, TypeError):
+                        pass
                 elif param_name == '油温' and latest_oil_temp is None:
                     try: latest_oil_temp = float(record.get('val'))
                     except (ValueError, TypeError): pass
@@ -2263,12 +2268,17 @@ class SingleDeviceMonitorView(generics.GenericAPIView):
 
             machine_name = get_machine_name_from_device_code(device_code)
             
+            from .mes_service import mes_service
+            counter_fields = mes_service._capacity_snapshot_fields(machine_name, capacity_measurement, timezone.now()) if capacity_measurement else {
+                'capacity': adjust_monitoring_capacity(machine_name, latest_capacity),
+                'capacity_source_timestamp': None, 'capacity_collected_at': None, 'capacity_source_value': None,
+            }
             obj, created = InjectionMonitoringRecord.objects.update_or_create(
                 device_code=device_code,
                 timestamp=record_time,
                 defaults={
                     'machine_name': machine_name,
-                    'capacity': adjust_monitoring_capacity(machine_name, latest_capacity),
+                    **counter_fields,
                     'oil_temperature': latest_oil_temp,
                     'power_kwh': latest_power,
                 }

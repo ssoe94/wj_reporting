@@ -32,6 +32,13 @@ class GoldenResponses(TestCase):
         expected = json.loads((FIXTURE_DIR / fixture).read_text(encoding='utf-8'))[case]
         if board:
             expected = {key: value for key, value in expected.items() if key not in TELEMETRY}
+            # The board adds a versioned C/T contract. Keep the original matrix
+            # golden intact so quantity, slot allocation and telemetry projection
+            # still compare byte-for-byte against the pre-change fixture.
+            cycle = json.loads((FIXTURE_DIR / 'board_cycle_estimates_v3.json').read_text(encoding='utf-8'))[case]
+            source = expected.pop('mes_source')
+            expected['cycle_time_estimates'] = cycle
+            expected['mes_source'] = source
         self.assertEqual(response.content, JSONRenderer().render(expected))
 
 

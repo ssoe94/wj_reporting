@@ -26,3 +26,17 @@ Inspect an initial dry run and record before/after row counts, hourly aggregates
 ## Public board history loading
 
 The public endpoint still exposes only one exact part and a fixed 30-day summary. One archive scan builds shared, private cache entries for all part summaries for five minutes; separate requests no longer scan the same archive repeatedly. Part figures remain shot-weighted, with absent/ambiguous evidence unavailable. The board prefetches unique displayed part numbers sequentially into the same React Query cache used by the modal, refreshing every five minutes while visible. Date changes have separate keys; closed-page queues stop. The graph uses a monotone curve that does not overshoot the observed extrema, retains missing-date gaps and labels the maximum/minimum (one combined label for flat data).
+
+## Counter measurement timestamps and C/T estimates
+
+Apply the nullable counter timing fields before deploying the two minute collector that writes them. Existing slot time remains the key for production totals and work dates. The C/T calculation uses paired MES timestamps when present and identifies legacy slot timing separately. Old rows retain their original evidence. Long flat runs, incompatible timing, resets and gaps can exclude shots from C/T. The production counter still advances and the archive records the exclusion. A displayed estimate needs at least three eligible shots across the requested interval.
+
+The board profile of the production matrix includes versioned C/T estimates for the latest hour inside the production day. The board shows unavailable when the server returns an empty estimate. Historical C/T uses the same interval rules and aggregates the eligible seconds and shots.
+
+The collector replays at most one closed production day per run out of the last six. Existing archive revisions are retained when detailed observation coverage has fallen. Versioned overview and part histories refresh after the archive replay. For a specific date outside the automatic window, verify the source coverage before using the existing archive command. The database cannot recover an original measurement timestamp that was never stored.
+
+## Passive injection kiosk
+
+`/boards/injection` is the passive default display: production cards, preparation/waiting and inferred-stop rows, a minimal no-plan strip, and an attention lane. It has no rotating pages or required interaction. The fixed header retains the business date, MES timestamp, screen refresh timestamp, language, refresh, fullscreen, previous-day summary and permission-scoped MES production/inbound tools. Completed production and unavailable observations have their own sections. Unplanned observed running stays in production and attention; stale collection never becomes an idle/no-plan assertion. A plan without shots is explicitly labeled waiting, not confirmed physical setup. The stored language selects Korean or Chinese. The product identity stays on one line and uses the existing overflow-only marquee. Machine cards retain Part No., model, family, tonnage, actual/planned quantities, pace gap and the daily timeline. Initial/patrol inspection uses the same plan-scoped quality projection as the detail view; missing evidence remains unknown rather than an invented completion percentage.
+
+The desktop history controls remain at `/boards/injection?view=details`. The default loads previous-day queries only when its summary opens and does not prefetch hidden part-detail endpoints. Both views use the same calculation and minute refresh contract.
