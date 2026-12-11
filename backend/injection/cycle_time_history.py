@@ -15,6 +15,7 @@ from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 from django.db import connection, transaction
+from django.db.models import Exists, OuterRef
 from django.utils import timezone
 
 from production.cavity import build_cavity_plan_groups, default_cavity_meta, get_cavity_meta_map
@@ -534,17 +535,19 @@ def refresh_recent_cycle_archive(*, now=None):
     now = now or timezone.now()
     today = business_date_at(now)
     oldest = today - timedelta(days=RECENT_REPLAY_DAYS)
-    pending = (InjectionCycleTimeBucket.objects.filter(
-        business_date__gte=oldest, business_date__lt=today,
+    matching_samples = InjectionMonitoringRecord.objects.filter(
+        device_code=OuterRef('device_code'), machine_name=OuterRef('machine_name'),
+        timestamp__gte=OuterRef('bucket_start'),
+        timestamp__lt=OuterRef('bucket_start') + timedelta(hours=1),
+    )
+    day = (InjectionCycleTimeBucket.objects.filter(
+        Exists(matching_samples), business_date__gte=oldest, business_date__lt=today,
     ).exclude(calculation_version=VERSION).exclude(
         source_preservation_note='archived_source_retained',
-    ).order_by('business_date').values_list('business_date', flat=True).distinct())
-    for day in pending:
-        # Don't retry a date forever if none of its source rows remain.
-        start = business_start(day)
-        if InjectionMonitoringRecord.objects.filter(timestamp__gte=start, timestamp__lt=start + timedelta(days=1)).exists():
-            return {'date': day.isoformat(), **archive_cycle_time_range(day, day, now=now)}
-    return None
+    ).order_by('business_date').values_list('business_date', flat=True).first())
+    if day is None:
+        return None
+    return {'date': day.isoformat(), **archive_cycle_time_range(day, day, now=now)}
 
 
 def _public_hour(row, part_no=None):

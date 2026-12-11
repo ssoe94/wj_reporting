@@ -78,7 +78,6 @@ type BoardMachine = {
 
 const boardCopy = {
   ko: {
-    eyebrow: "INJECTION LIVE BOARD",
     title: "사출 실시간 현황판",
     subtitle: "계획, 생산 실적과 최근 60분 C/T를 1분마다 갱신합니다.",
     productionDate: "기준일",
@@ -171,7 +170,6 @@ const boardCopy = {
     staleBanner: "일부 설비의 수집 데이터가 없거나 5분 이상 지연됐습니다. 해당 설비의 가동·정지 판단은 보류합니다.",
   },
   zh: {
-    eyebrow: "INJECTION LIVE BOARD",
     title: "注塑实时看板",
     subtitle: "计划、生产实绩与最近60分钟周期每分钟更新。",
     productionDate: "基准日",
@@ -1011,7 +1009,7 @@ function MachineBoardCard({
       </MarqueeLine>
 
       <div className="injection-board-card__metrics">
-        <div className="injection-board-card__metric">
+        <div className="injection-board-card__metric injection-board-card__metric--ct">
           <div className="injection-board-card__metric-head">
             <span className="injection-board-card__metric-label" title={copy.recentCt}>
               {isVisitorMode ? copy.visitorCt : copy.currentCt}
@@ -1479,7 +1477,7 @@ export function InjectionBoardPage() {
   }
 
   return (
-    <main className={`injection-board${isVisitorMode ? " injection-board--visitor" : ""}`}>
+    <main className={`injection-board${isVisitorMode ? " injection-board--visitor" : ""}${staleMachineCount > 0 || isError ? " injection-board--with-notices" : ""}`}>
       <header className={`injection-board__topbar${isMobileHeaderCompact ? " is-compact" : ""}`}>
         <div className="injection-board__title">
           <button
@@ -1493,7 +1491,6 @@ export function InjectionBoardPage() {
             <img alt="" aria-hidden="true" className="injection-board__logo" src="/logo-transparent.png" />
           </button>
           <div className="injection-board__heading">
-            <span>{copy.eyebrow}</span>
             <h1>{copy.title}</h1>
             <p>{copy.subtitle}</p>
           </div>
@@ -1543,13 +1540,17 @@ export function InjectionBoardPage() {
         </div>
       </header>
 
-      {staleMachineCount > 0 ? <div className="injection-board__stale-banner">{copy.staleBanner} {staleMachineLabels} ({staleMachineCount}{copy.machines})</div> : null}
-      {isError ? <div className="injection-board__error">{copy.error}</div> : null}
+      {staleMachineCount > 0 || isError ? (
+        <div className="injection-board__notices">
+          {staleMachineCount > 0 ? <div className="injection-board__stale-banner">{copy.staleBanner} {staleMachineLabels} ({staleMachineCount}{copy.machines})</div> : null}
+          {isError ? <div className="injection-board__error" role="alert">{copy.error}</div> : null}
+        </div>
+      ) : null}
 
       <section className="injection-board__grid" aria-busy={isLoading}>
         <article className="injection-board-summary injection-board-summary--overview">
           <header>
-            <div><span>01</span><strong>{copy.overview}</strong></div>
+            <div><strong>{copy.overview}</strong></div>
             <em>{copy.totalMachines} {MACHINE_COUNT}{copy.machines}</em>
           </header>
           <div className="injection-board-summary__hero">
@@ -1565,7 +1566,7 @@ export function InjectionBoardPage() {
 
         <article className="injection-board-summary injection-board-summary--plan">
           <header>
-            <div><span>02</span><strong>{copy.planProgress}</strong></div>
+            <div><strong>{copy.planProgress}</strong></div>
             <em>{copy.timeProgress} {elapsedRate.toFixed(1)}%</em>
           </header>
           <div className="injection-board-summary__hero">
@@ -1584,8 +1585,7 @@ export function InjectionBoardPage() {
 
         <article className={`injection-board-summary injection-board-summary--alerts${statusCheckCount + warningCount + unplannedRunningCount === 0 ? " injection-board-summary--clear" : ""}`}>
           <header>
-            <div><span>03</span><strong>{copy.actionRequired}</strong></div>
-            <em>{copy.managementRequired}</em>
+            <div><strong>{copy.actionRequired}</strong></div>
           </header>
           <div className="injection-board-summary__hero">
             <strong>{statusCheckCount + warningCount + unplannedRunningCount}{copy.machines}</strong><span>{copy.managementRequired}</span>
