@@ -398,3 +398,19 @@ final result: passed
 - Korean/Chinese switch, 390px DOM overflow bounds, 503px native narrow layout, all working badge heights 24px.
 - Deliberate MES failure: localized retry state, gallery remains mounted; date range validation and empty filters tested separately.
 - Source-contract, auth/read-only, date/pagination, ownership and transport-route tests pass on isolated SQLite/PostgreSQL. Production acceptance is separate from this design QA.
+
+---
+
+# Injection kiosk revision — 2026-12-11
+
+The user selected the third status-grouped composition, then requested the original header, all machine information, inspection status and the existing one-line product marquee. Those refinements supersede the initial controls-free mock. The default auto-refreshes without required operation; optional header actions remain.
+
+Product identity preserves Part No., model and family in the existing overflow-only marquee with reduced-motion handling. Tonnage, C/T, output/plan, completion, pace gap, daily timeline and initial/patrol inspection stay visible and stationary. No-plan equipment is minimal; real earlier shots remain displayed, while a blank timeline is omitted when there is no plan or observed output. Missing inspection evidence is unknown, never an invented percentage. Page-level quality state preserves generation guards when a machine changes display group.
+
+In-app browser evidence uses synthetic values and the actual component/page. Full HD (1919×1081 CSS viewport) fits all 17 machines in mixed, all-waiting, all-unknown and six simultaneous states. Normal mixed and all-running fit 1281×719. With all six states and full inspection text, the 720-high viewport can require about 63px of vertical scrolling; Full HD is the intended unattended kiosk size. Mobile 390×843 has no horizontal overflow and uses vertical flow. Viewport dimensions were read from DOM to account for the retained browser zoom; screenshots clip to those dimensions.
+
+Evidence: `output/ct-kiosk/rich-mixed-ko-1920.png`, `rich-mixed6-ko-1920.png`; actual page verified authoritative 118.53 → 118.5 C/T, explicit null → unavailable, lazy previous-day summary opening, Chinese inspection detail opening/closing and unknown-state presentation. Original detail history and old-server fallback were verified in the preceding revision. The source image was compared in the preceding layout pass; the later user screenshots and one-line requirement govern the richer information layout.
+
+Validation: 1,213 frontend contracts, scoped ESLint and TypeScript pass; full lint has no errors and 48 prior warnings. Modern and legacy build completion is recorded in `output/ct-kiosk-build-rich-final.log`. The three CI golden failures came from the added board C/T field; the unchanged matrix baseline and a separate reviewed C/T fixture now pass all ten matrix/golden cases. Earlier 51 C/T/archive, 118 injection integration and PostgreSQL two-stage schema checks remain applicable.
+
+Physical viewing distance, HMI agreement at the same time and actual MES inspection availability remain separate field acceptance matters. Deployment evidence is recorded separately.

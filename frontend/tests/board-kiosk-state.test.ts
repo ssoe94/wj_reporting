@@ -53,6 +53,20 @@ test("production warnings do not relabel an observed running machine as stopped"
   }
 });
 
+test("an inferred new run remains in production and requires field confirmation", () => {
+  const transition = { phase: "new_running" as const, confirmation_status: "pending" as const };
+
+  assert.deepEqual(getKioskMachineState({ tone: "running", row: { ...row, transition } }), {
+    group: "running", reason: "new_run_estimate", attention: true,
+  });
+  assert.deepEqual(getKioskMachineState({ tone: "shot_issue", row: { ...row, transition } }), {
+    group: "running", reason: "shot_issue", attention: true,
+  });
+  assert.deepEqual(getKioskMachineState({ tone: "running", row: { ...row, transition: { ...transition, confirmation_status: "confirmed" } } }), {
+    group: "running", reason: "running", attention: false,
+  });
+});
+
 test("grouping keeps every machine once and numeric order within each group", () => {
   const machines = Array.from({ length: 17 }, (_, i) => ({ machineNumber: 17 - i, tone: "running" as const, row }));
   const grouped = groupKioskMachines(machines);

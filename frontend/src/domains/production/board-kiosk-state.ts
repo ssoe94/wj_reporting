@@ -3,7 +3,8 @@ import type { RealtimeProgressRow } from "./realtime-progress";
 
 export type KioskGroup = "running" | "preparing" | "stopped" | "completed" | "no_plan" | "unknown";
 export type KioskReason = "running" | "warning" | "unplanned" | "overproducing" | "preparing"
-  | "waiting" | "production_stopped" | "shot_issue" | "transition_review" | "completed" | "no_plan" | "stale";
+  | "waiting" | "production_stopped" | "shot_issue" | "new_run_estimate"
+  | "transition_review" | "completed" | "no_plan" | "stale";
 type MachineEvidence = {
   tone: BoardTone;
   row?: Pick<RealtimeProgressRow, "hasPlan" | "isRunning" | "shotCount" | "lastShotAt" | "transition">;
@@ -19,8 +20,10 @@ export function getKioskMachineState({ tone, row }: MachineEvidence): KioskMachi
     return { group: "preparing", reason: "preparing", attention: false };
   }
   if (row.isRunning) {
-    const reason = !row.hasPlan ? "unplanned"
-      : tone === "shot_issue" ? "shot_issue"
+    const pendingNewRun = row.transition?.phase === "new_running" && row.transition.confirmation_status === "pending";
+    const reason = tone === "shot_issue" ? "shot_issue"
+      : !row.hasPlan ? "unplanned"
+      : pendingNewRun ? "new_run_estimate"
       : tone === "warning" ? "warning"
       : tone === "overproducing" ? "overproducing" : "running";
     return { group: "running", reason, attention: reason !== "running" };

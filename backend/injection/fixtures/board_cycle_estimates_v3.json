@@ -1,0 +1,467 @@
+{
+  "live_two_minute_721": {
+    "1": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 3.0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples",
+        "raw_interval_excluded"
+      ]
+    },
+    "2": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "3": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "4": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "5": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "6": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "7": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "8": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "9": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "10": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "11": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "12": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "13": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "14": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "15": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "16": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "17": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    }
+  },
+  "live_selected_machine": {
+    "1": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 3.0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T08:00:00+08:00",
+      "window_end": "2026-11-02T08:10:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples",
+        "raw_interval_excluded"
+      ]
+    }
+  },
+  "historical_ten_minute": {
+    "1": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 4.0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples",
+        "raw_interval_excluded"
+      ]
+    },
+    "2": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples",
+        "ambiguous_device_mapping"
+      ]
+    },
+    "3": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "4": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "5": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "6": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "7": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "8": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "9": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "10": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "11": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "12": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "13": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "14": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "15": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "16": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    },
+    "17": {
+      "cycle_time_seconds": null,
+      "accepted_shots": 0.0,
+      "excluded_shots": 0,
+      "version": "observed-counter-windows-v3",
+      "window_start": "2026-11-02T07:00:00+08:00",
+      "window_end": "2026-11-02T08:00:00+08:00",
+      "latest_evidence_at": null,
+      "timestamp_basis": [],
+      "warnings": [
+        "insufficient_cycle_samples"
+      ]
+    }
+  }
+}
