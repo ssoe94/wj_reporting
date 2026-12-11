@@ -1,8 +1,7 @@
 """Versions and bounded history windows for the injection overview."""
 
-VERSION = 'injection-overview-v3'
-BASELINE_TRANSITION_VERSION = 'injection-overview-v3'
-HISTORY_VERSION = 'injection-ct-history-v3'
+VERSION = 'injection-overview-v4'
+HISTORY_VERSION = 'injection-ct-history-v4'
 HISTORY_WINDOW_DAYS = 120
 BASELINE_DAYS = 20
 BASELINE_MIN_DAYS = 5

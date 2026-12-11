@@ -53,6 +53,7 @@ export type RealtimeProgressRow = {
   idleMinutes: number | null;
   morningShotGapCount?: number;
   expectedCycleTimeSec: number | null;
+  serverCycleTimeSec?: number | null;
   completedCount: number;
   inProgressCount: number;
   pendingCount: number;
@@ -84,6 +85,7 @@ type MachineShotStats = {
   idleMinutes: number | null;
   morningShotGapCount: number;
   expectedCycleTimeSec: number | null;
+  serverCycleTimeSec?: number | null;
   isRunning: boolean;
 };
 
@@ -160,6 +162,9 @@ function buildMachineShotStats(
   recentStart: Date | null,
 ): MachineShotStats {
   const productionRow = getMachineMatrixValues(data, machine.machine_number);
+  const serverCycleTimeSec = data.cycle_time_estimates === undefined
+    ? undefined
+    : data.cycle_time_estimates[String(machine.machine_number)]?.cycle_time_seconds ?? null;
   const activeSamples: Array<{ index: number; time: Date; output: number; intervalMinutes: number }> = [];
   let latestPositiveSample: { time: Date; output: number; intervalMinutes: number } | undefined;
   let shotCount = 0;
@@ -216,6 +221,7 @@ function buildMachineShotStats(
       idleMinutes: null,
       morningShotGapCount,
       expectedCycleTimeSec: null,
+      serverCycleTimeSec,
       isRunning: false,
     };
   }
@@ -249,6 +255,7 @@ function buildMachineShotStats(
     idleMinutes,
     morningShotGapCount,
     expectedCycleTimeSec,
+    serverCycleTimeSec,
     isRunning: idleMinutes <= pauseThresholdMinutes,
   };
 }
@@ -273,6 +280,7 @@ function buildUnplannedProgressRow(key: string, shots: MachineShotStats): Realti
     idleMinutes: shots.idleMinutes,
     morningShotGapCount: shots.morningShotGapCount,
     expectedCycleTimeSec: shots.expectedCycleTimeSec,
+    serverCycleTimeSec: shots.serverCycleTimeSec,
     completedCount: 0,
     inProgressCount: 0,
     pendingCount: 0,
@@ -752,6 +760,7 @@ export function buildRealtimeProgressSummary(
       idleMinutes: shots?.idleMinutes ?? null,
       morningShotGapCount: shots?.morningShotGapCount ?? 0,
       expectedCycleTimeSec: shots?.expectedCycleTimeSec ?? null,
+      serverCycleTimeSec: shots?.serverCycleTimeSec,
       completedCount,
       inProgressCount,
       pendingCount,
@@ -974,6 +983,7 @@ function buildStatusBackedProgressSummary(
       idleMinutes: shots?.idleMinutes ?? null,
       morningShotGapCount: shots?.morningShotGapCount ?? 0,
       expectedCycleTimeSec: shots?.expectedCycleTimeSec ?? null,
+      serverCycleTimeSec: shots?.serverCycleTimeSec,
       completedCount,
       inProgressCount,
       pendingCount,

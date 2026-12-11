@@ -46,3 +46,10 @@ test("a new business day waits for a matching MES sample before classifying mach
   assert.equal(isMesDataReadyForBusinessDate(new Date("2026-09-29T08:00:00+08:00"), "2026-09-29"), true);
   assert.equal(isMesDataReadyForBusinessDate(null, "2026-09-29"), false);
 });
+
+test("the server estimate controls presentation, including explicit insufficient evidence", () => {
+  const running = { ...planned, isRunning: true, recentCycleTimeSec: 120 };
+  assert.equal(getBoardCycleTime({ ...running, serverCycleTimeSec: 118.5 }, "running"), 118.5);
+  assert.equal(getBoardCycleTime({ ...running, serverCycleTimeSec: null }, "running"), null);
+  assert.equal(getBoardCycleTime(running, "running"), 75);
+});

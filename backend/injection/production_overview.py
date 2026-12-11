@@ -16,6 +16,7 @@ from production.ai_retrievers import MACHINE_TONNAGE, get_injection_summary, par
 from production.models import InjectionDowntimeConfirmation, ProductionPlan
 from .models import (InjectionMonitoringRecord, InjectionProductionMachineDay,
                      InjectionProductionPartHistory)
+from .cycle_time_history import supported_cycle_time
 from .production_overview_identity import normalize_ct_part_no, normalize_history_part_no
 from .production_overview_constants import (CHART_HISTORY_DAYS, HISTORY_SCOPE, HISTORY_VERSION,
     HISTORY_WINDOW_DAYS, LIVE_CACHE_SECONDS, VERSION)
@@ -80,7 +81,7 @@ def reason_minutes(confirmations, start, reference):
 def row_metrics(row):
     row['achievement'] = rate(row['observed_qty'], row['planned_qty'])
     seconds, shots = row['positive_interval_seconds'], row['accepted_shots']
-    row['actual_ct'] = round(seconds / shots, 2) if seconds is not None and shots and shots > 0 else None
+    row['actual_ct'] = supported_cycle_time(seconds, shots)
     row['ct_delta_pct'] = rate(row['actual_ct'] - row['standard_ct'], row['standard_ct']) if row['actual_ct'] is not None and row['standard_ct'] else None
     return row
 

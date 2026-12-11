@@ -106,6 +106,10 @@ jobs:
             injection.test_production_overview_hotfix \
             injection.test_production_overview_ct_matching injection.test_production_overview_baseline
 
+      - name: Validate C/T archive and retention contracts
+        if: steps.scope.outputs.backend_required != 'false'
+        run: python scripts/check-cycle-time-history.py
+
       - name: Validate isolated OAuth and existing authentication contracts
         if: steps.scope.outputs.backend_required != 'false'
         run: |

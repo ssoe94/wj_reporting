@@ -11,6 +11,7 @@ from production.cavity import build_cavity_plan_groups, normalize_part_no as nor
 from .production_overview_identity import normalize_ct_part_no as normalize_part_no
 
 from .cycle_time_codec import unpack
+from .cycle_time_history import supported_cycle_time
 from .models import InjectionCycleTimeBucket
 
 
@@ -38,7 +39,7 @@ def _add(target, seconds, shots):
 
 def _finish(target):
     shots = target['shot_count']
-    target['cycle_time_seconds'] = round(target['positive_interval_seconds'] / shots, 2) if shots else None
+    target['cycle_time_seconds'] = supported_cycle_time(target['positive_interval_seconds'], shots)
     if 'machine_numbers' in target:
         target['machine_numbers'] = sorted(target['machine_numbers'])
 
@@ -158,7 +159,9 @@ def read_ct_archive(start_day, end_day, machine_no=None, *, part_nos=None,
                     })
                 result['physical_groups'].extend(physical.values())
         for name in found:
-            production_days[name] += 1
+            metrics = result['day_part_totals'][(day, name)]
+            if supported_cycle_time(metrics['positive_interval_seconds'], metrics['shot_count']) is not None:
+                production_days[name] += 1
         if history_limit and wanted and all(production_days[name] >= history_limit for name in wanted):
             break
 

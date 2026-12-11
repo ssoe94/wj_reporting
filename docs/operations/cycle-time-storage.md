@@ -26,3 +26,11 @@ Inspect an initial dry run and record before/after row counts, hourly aggregates
 ## Public board history loading
 
 The public endpoint still exposes only one exact part and a fixed 30-day summary. One archive scan builds shared, private cache entries for all part summaries for five minutes; separate requests no longer scan the same archive repeatedly. Part figures remain shot-weighted, with absent/ambiguous evidence unavailable. The board prefetches unique displayed part numbers sequentially into the same React Query cache used by the modal, refreshing every five minutes while visible. Date changes have separate keys; closed-page queues stop. The graph uses a monotone curve that does not overshoot the observed extrema, retains missing-date gaps and labels the maximum/minimum (one combined label for flat data).
+
+## Counter measurement timestamps and C/T estimates
+
+Apply the nullable counter timing fields before deploying the two minute collector that writes them. Existing slot time remains the key for production totals and work dates. The C/T calculation uses paired MES timestamps when present and identifies legacy slot timing separately. Old rows retain their original evidence. Long flat runs, incompatible timing, resets and gaps can exclude shots from C/T. The production counter still advances and the archive records the exclusion. A displayed estimate needs at least three eligible shots across the requested interval.
+
+The board profile of the production matrix includes versioned C/T estimates for the latest hour inside the production day. The board shows unavailable when the server returns an empty estimate. Historical C/T uses the same interval rules and aggregates the eligible seconds and shots.
+
+The collector replays at most one closed production day per run out of the last six. Existing archive revisions are retained when detailed observation coverage has fallen. Versioned overview and part histories refresh after the archive replay. For a specific date outside the automatic window, verify the source coverage before using the existing archive command. The database cannot recover an original measurement timestamp that was never stored.

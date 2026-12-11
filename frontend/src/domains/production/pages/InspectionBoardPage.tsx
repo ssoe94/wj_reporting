@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { AlertTriangle, ArrowLeft, ArrowUpRight, Check, Circle, ClipboardList, History, Maximize2, Pause, RefreshCw, X } from 'lucide-react';
-import { getInjectionProductionMatrix } from '@/domains/mes/api';
+import { getInjectionBoardMatrix } from '@/domains/mes/api';
 import { useShanghaiBusinessDate } from '@/shared/hooks/useShanghaiBusinessDate';
 import { useStoredLanguage } from '@/shared/i18n/language';
 import { getProductionPlanSummary, getProductionStatus } from '../api';
@@ -86,7 +86,7 @@ export function InspectionBoardPage() {
   const previousQualityStates = useRef<Record<number, InjectionQualityState | null>>({});
   const planQuery = useQuery({ queryKey: ['production-plan-summary', businessDate, 'inspection-board'], queryFn: () => getProductionPlanSummary(businessDate), refetchInterval: 60_000 });
   const statusQuery = useQuery({ queryKey: ['production-status', businessDate, 'inspection-board'], queryFn: () => getProductionStatus(businessDate), refetchInterval: 60_000 });
-  const mesQuery = useQuery({ queryKey: ['mes', 'inspection-board-matrix', businessDate], queryFn: () => getInjectionProductionMatrix(), refetchInterval: 60_000 });
+  const mesQuery = useQuery({ queryKey: ['mes', 'inspection-board-matrix', businessDate], queryFn: () => getInjectionBoardMatrix(), refetchInterval: 60_000 });
   const transportError = planQuery.isError || statusQuery.isError || mesQuery.isError;
   const loading = planQuery.isPending || statusQuery.isPending || mesQuery.isPending;
   const refreshing = planQuery.isFetching || statusQuery.isFetching || mesQuery.isFetching;

@@ -6,6 +6,7 @@ from django.utils import timezone
 from production.ai_metrics import SHANGHAI_TZ
 from production.models import ProductionPlan
 from .models import InjectionProductionPartHistory
+from .cycle_time_history import RECENT_REPLAY_DAYS
 from .production_overview_constants import (BASELINE_DAYS, BASELINE_MIN_DAYS, HISTORY_VERSION,
                                             HISTORY_WINDOW_DAYS)
 from .production_overview_ct import latest_part_histories, read_ct_archive
@@ -23,16 +24,19 @@ def refresh_part_histories(*, now=None):
         return []
     today = (local - timedelta(hours=8)).date()
     oldest = today - timedelta(days=3)
+    previous_history_pairs = set(InjectionProductionPartHistory.objects.filter(
+        business_date__gte=today - timedelta(days=RECENT_REPLAY_DAYS), business_date__lt=oldest,
+    ).exclude(calc_version=HISTORY_VERSION).values_list('business_date', 'part_no'))
     required = defaultdict(set)
     for day, part in ProductionPlan.objects.filter(
-        plan_type='injection', plan_date__range=(oldest, today),
+        plan_type='injection', plan_date__range=(today - timedelta(days=RECENT_REPLAY_DAYS), today),
     ).values_list('plan_date', 'part_no'):
         name = normalize_history_part_no(part)
-        if name:
+        if name and (day >= oldest or (day, name) in previous_history_pairs):
             required[day].add(name)
     saved = defaultdict(set)
     for day, part in InjectionProductionPartHistory.objects.filter(
-        business_date__range=(oldest, today), calc_version=HISTORY_VERSION,
+        business_date__range=(today - timedelta(days=RECENT_REPLAY_DAYS), today), calc_version=HISTORY_VERSION,
     ).values_list('business_date', 'part_no'):
         saved[day].add(part)
     for day in sorted(required, reverse=True):

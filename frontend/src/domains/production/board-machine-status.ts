@@ -3,7 +3,7 @@ import type { RealtimeProgressRow } from "./realtime-progress";
 export type BoardTone = "running" | "warning" | "shot_issue" | "production_stopped" | "transition_review" | "stopped" | "overproducing" | "completed" | "unplanned" | "idle" | "stale";
 
 type MachineEvidence = Pick<RealtimeProgressRow,
-  "hasPlan" | "isRunning" | "shotCount" | "lastShotAt" | "progressRate" | "transition" | "expectedCycleTimeSec" | "recentCycleTimeSec"
+  "hasPlan" | "isRunning" | "shotCount" | "lastShotAt" | "progressRate" | "transition" | "expectedCycleTimeSec" | "recentCycleTimeSec" | "serverCycleTimeSec"
 >;
 
 export function isMesDataReadyForBusinessDate(latestTime: Date | null, businessDate: string): boolean {
@@ -33,10 +33,10 @@ export function getBoardTone(row: MachineEvidence | undefined, elapsedRate: numb
 }
 
 export function getBoardCycleTime(row: MachineEvidence | undefined, tone: BoardTone): number | null {
-  const cycleTime = row?.expectedCycleTimeSec;
+  const cycleTime = row?.serverCycleTimeSec === undefined ? row?.expectedCycleTimeSec : row.serverCycleTimeSec;
   if (!cycleTime || !Number.isFinite(cycleTime) || cycleTime <= 0) return null;
   if (tone === "stale" || tone === "shot_issue" || tone === "production_stopped" || tone === "transition_review" || tone === "stopped" || tone === "idle" || tone === "completed") return null;
-  // The active-slot estimate excludes long zero-counter gaps; such a value is
+  // The observed-run estimate excludes long zero-counter gaps; such a value is
   // misleading when the observed hour contains far fewer shots than it implies.
   if (row?.recentCycleTimeSec && row.recentCycleTimeSec > cycleTime * 3) return null;
   return cycleTime;
