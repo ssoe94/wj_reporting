@@ -566,4 +566,4 @@ class InjectionMonitoringRecordSerializer(serializers.ModelSerializer):
     """사출기 모니터링 기록 Serializer"""
     class Meta:
         model = InjectionMonitoringRecord
-        fields = ('id', 'machine_name', 'device_code', 'timestamp', 'capacity', 'oil_temperature', 'power_kwh')
+        fields = '__all__'
