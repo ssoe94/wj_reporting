@@ -544,6 +544,9 @@ class InjectionMonitoringRecord(models.Model):
     device_code = models.CharField('Device Code', max_length=100, db_index=True)
     timestamp = models.DateTimeField('측정시간', db_index=True)
     capacity = models.FloatField('생산량', null=True, blank=True)
+    capacity_source_timestamp = models.DateTimeField(null=True)
+    capacity_collected_at = models.DateTimeField(null=True)
+    capacity_source_value = models.FloatField(null=True)
     oil_temperature = models.FloatField('오일온도', null=True, blank=True)
     power_kwh = models.FloatField('Power (kWh)', null=True, blank=True)
 
