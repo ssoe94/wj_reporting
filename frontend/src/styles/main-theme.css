@@ -2,6 +2,7 @@
 @import "./design-tokens.css";
 @import "./field-legacy-appearance.css";
 @import "./injection-board-legacy-appearance.css";
+@import "./injection-board.css";
 :root {
   --wj-font-xs: 0.75rem;
   --wj-font-sm: 0.875rem;

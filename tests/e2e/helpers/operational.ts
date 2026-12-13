@@ -169,7 +169,7 @@ export async function installDeepAnalysisMocks(
 
 export async function installOperationalApiMocks(
   page: Page,
-  options: { unplannedRunning?: boolean; completedStopped?: boolean } = {},
+  options: { unplannedRunning?: boolean; completedStopped?: boolean; boardSources?: boolean } = {},
 ) {
   const date = '2026-05-18';
   const planRecord = {
@@ -699,7 +699,13 @@ export async function installOperationalApiMocks(
             total_planned: 200,
             total_actual: 180,
             progress: 90,
-            parts: [{
+            // Two products require explicit shot allocation to confirm a model change.
+            parts: options.boardSources ? [
+              { plan_id: 1, part_no: 'PART-A', model_name: 'MODEL-A', planned_quantity: 100,
+                allocated_shots: 50, actual_quantity: 100, progress: 100 },
+              { plan_id: 2, part_no: 'PART-B', model_name: 'MODEL-B', planned_quantity: 100,
+                allocated_shots: 40, actual_quantity: 80, progress: 80 },
+            ] : [{
               part_no: 'PART-A',
               model_name: 'MODEL-A',
               planned_quantity: 100,
@@ -1147,6 +1153,9 @@ export async function installOperationalApiMocks(
         interval_type: '2min',
         columns: timeSlots.length,
         time_slots: timeSlots,
+        machine_sources: options.boardSources || options.completedStopped ? Object.fromEntries(machines.map(machine => [
+          machine.machine_number, { status: 'ok', latest_capacity_at: timeSlots[slotCount - 1].time },
+        ])) : undefined,
         machines,
         cumulative_production_matrix: cumulativeProductionMatrix,
         actual_production_matrix: actualProductionMatrix,

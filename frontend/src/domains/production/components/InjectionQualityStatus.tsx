@@ -17,6 +17,7 @@ export interface InjectionQualityStatusProps {
   transportError?: boolean;
   /** Optional shared board clock. Otherwise this component wakes only at known deadlines. */
   nowMs?: number;
+  compact?: boolean;
 }
 
 type QualityTone = 'ok' | 'wait' | 'bad' | 'none';
@@ -68,7 +69,7 @@ const COPY = {
   },
 } as const;
 
-export function InjectionQualityStatus({ state, expectedScope, language, transportError = false, nowMs }: InjectionQualityStatusProps) {
+export function InjectionQualityStatus({ state, expectedScope, language, transportError = false, nowMs, compact = false }: InjectionQualityStatusProps) {
   const copy = COPY[language];
   const [open, setOpen] = useState(false);
   const [, wakeAtDeadline] = useState(0);
@@ -119,8 +120,8 @@ export function InjectionQualityStatus({ state, expectedScope, language, transpo
   const firstTone = qualityTone(view.firstStatus);
   const periodicTone = periodicOverdue ? 'bad' : qualityTone(view.periodicStatus);
   const bandStatus = (status: QualityCheckStatus) => status === 'failed' ? (language === 'ko' ? '불량' : '不合格') : copy.status[status];
-  const firstText = `${copy.first} ${bandStatus(view.firstStatus)}`;
-  const periodicText = `${copy.periodic} ${periodicOverdue ? copy.schedule.overdue : bandStatus(view.periodicStatus)}`;
+  const firstText = `${compact && language === 'ko' ? '초품' : copy.first} ${bandStatus(view.firstStatus)}`;
+  const periodicText = `${compact && language === 'ko' ? '타임' : copy.periodic} ${periodicOverdue && !(compact && view.periodicStatus === 'failed') ? copy.schedule.overdue : bandStatus(view.periodicStatus)}`;
   // Show the next due time only while the schedule is verified and not yet overdue.
   const nextDueLabel = view.scheduleStatus === 'scheduled' && data?.periodic.next_due_at
     ? new Intl.DateTimeFormat(language === 'zh' ? 'zh-CN' : 'ko-KR', {
@@ -129,7 +130,8 @@ export function InjectionQualityStatus({ state, expectedScope, language, transpo
     : null;
   const failureText = view.counts.failed > 0
     ? `${view.historical ? `${copy.history} ` : ''}${copy.status.failed} ${view.counts.failed}${copy.count}` : '';
-  const fullLabel = `${copy.details}: ${statusText}${failureText ? ` · ${failureText}` : ''} · ${freshnessText} · ${copy.sync} ${formatTime(data?.last_success_at)}`;
+  const scheduleLabel = periodicOverdue ? copy.schedule.overdue : nextDueLabel;
+  const fullLabel = `${copy.details}: ${statusText}${compact && scheduleLabel ? ` · ${scheduleLabel}` : ''}${failureText ? ` · ${failureText}` : ''} · ${freshnessText} · ${copy.sync} ${formatTime(data?.last_success_at)}`;
   const alertList = (values: QualityWarning[]) => values.length > 0 && (
     <ul className="injection-quality__warnings">{values.map((value, index) => <li key={`${value}-${index}`}>{copy.warnings[value]}</li>)}</ul>
   );
@@ -159,7 +161,7 @@ export function InjectionQualityStatus({ state, expectedScope, language, transpo
         <span className={`injection-quality__tone injection-quality__tone--${firstTone}`}>{firstText}</span>
         <span className={`injection-quality__tone injection-quality__tone--${periodicTone}`}>
           {periodicText}
-          {nextDueLabel ? <span className="injection-quality__next">{language === 'ko' ? '다음' : '下次'} {nextDueLabel}</span> : null}
+          {nextDueLabel ? <span className="injection-quality__next">{compact ? '' : language === 'ko' ? '다음 ' : '下次 '}{nextDueLabel}</span> : null}
         </span>
       </span>
     </button>
