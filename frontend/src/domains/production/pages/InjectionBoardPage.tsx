@@ -1,6 +1,7 @@
 import { InjectionQualityStatus } from '../components/InjectionQualityStatus';
 import { MesProductionReadStatusPanel } from '../components/MesProductionReadStatusPanel';
-import { reduceInjectionQuality } from '../injection-quality-status';
+import { deriveInjectionQuality, reduceInjectionQuality, type InjectionQualityState } from '../injection-quality-status';
+import { selectBoardReminders, type BoardReminder } from '../board-reminders';
 import { selectBoardInspection } from '../injection-quality-binding';
 import { boardPartQueryOptions } from "../board-part-api";
 import { BOARD_PART_STALE_MS, prefetchBoardParts } from "../board-part-prefetch";
@@ -12,7 +13,7 @@ import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { MarqueeLine } from "@/shared/components/MarqueeLine";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { History, Maximize2, Minimize2, RefreshCw } from "lucide-react";
+import { AlertCircle, ArrowLeftRight, CheckCircle2, ChevronRight, History, Maximize2, Minimize2, PauseCircle, RefreshCw } from "lucide-react";
 import { reloadAfterAuthRefreshSettles } from "@/domains/auth/auth-refresh";
 import {
   getInjectionBoardMatrix,
@@ -39,7 +40,7 @@ const PREVIOUS_SUMMARY_CACHE_PREFIX = "injection-board:previous-summary:";
 const PREVIOUS_SUMMARY_CACHE_VERSION = 4;
 // One calm hue for production; consecutive products alternate two shades and a
 // thin divider marks each change. Status colors stay reserved for the card state.
-const BOARD_PRODUCT_SHADES = ["#0f6e56", "#1d9e75"] as const;
+const BOARD_PRODUCT_SHADES = ["#187eac", "#48a3c7"] as const;
 
 type PreviousSummaryCache = {
   version: number;
@@ -78,9 +79,10 @@ type BoardMachine = {
 
 const boardCopy = {
   ko: {
-    eyebrow: "INJECTION LIVE BOARD",
     title: "사출 실시간 현황판",
-    subtitle: "계획, 생산 실적과 최근 60분 C/T를 1분마다 갱신합니다.",
+    reminders: "타임체크 알림", noReminders: "확인된 알림 없음", nextPage: "다음 알림",
+    reminder: { failed: "불합격", overdue: "지연", waiting: "대기", in_progress: "진행 중" },
+    changePending: "교체 추정", newPending: "전환 추정",
     productionDate: "기준일",
     refreshed: "화면 갱신",
     dataTime: "MES 기준",
@@ -119,7 +121,6 @@ const boardCopy = {
     planProgress: "계획 생산 진도",
     actionRequired: "즉시 확인 필요",
     totalMachines: "전체 설비",
-    managementRequired: "관리 필요",
     timeProgress: "시간 기준",
     paceTitle: "시간 기준 대비 진도",
     progressGap: "진도 차이",
@@ -137,7 +138,6 @@ const boardCopy = {
     newRunEstimate: "모델 전환 추정·현장 확인",
     overproducing: "초과 생산 중",
     completed: "생산 완료",
-    statusCheckMachines: "형합·상태 이상 설비",
     completedMachines: "완료 설비",
     idle: "형합 미관측",
     stale: "데이터 지연",
@@ -146,9 +146,7 @@ const boardCopy = {
     totalPlan: "계획",
     totalActual: "실적",
     completion: "완료율",
-    statusChecks: "형합·상태 이상",
     ctWarnings: "C/T 주의",
-    rateWarnings: "진도주의",
     unplanned: "계획없음",
     currentCt: "현재 C/T",
     recentCt: "최근 60분 기준",
@@ -171,9 +169,10 @@ const boardCopy = {
     staleBanner: "일부 설비의 수집 데이터가 없거나 5분 이상 지연됐습니다. 해당 설비의 가동·정지 판단은 보류합니다.",
   },
   zh: {
-    eyebrow: "INJECTION LIVE BOARD",
     title: "注塑实时看板",
-    subtitle: "计划、生产实绩与最近60分钟周期每分钟更新。",
+    reminders: "巡检提醒", noReminders: "暂无已确认的提醒", nextPage: "下一页提醒",
+    reminder: { failed: "不合格", overdue: "已逾期", waiting: "待检", in_progress: "进行中" },
+    changePending: "待确认换模", newPending: "推测已换型",
     productionDate: "基准日",
     refreshed: "页面更新",
     dataTime: "MES基准",
@@ -212,7 +211,6 @@ const boardCopy = {
     planProgress: "计划生产进度",
     actionRequired: "需要立即确认",
     totalMachines: "全部设备",
-    managementRequired: "需要管理",
     timeProgress: "时间进度",
     paceTitle: "相对时间进度",
     progressGap: "进度差异",
@@ -230,7 +228,6 @@ const boardCopy = {
     newRunEstimate: "推测已换型·待现场确认",
     overproducing: "超额生产中",
     completed: "生产完成",
-    statusCheckMachines: "合模·状态异常设备",
     completedMachines: "完成设备",
     idle: "未观测到合模",
     stale: "数据延迟",
@@ -239,9 +236,7 @@ const boardCopy = {
     totalPlan: "计划",
     totalActual: "实绩",
     completion: "完成率",
-    statusChecks: "合模·状态异常",
     ctWarnings: "周期注意",
-    rateWarnings: "进度注意",
     unplanned: "无计划",
     currentCt: "当前周期",
     recentCt: "最近60分钟基准",
@@ -263,7 +258,7 @@ const boardCopy = {
     error: "无法读取看板数据，将在1分钟后重试。",
     staleBanner: "部分设备的采集数据缺失或延迟超过5分钟，暂不判定其运行或停机状态。",
   },
-} satisfies Record<AppLanguage, Record<string, string>>;
+} satisfies Record<AppLanguage, Record<string, string | Record<string, string>>>;
 
 function formatNumber(value: number) {
   return new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.max(0, value));
@@ -943,6 +938,82 @@ function MachineHistoryDialog({ machine, businessDate, language, onClose }: {
   );
 }
 
+type InspectionInput = ReturnType<typeof selectBoardInspection>;
+
+function inspectionBatch(inputs: InspectionInput[], previous: InjectionQualityState[] = []) {
+  return inputs.map(({ scope, payload }, index) => {
+    const availability = payload && typeof payload === "object" && "availability" in payload
+      ? payload.availability : undefined;
+    return {
+      scope, error: availability === "error",
+      state: reduceInjectionQuality(previous[index], availability === "unavailable" ? null : payload, scope),
+    };
+  });
+}
+
+/** Share one read generation and one expiry clock across all cards and the reminder list. */
+function useBoardInspections(inputs: InspectionInput[], transportError: boolean) {
+  const [batch, setBatch] = useState(() => ({ inputs, entries: inspectionBatch(inputs) }));
+  if (batch.inputs !== inputs) {
+    // A plan switch must clear any old result before the children paint.
+    setBatch({ inputs, entries: inspectionBatch(inputs, batch.entries.map(entry => entry.state)) });
+  }
+  const [, wake] = useState(0);
+  const now = Date.now();
+  const entries = batch.entries;
+  useEffect(() => {
+    const deadlines = entries.flatMap(({ state }) => [state.data?.fresh_until, state.data?.periodic.next_due_at])
+      .map(value => value ? Date.parse(value) : NaN).filter(time => time > now);
+    if (!deadlines.length) return;
+    const timer = window.setTimeout(() => wake(n => n + 1),
+      Math.min(2_147_483_647, Math.max(1, Math.min(...deadlines) - Date.now() + 1)));
+    return () => window.clearTimeout(timer);
+  }, [entries, now]);
+  const views = entries.map(({ state, scope, error }) =>
+    deriveInjectionQuality(state, scope, now, { transportError: transportError || error }));
+  return { entries, now, reminders: selectBoardReminders(views) };
+}
+
+function InspectionReminders({ items, language }: { items: BoardReminder[]; language: AppLanguage }) {
+  const copy = boardCopy[language];
+  const [page, setPage] = useState(0);
+  const pages = Math.ceil(items.length / 4);
+  const current = page < pages ? page : 0;
+  return (
+    <article className="injection-board-reminders">
+      <header>
+        <History aria-hidden="true" />{copy.reminders}
+        {pages > 1 && <button type="button" aria-label={copy.nextPage} onClick={() => setPage((current + 1) % pages)}>
+          {current + 1}/{pages}<ChevronRight aria-hidden="true" />
+        </button>}
+      </header>
+      {!items.length && <p>{copy.noReminders}</p>}
+      {items.slice(current * 4, current * 4 + 4).map(({ machineNumber, kind, dueAt }) => (
+        <div key={machineNumber} data-kind={kind}>
+          <strong>{String(machineNumber).padStart(2, "0")}</strong>{language === "ko" ? "호기" : "号机"}
+          <b>{kind === "scheduled" ? formatTime(dueAt) : copy.reminder[kind]}</b>
+        </div>
+      ))}
+    </article>
+  );
+}
+
+function StatusIcon({ tone }: { tone: BoardTone }) {
+  if (tone === "production_stopped") return <PauseCircle aria-hidden="true" />;
+  if (tone === "completed") return <CheckCircle2 aria-hidden="true" />;
+  if (tone === "stopped") return <ArrowLeftRight aria-hidden="true" />;
+  if (tone === "running" || tone === "idle") return <i aria-hidden="true" />;
+  return <AlertCircle aria-hidden="true" />;
+}
+
+function machineLabel(machine: BoardMachine, copy: typeof boardCopy.ko) {
+  const pending = machine.tone !== "stale" && machine.tone !== "shot_issue" && machine.tone !== "production_stopped"
+    && machine.row?.transition?.phase === "new_running" && machine.row.transition.confirmation_status === "pending";
+  const full = pending ? copy.newRunEstimate : getStatusLabel(machine.tone, copy);
+  const short = pending ? copy.newPending : machine.tone === "transition_review" ? copy.changePending : full;
+  return { full, short };
+}
+
 function MachineBoardCard({
   onPartSummary,
   businessDate,
@@ -951,6 +1022,7 @@ function MachineBoardCard({
   language,
   inspection,
   inspectionTransportError,
+  now,
   elapsedRate,
 }: {
   onPartSummary: (partNo: string) => void;
@@ -958,24 +1030,14 @@ function MachineBoardCard({
   isVisitorMode: boolean;
   machine: BoardMachine;
   language: AppLanguage;
-  inspection: ReturnType<typeof selectBoardInspection>;
+  inspection: ReturnType<typeof inspectionBatch>[number];
+  now: number;
   inspectionTransportError: boolean;
   /** Elapsed share of the business day at the latest MES time, 0-100. */
   elapsedRate: number;
 }) {
   const copy = boardCopy[language];
-  const { businessDate: qualityDate, machineNumber: qualityMachine,
-    currentPlanId: qualityPlan, planVersion: qualityVersion } = inspection.scope;
-  const qualityScope = useMemo(() => ({ businessDate: qualityDate, machineNumber: qualityMachine,
-    currentPlanId: qualityPlan, planVersion: qualityVersion }),
-    [qualityDate, qualityMachine, qualityPlan, qualityVersion]);
-  const sourceAvailability = inspection.payload && typeof inspection.payload === 'object'
-    && 'availability' in inspection.payload ? inspection.payload.availability : undefined;
-  const qualityPayload = sourceAvailability === 'unavailable' ? null : inspection.payload;
-  const [qualityState, setQualityState] = useState(() => reduceInjectionQuality(null, qualityPayload, qualityScope));
-  useEffect(() => {
-    setQualityState(previous => reduceInjectionQuality(previous, qualityPayload, qualityScope));
-  }, [qualityPayload, qualityScope]);
+  const status = machineLabel(machine, copy);
   const row = machine.row;
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyLabel = language === "ko" ? "형합·C/T 이력" : "合模与 C/T 历史";
@@ -987,12 +1049,10 @@ function MachineBoardCard({
     <article className={`injection-board-card injection-board-card--${machine.tone}`} data-machine={machine.machineNumber}>
       <header className="injection-board-card__header">
         <div>
-          <strong>{machine.machineNumber}{language === "ko" ? "호기" : "号机"}</strong>
+          <strong>{String(machine.machineNumber).padStart(2, "0")}<span className="board-sr">{language === "ko" ? "호기" : "号机"}</span></strong>
           <span>{machine.tonnage === "-" ? "-" : `${machine.tonnage}T`}</span>
         </div>
-        <em>{machine.tone !== "shot_issue" && machine.tone !== "production_stopped" && row?.transition?.phase === "new_running" && row.transition.confirmation_status === "pending"
-            ? copy.newRunEstimate
-            : getStatusLabel(machine.tone, copy)}</em>
+        <em title={status.full} aria-label={status.full}><StatusIcon tone={machine.tone} />{status.short}</em>
       </header>
 
       <MarqueeLine
@@ -1011,39 +1071,27 @@ function MachineBoardCard({
       </MarqueeLine>
 
       <div className="injection-board-card__metrics">
-        <div className="injection-board-card__metric">
-          <div className="injection-board-card__metric-head">
-            <span className="injection-board-card__metric-label" title={copy.recentCt}>
-              {isVisitorMode ? copy.visitorCt : copy.currentCt}
-            </span>
-            {!isVisitorMode ? (
-              <button type="button" className="injection-board-card__metric-link" onClick={() => setHistoryOpen(true)} aria-haspopup="dialog" title={historyLabel} aria-label={`${machine.machineNumber}${language === "ko" ? "호기" : "号机"} · ${historyLabel}`}>
-                <History aria-hidden="true" size={13} strokeWidth={2.4} />
-              </button>
-            ) : null}
-          </div>
+        <div className="injection-board-card__values">
           <strong className={isVisitorMode ? "injection-board-card__ct-range" : undefined}>
-            {machine.currentCycleTimeSec === null
-              ? "—"
-              : isVisitorMode
-                ? `${(machine.currentCycleTimeSec * VISITOR_CYCLE_TIME_MIN_MULTIPLIER).toFixed(1)}–${(machine.currentCycleTimeSec * VISITOR_CYCLE_TIME_MAX_MULTIPLIER).toFixed(1)}s`
-                : `${machine.currentCycleTimeSec.toFixed(1)}s`}
+            {machine.currentCycleTimeSec === null ? "—" : isVisitorMode
+              ? `${(machine.currentCycleTimeSec * VISITOR_CYCLE_TIME_MIN_MULTIPLIER).toFixed(1)}–${(machine.currentCycleTimeSec * VISITOR_CYCLE_TIME_MAX_MULTIPLIER).toFixed(1)}s`
+              : <>{machine.currentCycleTimeSec.toFixed(1)}<span>s</span></>}
+          </strong>
+          <strong title={row?.hasPlan ? copy.progress : copy.actualShots}>
+            {row?.hasPlan ? `${row.progressRate.toFixed(1)}%` : row?.shotCount ? `${formatNumber(row.shotCount)}${copy.shots}` : "—"}
           </strong>
         </div>
-        <div className="injection-board-card__metric">
-          <div className="injection-board-card__metric-head">
-            <span className="injection-board-card__metric-label">{copy.progress}</span>
-            {paceGap !== null ? (
-              <i className="injection-board-card__pace" title={copy.paceTitle} aria-label={`${copy.paceTitle} ${paceText}`}>{paceText}</i>
-            ) : null}
-          </div>
-          <strong>{row?.hasPlan ? `${row.progressRate.toFixed(1)}%` : row?.shotCount ? `${formatNumber(row.shotCount)}${copy.shots}` : "-"}</strong>
-          <small>
-            {row?.hasPlan
-              ? <b>{formatNumber(row.estimatedQty)} / {formatNumber(row.plannedQty)}</b>
-              : <span>{copy.unplanned}</span>}
-
-          </small>
+        <div className="injection-board-card__details">
+          {isVisitorMode ? <span>{copy.visitorCt}</span> : (
+            <button type="button" className="injection-board-card__metric-link" onClick={() => setHistoryOpen(true)}
+              aria-haspopup="dialog" title={copy.recentCt} aria-label={`${machine.machineNumber}${language === "ko" ? "호기" : "号机"} · ${historyLabel}`}>
+              C/T <History aria-hidden="true" />
+            </button>
+          )}
+          {paceText && <i className="injection-board-card__pace" title={copy.paceTitle} aria-label={`${copy.paceTitle} ${paceText}`}>{paceText}</i>}
+          <b title={`${copy.actual} / ${copy.plan}`}>
+            {row?.hasPlan ? `${formatNumber(row.estimatedQty)} / ${formatNumber(row.plannedQty)}` : row?.shotCount ? copy.actualShots : copy.unplanned}
+          </b>
         </div>
       </div>
 
@@ -1058,8 +1106,8 @@ function MachineBoardCard({
       />
       {historyOpen && !isVisitorMode ? <MachineHistoryDialog machine={machine} businessDate={businessDate} language={language} onClose={() => setHistoryOpen(false)} /> : null}
       <footer className="injection-board-card__footer-with-quality">
-        <InjectionQualityStatus state={qualityState} expectedScope={qualityScope}
-          language={language} transportError={inspectionTransportError || sourceAvailability === 'error'} />
+        <InjectionQualityStatus compact nowMs={now} state={inspection.state} expectedScope={inspection.scope}
+          language={language} transportError={inspectionTransportError || inspection.error} />
       </footer>
     </article>
   );
@@ -1384,17 +1432,22 @@ export function InjectionBoardPage() {
   const { plannedRunningCount, unplannedRunningCount, totalRunningCount, idleMachineCount, staleMachineCount } = summarizeBoardAvailability(machines);
   const staleMachineLabels = machines.filter((machine) => machine.tone === "stale")
     .map((machine) => `${machine.machineNumber}${language === "ko" ? "호기" : "号机"}`).join(", ");
-  const statusCheckCount = machines.filter((machine) => machine.tone === "stopped" || machine.tone === "production_stopped" || machine.tone === "shot_issue").length;
-  const warningCount = machines.filter((machine) => machine.tone === "warning" || machine.tone === "transition_review").length;
-  const plannedMachineCount = machines.filter((machine) => machine.row?.hasPlan).length;
-  const statusCheckMachineLabels = machines
-    .filter((machine) => machine.tone === "stopped" || machine.tone === "production_stopped" || machine.tone === "shot_issue")
-    .map((machine) => `${machine.machineNumber}${language === "ko" ? "호기" : "号机"}`)
-    .join(", ");
-  const unplannedMachineLabels = machines
-    .filter((machine) => machine.tone === "unplanned")
-    .map((machine) => `${machine.machineNumber}${language === "ko" ? "호기" : "号机"}`)
-    .join(", ");
+  const plannedMachineCount = machines.filter(machine => machine.row?.hasPlan).length;
+  const alerts = machines.filter(machine => ["stopped", "production_stopped", "shot_issue", "warning", "transition_review", "unplanned"].includes(machine.tone));
+  const runningPct = 100 * totalRunningCount / MACHINE_COUNT;
+  const inspectionInputs = useMemo(() => {
+    const records = planData?.injection.records ?? [];
+    return machines.map(machine => selectBoardInspection({
+      businessDate, requestedBusinessDate, machineNumber: machine.machineNumber,
+      currentPlanId: machine.row?.transition?.current_plan_id,
+      planDate: planData?.plan_date, planRecords: records,
+      machinePlanIds: records.filter(record => getMachineNumber(record.machine_name) === machine.machineNumber)
+        .map(record => record.id),
+      statusMachines: statusData?.injection ?? [],
+    }));
+  }, [businessDate, requestedBusinessDate, machines, planData, statusData]);
+  const inspectionError = statusQuery.isError || planQuery.isError;
+  const inspections = useBoardInspections(inspectionInputs, inspectionError);
   const completionRate = summary.plannedQty > 0 ? (summary.estimatedQty / summary.plannedQty) * 100 : 0;
   const isLoading = planQuery.isPending || statusQuery.isPending || mesQuery.isPending;
   const isRefreshing = planQuery.isFetching || statusQuery.isFetching || mesQuery.isFetching;
@@ -1479,7 +1532,7 @@ export function InjectionBoardPage() {
   }
 
   return (
-    <main className={`injection-board${isVisitorMode ? " injection-board--visitor" : ""}`}>
+    <main lang={language} className={`injection-board${isVisitorMode ? " injection-board--visitor" : ""}`}>
       <header className={`injection-board__topbar${isMobileHeaderCompact ? " is-compact" : ""}`}>
         <div className="injection-board__title">
           <button
@@ -1493,9 +1546,7 @@ export function InjectionBoardPage() {
             <img alt="" aria-hidden="true" className="injection-board__logo" src="/logo-transparent.png" />
           </button>
           <div className="injection-board__heading">
-            <span>{copy.eyebrow}</span>
             <h1>{copy.title}</h1>
-            <p>{copy.subtitle}</p>
           </div>
         </div>
         <div className="injection-board__meta">
@@ -1543,83 +1594,85 @@ export function InjectionBoardPage() {
         </div>
       </header>
 
-      {staleMachineCount > 0 ? <div className="injection-board__stale-banner">{copy.staleBanner} {staleMachineLabels} ({staleMachineCount}{copy.machines})</div> : null}
-      {isError ? <div className="injection-board__error">{copy.error}</div> : null}
+      {!showBlockingLoading && (isError || staleMachineCount > 0) && (
+        <div className="injection-board__notice" role="status">
+          {isError && <span>{copy.error}</span>}
+          {staleMachineCount > 0 && <span title={staleMachineLabels}>{copy.staleBanner} ({staleMachineCount}{copy.machines})</span>}
+        </div>
+      )}
 
-      <section className="injection-board__grid" aria-busy={isLoading}>
+      <section className="injection-board__summary">
         <article className="injection-board-summary injection-board-summary--overview">
-          <header>
-            <div><span>01</span><strong>{copy.overview}</strong></div>
-            <em>{copy.totalMachines} {MACHINE_COUNT}{copy.machines}</em>
-          </header>
-          <div className="injection-board-summary__hero">
-            <strong>{totalRunningCount} / {MACHINE_COUNT}</strong><span>{copy.running}</span>
+          <div className="board-dial">
+            <svg viewBox="0 0 40 40" aria-hidden="true">
+              <circle cx="20" cy="20" r="17" />
+              <circle cx="20" cy="20" r="17" transform="rotate(-90 20 20)"
+                strokeDasharray={`${runningPct * Math.PI * 0.34} ${34 * Math.PI}`} />
+            </svg>
+            <strong>{runningPct.toFixed(1)}%</strong>
           </div>
-          <div className="injection-board-summary__metrics">
-            <span>{copy.plannedEquipment}<strong>{plannedRunningCount} / {plannedMachineCount}{copy.machines}</strong></span>
-            <span>{copy.unplannedRunning}<strong>{unplannedRunningCount}{copy.machines}</strong></span>
-            <span>{copy.idle}<strong>{idleMachineCount}{copy.machines}</strong></span>
+          <div>
+            <b>{copy.running} {totalRunningCount} / {MACHINE_COUNT}</b>
+            <span>{copy.plannedEquipment} {plannedRunningCount} / {plannedMachineCount}</span>
+            <span>{copy.unplannedRunning} {unplannedRunningCount} · {copy.idle} {idleMachineCount}</span>
           </div>
-          <footer><span>{copy.statusCheckMachines}</span><strong>{statusCheckMachineLabels || copy.noIssue}</strong></footer>
         </article>
-
         <article className="injection-board-summary injection-board-summary--plan">
-          <header>
-            <div><span>02</span><strong>{copy.planProgress}</strong></div>
-            <em>{copy.timeProgress} {elapsedRate.toFixed(1)}%</em>
-          </header>
-          <div className="injection-board-summary__hero">
-            <strong>{completionRate.toFixed(1)}%</strong><span>{copy.completion}</span>
+          <div>
+            <span>{copy.previousPlanResult}</span>
+            <strong>{summary.plannedQty > 0 ? `${completionRate.toFixed(1)}%` : "—"}</strong>
           </div>
-          <div className="injection-board-summary__metrics">
-            <span>{copy.totalActual}<strong>{formatNumber(summary.estimatedQty)}</strong></span>
-            <span>{copy.totalPlan}<strong>{formatNumber(summary.plannedQty)}</strong></span>
-            <span>{copy.timeProgress}<strong>{elapsedRate.toFixed(1)}%</strong></span>
+          <div>
+            <b className={summary.plannedQty > 0 && completionRate < elapsedRate ? "behind" : ""} title={copy.progressGap}>
+              {summary.plannedQty > 0
+                ? `${completionRate >= elapsedRate ? "+" : ""}${(completionRate - elapsedRate).toFixed(1)}%p`
+                : copy.noPlan}
+            </b>
+            <span>{copy.timeProgress} {elapsedRate.toFixed(1)}%</span>
+            <b title={`${copy.totalActual} / ${copy.totalPlan}`}>{formatNumber(summary.estimatedQty)} / {formatNumber(summary.plannedQty)}</b>
           </div>
-          <footer>
-            <span>{copy.progressGap}</span>
-            <strong>{completionRate - elapsedRate >= 0 ? "+" : ""}{(completionRate - elapsedRate).toFixed(1)}%p</strong>
-          </footer>
         </article>
-
-        <article className={`injection-board-summary injection-board-summary--alerts${statusCheckCount + warningCount + unplannedRunningCount === 0 ? " injection-board-summary--clear" : ""}`}>
-          <header>
-            <div><span>03</span><strong>{copy.actionRequired}</strong></div>
-            <em>{copy.managementRequired}</em>
-          </header>
-          <div className="injection-board-summary__hero">
-            <strong>{statusCheckCount + warningCount + unplannedRunningCount}{copy.machines}</strong><span>{copy.managementRequired}</span>
+        <article className="injection-board-summary injection-board-summary--alerts">
+          <div>
+            <span>{copy.actionRequired}</span>
+            <strong>{alerts.length}<small>{copy.machines}</small></strong>
           </div>
-          <div className="injection-board-summary__metrics">
-            <span>{copy.statusChecks}<strong>{statusCheckCount}{copy.machines}</strong></span>
-            <span>{copy.rateWarnings}<strong>{warningCount}{copy.machines}</strong></span>
-            <span>{copy.unplanned}<strong>{unplannedRunningCount}{copy.machines}</strong></span>
+          <div className={`board-alerts${alerts.length > 4 ? " is-dense" : ""}${alerts.length > 8 ? " is-compact" : ""}`}>
+            {alerts.map(machine => {
+              const { full, short } = machineLabel(machine, copy);
+              return <div className="board-alert" data-tone={machine.tone} key={machine.machineNumber} title={full}>
+                <b><StatusIcon tone={machine.tone} />{String(machine.machineNumber).padStart(2, "0")}</b>
+                <span>{short}</span>
+              </div>;
+            })}
+            {!alerts.length && <b>{staleMachineCount ? copy.stale : copy.noIssue}</b>}
           </div>
-          <footer>
-            <span>{copy.unplannedRunning}</span>
-            <strong>{unplannedMachineLabels || copy.noIssue}</strong>
-          </footer>
         </article>
-
-        {machines.map((machine) => (
-          <MachineBoardCard
-            elapsedRate={elapsedRate}
-            onPartSummary={setSummaryPartNo}
-            businessDate={businessDate}
-            isVisitorMode={isVisitorMode}
-            key={machine.machineNumber}
-            language={language}
-            machine={machine}
-            inspection={selectBoardInspection({ businessDate, requestedBusinessDate,
-              machineNumber: machine.machineNumber, currentPlanId: machine.row?.transition?.current_plan_id,
-              planDate: planData?.plan_date, planRecords: planData?.injection.records ?? [],
-              machinePlanIds: (planData?.injection.records ?? [])
-                .filter(record => getMachineNumber(record.machine_name) === machine.machineNumber).map(record => record.id),
-              statusMachines: statusData?.injection ?? [] })}
-            inspectionTransportError={statusQuery.isError || planQuery.isError}
-          />
-        ))}
       </section>
+
+      <div className="injection-board__body">
+        <section className="injection-board__grid" aria-busy={isLoading}>
+          {machines.map((machine, index) => (
+            <MachineBoardCard
+              elapsedRate={elapsedRate}
+              onPartSummary={setSummaryPartNo}
+              businessDate={businessDate}
+              isVisitorMode={isVisitorMode}
+              key={machine.machineNumber}
+              language={language}
+              machine={machine}
+              inspection={inspections.entries[index]}
+              now={inspections.now}
+              inspectionTransportError={inspectionError}
+            />
+          ))}
+          <InspectionReminders
+            key={businessDate + inspections.reminders.map(item => `/${item.machineNumber}-${item.kind}`).join("")}
+            language={language}
+            items={inspections.reminders}
+          />
+        </section>
+      </div>
 
       {summaryPartNo && !isVisitorMode ? <BoardPartSummaryModal
         key={summaryPartNo}

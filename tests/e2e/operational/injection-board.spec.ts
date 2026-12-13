@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import {
   expectNoUndefinedOrNaN,
   installDevSession,
@@ -11,7 +11,7 @@ function createSessionJwt(expiresAt: number, tokenKind: 'access' | 'refresh') {
   return `${encode({ alg: 'HS256', typ: 'JWT' })}.${encode({ exp: expiresAt, token_kind: tokenKind })}.test-signature`;
 }
 
-async function installStoredSession(page: import('@playwright/test').Page, access: string, refresh: string) {
+async function installStoredSession(page: Page, access: string, refresh: string) {
   await page.addInitScript(({ access, refresh }) => {
     if (!window.localStorage.getItem('wj_next_access_token') && !window.localStorage.getItem('access_token')) {
       window.localStorage.setItem('wj_next_access_token', access);
@@ -24,7 +24,62 @@ async function installStoredSession(page: import('@playwright/test').Page, acces
   }, { access, refresh });
 }
 
+async function expectKioskLayout(page: Page) {
+  const board = page.locator('.injection-board');
+  const cells = board.locator('.injection-board__grid > article');
+  await expect(board.locator('.injection-board__loading')).toBeHidden();
+  await expect(board.locator('.injection-board__summary .injection-board-summary')).toHaveCount(3);
+  await expect(cells).toHaveCount(18);
+  await expect(cells.last()).toHaveClass(/injection-board-reminders/);
+  await expect(board.locator('.injection-board-card .injection-quality__summary')).toHaveCount(17);
+
+  // Measure the actual geometry so a clipped final row cannot pass by being present in the DOM.
+  const layout = await board.evaluate((root) => {
+    const cards = Array.from(root.querySelectorAll<HTMLElement>('.injection-board__grid > article'));
+    const summary = root.querySelector<HTMLElement>('.injection-board__summary')!;
+    const sections = [root, summary, ...summary.querySelectorAll<HTMLElement>('.injection-board-summary'), ...cards];
+    const boxes = cards.map(card => card.getBoundingClientRect());
+    return {
+      ids: cards.slice(0, 17).map(card => Number(card.dataset.machine)),
+      inOrder: boxes.every((box, i) => {
+        const col = i % 6;
+        const row = Math.floor(i / 6);
+        return Math.abs(box.left - boxes[col].left) < 1 && Math.abs(box.top - boxes[row * 6].top) < 1
+          && (!col || box.left >= boxes[i - 1].right - 1)
+          && box.top >= (row ? boxes[i - 6].bottom : summary.getBoundingClientRect().bottom) - 1;
+      }),
+      fullScreen: root.clientWidth === window.innerWidth && root.clientHeight === window.innerHeight,
+      clipped: sections.filter(section => {
+        const rect = section.getBoundingClientRect();
+        return !rect.width || !rect.height || rect.left < -1 || rect.top < -1
+          || rect.right > window.innerWidth + 1 || rect.bottom > window.innerHeight + 1
+          || section.scrollWidth > section.clientWidth + 1 || section.scrollHeight > section.clientHeight + 1;
+      }).map(section => section.dataset.machine || section.className),
+      clippedBadges: Array.from(root.querySelectorAll<HTMLElement>('.injection-board-card__header em'))
+        .filter(badge => badge.scrollHeight > badge.clientHeight + 1 || badge.scrollWidth > badge.clientWidth + 1)
+        .map(badge => badge.textContent),
+    };
+  });
+  expect(layout.ids).toEqual(Array.from({ length: 17 }, (_, index) => index + 1));
+  expect(layout.inOrder).toBe(true);
+  expect(layout.fullScreen).toBe(true);
+  expect(layout.clipped).toEqual([]);
+  expect(layout.clippedBadges).toEqual([]);
+}
+
 test.describe('injection office board', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.route('https://fonts.googleapis.com/**', route => route.fulfill({ contentType: 'text/css', body: '' }));
+    await page.route('**/api/quality/inspection-requests/capabilities/**', route => route.fulfill({
+      json: { can_view: false, can_manage: false, can_submit: false, can_review: false,
+        can_view_kanban: false, access_scope: 'assigned_only' },
+    }));
+    // The board warms part history without a click. Keep these requests within the fixture.
+    await page.route('**/api/injection/board-part-cycle-time/**', route => route.fulfill({
+      json: { start_date: '2026-04-19', end_date: '2026-05-18', cycle_time_seconds: null, daily: [] },
+    }));
+  });
+
   test('restores an expired session after a deployment-style reload', async ({ page }) => {
     const guard = installPageIssueGuard(page);
     await installOperationalApiMocks(page);
@@ -180,22 +235,22 @@ test.describe('injection office board', () => {
     guard.assertClean();
   });
 
-  test('renders three summaries and machines 1 through 17 in one 4K screen', async ({ page }) => {
+  test('renders a unified summary, 17 fixed machine positions and inspection reminders in 4K', async ({ page }) => {
     const guard = installPageIssueGuard(page);
-    await page.clock.setFixedTime(new Date('2026-05-18T10:10:00+08:00'));
-    await installOperationalApiMocks(page);
+    await page.clock.setFixedTime(new Date('2026-05-18T10:40:00+08:00'));
+    await installOperationalApiMocks(page, { boardSources: true });
     await installDevSession(page, 'ko');
     await page.setViewportSize({ width: 3840, height: 2160 });
 
     await page.goto('/production/injection-board');
     await expect(page.getByRole('heading', { name: '사출 실시간 현황판' })).toBeVisible();
-    await expect(page.getByText('1분 자동 갱신')).toBeVisible();
-    await expect(page.locator('.injection-board-summary').first().getByText('전체 가동 현황')).toBeVisible();
-    await expect(page.locator('.injection-board-summary').nth(1).getByText('계획 생산 진도')).toBeVisible();
-    await expect(page.locator('.injection-board-summary').nth(2).getByText('즉시 확인 필요')).toBeVisible();
-
-    const boardItems = page.locator('.injection-board__grid > article');
-    await expect(boardItems).toHaveCount(20);
+    await expect(page.getByTitle('1분 자동 갱신')).toBeVisible();
+    await expectKioskLayout(page);
+    const summaries = page.locator('.injection-board__summary .injection-board-summary');
+    await expect(summaries.nth(0)).toContainText(/형합|가동/);
+    await expect(summaries.nth(1)).toContainText(/계획.*(달성률|진도)/);
+    await expect(summaries.nth(2)).toContainText('즉시 확인');
+    await expect(page.locator('.injection-board-reminders')).toContainText('타임체크');
     await expect(page.locator('.injection-board-card')).toHaveCount(17);
     await expect(page.locator('.injection-board-card__timeline')).toHaveCount(17);
     await expect(page.locator('.injection-board-card__timeline > span')).not.toHaveCount(0);
@@ -223,35 +278,25 @@ test.describe('injection office board', () => {
     for (let machineNumber = 1; machineNumber <= 17; machineNumber += 1) {
       await expect(page.locator(`.injection-board-card[data-machine="${machineNumber}"]`)).toBeVisible();
     }
-    await expect(page.locator('.injection-board-card').first()).toContainText('현재 C/T');
-    await expect(page.locator('.injection-board-card').first()).toContainText('최근 60분 기준');
-    await expect(page.locator('.injection-board-card').first()).toContainText('달성률');
+    await expect(page.locator('.injection-board-card').first().getByTitle('최근 60분 기준')).toContainText('C/T');
+    await expect(page.locator('.injection-board-card__metrics').first()).toContainText(/\d+(?:\.\d+)?%/);
     await expect(page.locator('.injection-board-card').first()).toContainText('MODEL-B');
     await expect(page.locator('.injection-board-card').first()).not.toContainText('필요 C/T');
     await expect(page.getByText('계획없음', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('무계획', { exact: true })).toHaveCount(0);
 
     const typography = await page.locator('.injection-board').evaluate((board) => {
-      const summaryMetric = board.querySelector<HTMLElement>('.injection-board-summary__metrics > span');
-      const machineMetrics = Array.from(board.querySelectorAll<HTMLElement>('.injection-board-card__metrics > div'));
-      const machineValues = machineMetrics.map((metric) => metric.querySelector<HTMLElement>('strong'));
-      const detail = board.querySelector<HTMLElement>('.injection-board-card__metrics small');
+      const machineMetrics = Array.from(board.querySelectorAll<HTMLElement>('.injection-board-card__metrics'));
       return {
-        summaryAlignment: summaryMetric ? window.getComputedStyle(summaryMetric).textAlign : '',
-        machineAlignments: machineMetrics.map((metric) => window.getComputedStyle(metric).textAlign),
-        machineValueSizes: machineValues.map((value) => value ? window.getComputedStyle(value).fontSize : ''),
-        detailWeight: detail ? Number(window.getComputedStyle(detail).fontWeight) : 0,
+        readableValues: machineMetrics.every(metric => {
+          const values = Array.from(metric.querySelectorAll('strong'));
+          return values.length >= 2 && values.slice(0, 2).every(value =>
+            parseFloat(getComputedStyle(value).fontSize) >= 20 && value.getBoundingClientRect().width > 0);
+        }),
+        count: machineMetrics.length,
       };
     });
-    expect(typography.summaryAlignment).toBe('center');
-    expect(new Set(typography.machineAlignments)).toEqual(new Set(['center']));
-    expect(new Set(typography.machineValueSizes).size).toBe(1);
-    expect(typography.detailWeight).toBeGreaterThanOrEqual(700);
-
-    const finalCard = page.locator('.injection-board-card[data-machine="17"]');
-    const finalCardBox = await finalCard.boundingBox();
-    expect(finalCardBox).not.toBeNull();
-    expect((finalCardBox?.y ?? 0) + (finalCardBox?.height ?? 0)).toBeLessThanOrEqual(2160);
+    expect(typography).toEqual({ readableValues: true, count: 17 });
 
     await expectNoUndefinedOrNaN(page);
     guard.assertClean();
@@ -405,37 +450,36 @@ test.describe('injection office board', () => {
 
   test('fits the full board without clipped card content on a 1280 by 720 field display', async ({ page }) => {
     const guard = installPageIssueGuard(page);
-    await installOperationalApiMocks(page);
+    await page.clock.setFixedTime(new Date('2026-05-18T10:40:00+08:00'));
+    await installOperationalApiMocks(page, { boardSources: true });
     await installDevSession(page, 'zh');
     await page.setViewportSize({ width: 1280, height: 720 });
 
-    await page.goto('/production/injection-board');
-    await expect(page.locator('.injection-board-card')).toHaveCount(17);
+    await page.goto('/boards/injection');
+    await expectKioskLayout(page);
+    await expect(page.locator('.injection-board-reminders')).toContainText('巡检');
+    const quality = page.locator('.injection-board-card[data-machine="17"] .injection-quality__summary');
+    await expect(quality).toContainText('首检');
+    await expect(quality).toContainText('巡检');
+    await quality.click();
+    const qualityDialog = page.locator('.injection-quality-dialog');
+    await expect(qualityDialog).toBeVisible();
+    await expect(qualityDialog).toContainText('17号机');
+    await qualityDialog.getByRole('button', { name: '关闭' }).click();
+    await expect(qualityDialog).toBeHidden();
 
-    const layout = await page.locator('.injection-board').evaluate((board) => {
-      const cards = Array.from(board.querySelectorAll<HTMLElement>('.injection-board-card, .injection-board-summary'));
-      return {
-        boardWidth: board.clientWidth,
-        boardHeight: board.clientHeight,
-        viewportWidth: window.innerWidth,
-        viewportHeight: window.innerHeight,
-        overflowingCards: cards
-          .filter((card) => card.scrollWidth > card.clientWidth + 1 || card.scrollHeight > card.clientHeight + 1)
-          .map((card) => card.getAttribute('data-machine') || card.className),
-        wrappedBadges: cards
-          .map((card) => card.querySelector<HTMLElement>('.injection-board-card__header em'))
-          .filter((badge): badge is HTMLElement => Boolean(badge))
-          .filter((badge) => badge.scrollHeight > badge.clientHeight + 1)
-          .length,
-      };
-    });
+    const first = page.locator('.injection-board-card[data-machine="1"]');
+    await first.locator('.injection-board-card__metric-link').click();
+    const history = page.getByRole('dialog');
+    await expect(history).toContainText('合模记录');
+    await history.getByRole('button', { name: '关闭' }).click();
+    await page.getByRole('button', { name: '开启访客模式' }).click();
+    await expect(first.locator('.injection-board-card__ct-range')).toContainText('–');
+    await expect(first.locator('.injection-board-card__metric-link, .injection-board-card__part-button')).toHaveCount(0);
+    await expectKioskLayout(page);
+    await page.getByRole('button', { name: '关闭访客模式' }).click();
 
-    expect(layout.boardWidth).toBe(layout.viewportWidth);
-    expect(layout.boardHeight).toBe(layout.viewportHeight);
-    expect(layout.overflowingCards).toEqual([]);
-    expect(layout.wrappedBadges).toBe(0);
-
-    await page.locator('.injection-board__history-button').click();
+    await page.getByRole('button', { name: '前日生产摘要' }).click();
     const compactHistoryPanel = page.locator('.injection-board-history__panel');
     await expect(compactHistoryPanel).toBeVisible();
     const compactHistoryLayout = await compactHistoryPanel.evaluate((panel) => ({
@@ -472,13 +516,19 @@ test.describe('injection office board', () => {
 
   test('shares the Korean and Chinese language preference', async ({ page }) => {
     const guard = installPageIssueGuard(page);
-    await installOperationalApiMocks(page);
+    await page.clock.setFixedTime(new Date('2026-05-18T10:40:00+08:00'));
+    await installOperationalApiMocks(page, { boardSources: true });
     await installDevSession(page, 'ko');
+    await page.setViewportSize({ width: 1100, height: 600 });
 
     await page.goto('/production/injection-board');
+    await expectKioskLayout(page);
+    const firstHeader = page.locator('.injection-board-card[data-machine="1"] .injection-board-card__header');
+    await expect(firstHeader).toContainText(/01\s*호기/);
     await page.getByRole('button', { name: '中文' }).click();
     await expect(page.getByRole('heading', { name: '注塑实时看板' })).toBeVisible();
-    await expect(page.locator('.injection-board-card[data-machine="1"]')).toContainText('1号机');
+    await expect(firstHeader).toContainText(/01\s*号机/);
+    await expectKioskLayout(page);
     expect(await page.evaluate(() => window.localStorage.getItem('lang'))).toBe('zh');
 
     guard.assertClean();
