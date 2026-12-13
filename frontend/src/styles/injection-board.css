@@ -233,8 +233,8 @@
 }
 .injection-board-card__header > div { display: flex; align-items: baseline; }
 .injection-board-card__header strong { font-size: 2.1em; line-height: 1; font-weight: 800; letter-spacing: -.04em; }
-.injection-board-card__header > div > span { font-size: .88em; margin-left: .55em; color: var(--board-muted); }
-.injection-board-card__header em { font-size: .91em; color: #076d58; font-style: normal; font-weight: 800; }
+.injection-board-card__header > div > span { font-size: .88em; margin-left: .55em; }
+.injection-board-card__header em { font-size: .91em; font-style: normal; font-weight: 800; }
 .injection-board-card__header em i { width: .59em; height: .59em; border-radius: 50%; margin-right: .45em; background: currentColor; }
 .injection-board-card__header em svg { width: 1.08em; height: 1.08em; margin-right: .24em; }
 .injection-board__grid .injection-board-card--idle { background: #f2f6f9; }
@@ -252,13 +252,27 @@
 .injection-board__grid .injection-board-card--transition_review { --signal: #b95800; --signal-ink: #9b4b05; }
 .injection-board__grid .injection-board-card--stopped { --signal: #714ab4; --signal-ink: #6843a3; }
 .injection-board__grid .injection-board-card--stale { --signal: #536878; --signal-ink: #526574; }
-.injection-board__grid .injection-board-card { border-color: var(--signal, #c8d6e0); }
-.injection-board-card__header { background-color: var(--signal, transparent); color: var(--signal-text, inherit); }
+/* Keep the defaults on the card. The legacy CSS compiler inlines var() fallbacks. */
+.injection-board-card {
+  --signal: transparent;
+  --signal-border: #c8d6e0;
+  --signal-ink: var(--board-ink);
+  --signal-text: var(--board-ink);
+  --signal-tonnage: var(--board-muted);
+  --signal-label: #076d58;
+}
+.injection-board__grid .injection-board-card { border-color: var(--signal-border); }
+.injection-board-card__header { background-color: var(--signal); color: var(--signal-text); }
 .injection-board-card--production_stopped, .injection-board-card--shot_issue,
 .injection-board-card--stopped, .injection-board-card--transition_review, .injection-board-card--stale,
-.injection-board-card--warning, .injection-board-card--unplanned { --signal-text: #fff; }
-.injection-board-card__header > div > span { color: var(--signal-text, #506575); }
-.injection-board-card__header em { color: var(--signal-text, #076d58); }
+.injection-board-card--warning, .injection-board-card--unplanned {
+  --signal-border: var(--signal);
+  --signal-text: #fff;
+  --signal-tonnage: #fff;
+  --signal-label: #fff;
+}
+.injection-board-card__header > div > span { color: var(--signal-tonnage); }
+.injection-board-card__header em { color: var(--signal-label); }
 
 .injection-board-card .injection-board-card__part {
   display: flex;
@@ -289,7 +303,7 @@
 .injection-board-card__values, .injection-board-card__details { display: flex; align-items: baseline; justify-content: space-between; }
 .injection-board-card__values strong { font-size: 1.59em; letter-spacing: -.035em; line-height: 1.1; }
 .injection-board-card__values strong span { font-size: .68em; margin-left: .08em; color: var(--board-muted); }
-.injection-board-card__values strong:last-child, .injection-board-card__pace { color: var(--signal-ink, inherit); }
+.injection-board-card__values strong:last-child, .injection-board-card__pace { color: var(--signal-ink); }
 .injection-board-card__values .injection-board-card__ct-range { font-size: 1em; }
 .injection-board-card__details { align-items: center; font-size: .89em; color: var(--board-muted); min-height: 2em; }
 .injection-board-card__metric-link {
