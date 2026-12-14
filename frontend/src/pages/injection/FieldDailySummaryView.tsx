@@ -110,7 +110,7 @@ function DailyRow({ row, station, statusAvailable, anchorId, onSearch, tx }: {
       <p className="field-daily-station">{row.display_name}</p>
       <p className="field-daily-muted">{[row.station_id, binding].filter(Boolean).join(' · ')}</p>
       <div className="field-daily-badges">
-        <FieldBadge tone={row.connection === 'online' ? 'success' : row.connection === 'never' ? 'neutral' : 'warning'}>{status}</FieldBadge>
+        <FieldBadge tone={row.connection === 'online' ? 'success' : row.connection === 'never' ? 'neutral' : 'warning'}>{tx('앱', '程序')} · {status}</FieldBadge>
         {!row.enabled && <FieldBadge>{tx('사용 중지', '停用')}</FieldBadge>}
       </div>
       <p className="field-daily-time" title={tx('현재 마지막 수신 시각 · 상하이', '当前最后接收时间 · 上海')}>{formatFieldTime(row.last_received_at)}</p>

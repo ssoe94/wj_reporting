@@ -9,7 +9,7 @@ function stateTone(state: string) {
   return 'neutral';
 }
 
-/** Current heartbeat details only; production-day totals remain in the summary row. */
+/** The most recent heartbeat may be stale; production-day totals remain in the summary row. */
 export default function FieldAppStatus({ app, station, statusAvailable = true, tx }: {
   app: string;
   station?: FieldOverviewStation;
@@ -17,17 +17,21 @@ export default function FieldAppStatus({ app, station, statusAvailable = true, t
   tx: Tx;
 }) {
   const observed = statusAvailable && station?.last_heartbeat_at ? station : undefined;
+  const live = observed?.connection === 'online';
   const status = observed?.app_status.find(item => item.app === app);
   const devices = observed?.devices.filter(item => item.app === app) ?? [];
   const outbox = observed?.outbox;
   const unknown = tx('미확인', '未确认');
 
-  return <div className="field-app-current" aria-label={tx('현재 앱·PC·장치 상태', '当前程序、电脑与设备状态')}>
+  return <div className="field-app-current" aria-label={tx('최근 수신한 앱·PC·장치 상태', '最近接收的程序、电脑与设备状态')}>
+    {observed && !live && <p className="mb-1 text-[var(--wj-warning)]">
+      {tx('마지막 보고', '最后报告')} {formatFieldTime(observed.last_heartbeat_at)} · {tx('현재 앱·장치 상태는 미확인입니다.', '当前程序与设备状态未确认。')}
+    </p>}
     <div className="field-app-current-line">
       <div className="field-app-status-line">
-        <span className="field-app-current-label">{tx('현재 앱', '当前程序')}</span>
+        <span className="field-app-current-label">{live ? tx('현재 앱', '当前程序') : tx('마지막 앱 상태', '上次程序状态')}</span>
         {status ? <>
-          <span className={`field-app-state field-app-state--${stateTone(status.state)}`}>{fieldText(status.state, tx)}</span>
+          <span className={`field-app-state field-app-state--${live ? stateTone(status.state) : 'neutral'}`}>{fieldText(status.state, tx)}</span>
           <span>{fieldText(status.mode, tx)}</span>
           <span className="field-app-version">{status.version ? `v${status.version}` : tx('버전 미확인', '版本未确认')}</span>
           <span className="field-app-current-time"><span>{tx('마지막 작업', '最后作业')}</span> {formatFieldTime(status.last_work_at)}</span>
@@ -46,7 +50,7 @@ export default function FieldAppStatus({ app, station, statusAvailable = true, t
       <span className="field-app-current-label">{tx('장치 · 마지막 입력', '设备 · 最后输入')}</span>
       {devices.length ? <ul className="field-app-devices">
         {devices.map(device => <li key={device.device}>
-          <span className={`field-app-state field-app-state--${stateTone(device.state)}`}>
+          <span className={`field-app-state field-app-state--${live ? stateTone(device.state) : 'neutral'}`}>
             <span className="field-app-state-dot" aria-hidden="true" />
             <span title={device.device}>{fieldDeviceText(device.device, tx)}</span>
             <span>{fieldText(device.state, tx)}</span>
