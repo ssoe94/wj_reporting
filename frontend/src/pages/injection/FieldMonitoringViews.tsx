@@ -8,7 +8,7 @@ import { downloadFieldEvents, fieldEvents } from '@/domains/field-monitoring/api
 import { clockMinutes, fieldDeviceText, fieldText, formatFieldTime } from '@/domains/field-monitoring/labels';
 import type { Tx } from '@/domains/field-monitoring/labels';
 import { FIELD_APPS, FIELD_LANES, FIELD_MODES, FIELD_RESULTS, FIELD_TYPES } from '@/domains/field-monitoring/model';
-import type { FieldEvent, FieldException, FieldFilterKey, FieldFilters, FieldOverviewStation, FieldOverviewSummary } from '@/domains/field-monitoring/model';
+import type { FieldEvent, FieldException, FieldFilterKey, FieldFilters, FieldOverviewStation } from '@/domains/field-monitoring/model';
 import { stationDetailId } from '@/domains/field-monitoring/station-summary';
 
 export const panelClass = 'rounded-lg border border-[var(--wj-border)] bg-[var(--wj-surface)]';
@@ -65,37 +65,7 @@ export function FieldStationSelect({ stations, value, onChange, tx }: {
   </label>;
 }
 
-export function FieldOverviewSummaryView({ summary, tx }: { summary: FieldOverviewSummary; tx: Tx }) {
-  const items = [
-    { label: tx('등록 PC', '已登记电脑'), value: summary.registered_pc_count },
-    { label: tx('접속 중', '在线'), value: summary.online_pc_count },
-    { label: tx('끊김/미접속', '断开/未连接'), value: summary.disconnected_pc_count },
-    { label: tx('선택 업무일 예외', '所选业务日异常'), value: summary.exception_count,
-      title: tx('선택 업무일의 예외와 현재 접속·장치 경고', '所选业务日的异常及当前连接和设备告警') },
-  ];
-  return <dl aria-label={tx('현황 요약', '状态摘要')} className={`${panelClass} flex flex-wrap gap-x-5 gap-y-1 px-4 py-2 text-sm tabular-nums`}>
-    {items.map(({ label, value, title }) => <div key={label} className="flex gap-1.5" title={title}>
-      <dt className={muted}>{label}</dt><dd className="font-semibold">{value}</dd>
-    </div>)}
-  </dl>;
-}
-
-export function FieldOverviewView({ stations, summary, tx, showSummary = true }: {
-  stations: FieldOverviewStation[];
-  summary: FieldOverviewSummary;
-  tx: Tx;
-  showSummary?: boolean;
-}) {
-  return <div className="grid gap-3">
-    {showSummary && <FieldOverviewSummaryView summary={summary} tx={tx} />}
-    {!stations.length && <FieldNotice>{tx('등록된 현장 PC가 없습니다.', '暂无已登记的现场电脑。')}</FieldNotice>}
-    <div className="grid grid-cols-1 items-start gap-3 xl:grid-cols-2">
-      {stations.map(station => <StationOverviewCard key={station.station_id} station={station} tx={tx} />)}
-    </div>
-  </div>;
-}
-
-function StationOverviewCard({ station, tx }: { station: FieldOverviewStation; tx: Tx }) {
+export function StationOverviewCard({ station, tx }: { station: FieldOverviewStation; tx: Tx }) {
   return <article id={stationDetailId(station.station_id)} tabIndex={-1} className={`${panelClass} min-w-0`}>
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--wj-border)] px-4 py-3">
         <div className="min-w-0">
@@ -111,7 +81,7 @@ function StationOverviewCard({ station, tx }: { station: FieldOverviewStation; t
       </header>
       <div className="grid gap-3 p-4 text-sm">
         <dl className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <div><dt className={muted}>{tx('마지막 접속', '最后连接')}</dt><dd className="tabular-nums">{formatFieldTime(station.last_heartbeat_at)}</dd></div>
+          <div><dt className={muted}>{tx('마지막 상태 수신', '最后状态接收')}</dt><dd className="tabular-nums">{formatFieldTime(station.last_heartbeat_at)}</dd></div>
           <div>
             <dt className={muted}>{tx('미전송', '待发送')}</dt>
             <dd className="tabular-nums">
@@ -132,7 +102,7 @@ function StationOverviewCard({ station, tx }: { station: FieldOverviewStation; t
           </FieldBadge></li>)}
         </ul>}
         <div>
-          <h3 className="mb-1.5 font-medium">{tx('앱과 마지막 작업', '程序与最后作业')}</h3>
+          <h3 className="mb-1.5 font-medium">{tx('마지막 수신 기준 앱과 작업', '上次接收的程序与作业')}</h3>
           <ul className="divide-y divide-[var(--wj-border)]">
             {[...new Set([...station.apps, ...station.app_status.map(item => item.app)])].map(app => {
               const status = station.app_status.find(item => item.app === app);
@@ -152,7 +122,7 @@ function StationOverviewCard({ station, tx }: { station: FieldOverviewStation; t
               <span className="break-words">{fieldText(item.app, tx)} · <span title={item.device}>{fieldDeviceText(item.device, tx)}</span></span>
               <span className={`flex flex-wrap items-center gap-2 ${muted}`}>
                 {formatFieldTime(item.last_input_at)}
-                <FieldBadge tone={resultTone(item.state)}>{fieldText(item.state, tx)}</FieldBadge>
+                <FieldBadge tone={station.connection === 'online' ? resultTone(item.state) : 'neutral'}>{fieldText(item.state, tx)}</FieldBadge>
               </span>
             </li>)}
           </ul>

@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { firstStationRowIndexes, stationDetailId, stationSummaryFacts } from '../src/domains/field-monitoring/station-summary.ts';
 import type { FieldOverviewStation } from '../src/domains/field-monitoring/model.ts';
+import { receptionCounts, stationTiles } from '../src/pages/injection/FieldStationTiles.ts';
+import type { FieldDailyRow } from '../src/domains/field-monitoring/daily-summary.ts';
 
 const station: FieldOverviewStation = {
   station_id: 'SYNTH-11', display_name: 'Synthetic 11', apps: ['barcode', 'weigh_label'], location: '', line_note: '', enabled: true,
@@ -41,4 +43,34 @@ test('a station with multiple app rows gets one stable first-detail anchor', () 
   assert.equal(result.get('SYNTH-A'), 0);
   assert.equal(result.get('SYNTH-B'), 2);
   assert.equal(stationDetailId('SYNTH-A'), 'field-station-detail-SYNTH-A');
+});
+
+
+const row = (stationId: string, app: string): FieldDailyRow => ({
+  station_id: stationId, display_name: 'Synthetic', enabled: true, app, processed: 12,
+  connection: 'online', last_received_at: '2026-12-09T08:01:00+08:00',
+} as FieldDailyRow);
+
+test('the overview separates delayed, interrupted and missing heartbeat reports', () => {
+  const stations = (['online', 'stale', 'offline', 'offline', 'never'] as const)
+    .map((connection, i) => ({ ...station, station_id: 'SYNTH-' + i, connection }));
+  assert.deepEqual(receptionCounts(stations), { online: 1, stale: 1, offline: 2, never: 1 });
+});
+
+test('tiles retain stations with no rows and keep separate app units within one station', () => {
+  const stations = [{ ...station, connection: 'offline' as const }, { ...station, station_id: 'SYNTH-12' }];
+  const rows = [row('SYNTH-11', 'barcode'), row('SYNTH-11', 'weigh_label'), row('SYNTH-OUT', 'barcode')];
+  const tiles = stationTiles(stations, rows, true);
+  assert.equal(tiles.length, 2);
+  assert.deepEqual(tiles[0].rows, rows.slice(0, 2));
+  assert.equal(tiles[0].heartbeat?.connection, 'offline');
+  assert.deepEqual(tiles[1].rows, []);
+});
+
+test('a failed overview never projects stale or app-only data as current PC connectivity', () => {
+  const rows = [row('SYNTH-11', 'barcode'), row('SYNTH-12', 'vision_stand')];
+  const tiles = stationTiles([station], rows, false);
+  assert.equal(tiles.length, 2);
+  assert.deepEqual(tiles.map(tile => tile.heartbeat), [undefined, undefined]);
+  assert.deepEqual(tiles.flatMap(tile => tile.rows), rows);
 });

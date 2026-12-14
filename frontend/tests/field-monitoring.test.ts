@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { canAccessFieldMonitoring, isFieldMonitoringRoute } from '../src/domains/auth/field-monitoring-access.ts';
+import { FIELD_MONITORING_PATH, canAccessFieldMonitoring, isFieldMonitoringRoute } from '../src/domains/auth/field-monitoring-access.ts';
 import { fieldText } from '../src/domains/field-monitoring/labels.ts';
 import { exceptionRecordFilters, fieldStationBinding, filterFieldOverviewStations, recordParams, summarizeFieldOverviewStations } from '../src/domains/field-monitoring/model.ts';
 import type { FieldOverviewStation } from '../src/domains/field-monitoring/model.ts';
@@ -58,6 +58,11 @@ test('field monitoring navigation requires the dedicated permission or superuser
   assert.equal(canAccessFieldMonitoring(null), false);
   assert.equal(isFieldMonitoringRoute('/injection/field-monitoring/?tab=records'), true);
   assert.equal(isFieldMonitoringRoute('/injection/%66ield-monitoring'), true);
+  assert.equal(FIELD_MONITORING_PATH, '/quality/field-monitoring');
+  assert.equal(isFieldMonitoringRoute('/quality/field-monitoring/?tab=records#filters'), true);
+  assert.equal(isFieldMonitoringRoute('/quality/%66ield-monitoring'), true);
+  assert.equal(isFieldMonitoringRoute('/quality/field-monitoring-extra'), false);
+  assert.equal(isFieldMonitoringRoute('/quality/%ZZ'), false);
   assert.equal(isFieldMonitoringRoute('/injection/dashboard'), false);
 });
 

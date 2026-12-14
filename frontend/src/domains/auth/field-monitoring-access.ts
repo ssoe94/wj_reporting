@@ -1,9 +1,10 @@
-export const FIELD_MONITORING_PATH = '/injection/field-monitoring';
+export const FIELD_MONITORING_PATH = '/quality/field-monitoring';
+export const LEGACY_FIELD_MONITORING_PATH = '/injection/field-monitoring';
 
 export function isFieldMonitoringRoute(route: string) {
   try {
-    const path = decodeURIComponent(route.split(/[?#]/)[0]);
-    return path.replace(/\/+$/, '').toLowerCase() === FIELD_MONITORING_PATH;
+    const path = decodeURIComponent(route.split(/[?#]/)[0]).replace(/\/+$/, '').toLowerCase();
+    return path === FIELD_MONITORING_PATH || path === LEGACY_FIELD_MONITORING_PATH;
   } catch {
     return false;
   }
