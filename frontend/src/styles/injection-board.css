@@ -3,6 +3,7 @@
 .injection-board {
   --board-ink: #142b3c;
   --board-muted: #506575;
+  --board-warning: #ffcf42;
   --board-gutter: .56em;
   display: flex;
   flex-direction: column;
@@ -180,8 +181,8 @@
   margin-left: 1.4%;
   padding-left: .63em;
   border-radius: .45em;
-  color: #964702;
-  background: #ffefcf;
+  color: var(--board-ink);
+  background: var(--board-warning);
 }
 .board-alert b, .injection-board-card__header em { display: flex; align-items: center; }
 .board-alert b { font-size: 1.7em; }
@@ -245,11 +246,17 @@
 .injection-board-card--completed .injection-board-card__header em { color: #2b55a3; }
 .injection-board-card--overproducing .injection-board-card__header { background: #e1f0fa; }
 .injection-board-card--overproducing .injection-board-card__header em { color: #18567c; }
+.injection-board__grid .injection-board-card--running { --signal: #087b4d; }
 .injection-board__grid .injection-board-card--production_stopped,
 .injection-board__grid .injection-board-card--shot_issue { --signal: #bf303a; --signal-ink: #ae202d; }
 .injection-board__grid .injection-board-card--warning,
 .injection-board__grid .injection-board-card--unplanned,
-.injection-board__grid .injection-board-card--transition_review { --signal: #b95800; --signal-ink: #9b4b05; }
+.injection-board__grid .injection-board-card--transition_review {
+  --signal: var(--board-warning);
+  --signal-border: var(--board-warning);
+  --signal-tonnage: var(--board-ink);
+  --signal-label: var(--board-ink);
+}
 .injection-board__grid .injection-board-card--stopped { --signal: #714ab4; --signal-ink: #6843a3; }
 .injection-board__grid .injection-board-card--stale { --signal: #536878; --signal-ink: #526574; }
 /* Keep the defaults on the card. The legacy CSS compiler inlines var() fallbacks. */
@@ -264,9 +271,11 @@
 .injection-board__grid .injection-board-card { border-color: var(--signal-border); }
 .injection-board-card__header { background-color: var(--signal); color: var(--signal-text); }
 .injection-board-card--production_stopped, .injection-board-card--shot_issue,
-.injection-board-card--stopped, .injection-board-card--transition_review, .injection-board-card--stale,
-.injection-board-card--warning, .injection-board-card--unplanned {
+.injection-board-card--stopped, .injection-board-card--stale {
   --signal-border: var(--signal);
+}
+.injection-board-card--running, .injection-board-card--production_stopped,
+.injection-board-card--shot_issue, .injection-board-card--stopped, .injection-board-card--stale {
   --signal-text: #fff;
   --signal-tonnage: #fff;
   --signal-label: #fff;
