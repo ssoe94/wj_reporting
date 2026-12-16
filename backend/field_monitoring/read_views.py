@@ -2,14 +2,17 @@
 
 from collections import Counter, defaultdict
 import csv
+from dataclasses import dataclass, field
 from datetime import date, timedelta
 import hashlib
+from itertools import groupby
 import json
+from operator import itemgetter
 import re
 from uuid import UUID
 
 from django.core import signing
-from django.db.models import Count, Exists, F, OuterRef, Q, Subquery, TextField
+from django.db.models import Case, Count, Exists, F, OuterRef, Q, TextField, When
 from django.db.models.fields.json import KT
 from django.db.models.functions import Cast
 from django.http import HttpResponse
@@ -168,52 +171,79 @@ def _vision_cycles(query):
     )
 
 
-def _same_vision_cycle():
-    # The producer's ref.cycle_id incorporates its session. A restart can
-    # append contradictory evidence for that same cycle on a later day.
-    return _vision_cycles(FieldEvent.objects.all()).filter(
-        station_id=OuterRef('station_id'), cycle_key=OuterRef('cycle_key'),
+def _cycle_groups(targets, history, identity, *fields):
+    # Only the anchors are date-limited. Keep IN inside CASE so PostgreSQL
+    # can hash the keys instead of choosing a nested-loop semi-join when
+    # today's rows are missing from the latest planner statistics.
+    rows = (
+        history.filter(Case(When(cycle_key__in=targets.values('cycle_key'), then=True), default=False))
+        .annotate(in_scope=Q(pk__in=targets.values('pk')))
+        .values(*identity, 'pk', 'business_date', 'in_scope', *fields)
+        .order_by(*identity).iterator(chunk_size=1_000)
     )
+    return groupby(rows, key=itemgetter(*identity))
+
+
+@dataclass
+class VisionConflicts:
+    ids: set[int] = field(default_factory=set)
+    cycles: list[tuple[int, str, date, date, bool]] = field(default_factory=list)
 
 
 def _conflicted_vision_cycles(events):
-    related = _same_vision_cycle()
-    return _vision_cycles(events).filter(
-        (VISION_VERDICT & Q(Exists(related.filter(VISION_INCOMPLETE))))
-        | (VISION_INCOMPLETE & Q(Exists(related.filter(VISION_VERDICT))))
-    )
+    # Backcover cycle IDs incorporate the session. Conflicting evidence can
+    # arrive after a restart, across a business day or a ledger generation.
+    conflicts = VisionConflicts()
+    for key, group in _cycle_groups(
+        _vision_cycles(events), _vision_cycles(FieldEvent.objects.all()),
+        ('station_id', 'cycle_key'), 'result', 'mode',
+    ):
+        rows = list(group)
+        # _vision_cycles admits only verdicts and incomplete (error) rows.
+        results = {row['result'] for row in rows}
+        if 'error' not in results or len(results) == 1:
+            continue
+        ids = [row['pk'] for row in rows if row['in_scope']]
+        if ids:
+            days = [row['business_date'] for row in rows]
+            conflicts.ids.update(ids)
+            conflicts.cycles.append((*key, min(days), max(days), any(row['mode'] != 'production' for row in rows)))
+    return conflicts
 
 
 def _stand_promotions(events):
-    # Match the station's original work row across business dates. Identity is
-    # scoped to the ledger generation; upload order and correction mode can differ.
-    same_cycle = FieldEvent.objects.filter(
-        station_id=OuterRef('station_id'), database_id=OuterRef('database_id'), app='vision_stand',
-    ).alias(related_key=_json_text(VISION_CYCLE_REF)).filter(related_key=OuterRef('cycle_key'))
-    correction = same_cycle.filter(STAND_LATE_ACTION, result='ng', clock_suspect=False, seq__gt=OuterRef('seq'))
-    another_original = same_cycle.filter(event_type='vision.cycle').exclude(pk=OuterRef('pk'))
-    return (
+    targets = (
         events.filter(VISION_INCOMPLETE, app='vision_stand', event_type='vision.cycle')
-        .annotate(cycle_key=_json_text(VISION_CYCLE_REF)).filter(cycle_key__isnull=False).exclude(cycle_key='')
-        .filter(Exists(correction), ~Exists(another_original))
-        .annotate(corrected_day=Subquery(correction.order_by('seq').values('business_date')[:1]))
+        .annotate(cycle_key=_json_text(VISION_CYCLE_REF)).exclude(cycle_key='')
+        .filter(cycle_key__isnull=False)
     )
+    # Any second original makes this cycle ambiguous, even outside the
+    # selected day or mode. Corrections use producer sequence, not upload time.
+    history = FieldEvent.objects.filter(
+        Q(app='vision_stand', event_type='vision.cycle')
+        | (STAND_LATE_ACTION & Q(result='ng', clock_suspect=False))
+    ).annotate(cycle_key=_json_text(VISION_CYCLE_REF))
+    for _, group in _cycle_groups(
+        targets, history, ('station_id', 'database_id', 'cycle_key'), 'event_type', 'seq', 'mode',
+    ):
+        rows = list(group)
+        originals = [row for row in rows if row['event_type'] == 'vision.cycle']
+        if len(originals) != 1 or not originals[0]['in_scope']:
+            continue
+        original = originals[0]
+        correction = min((row for row in rows if row['seq'] > original['seq']), key=itemgetter('seq'), default=None)
+        if correction:
+            yield {**original, 'corrected_day': correction['business_date']}
 
 
 def _stand_promotion_rows(events):
-    originals = events.filter(mode__in=VISION_REVIEW_MODES)
-    return list(_stand_promotions(originals).values(
-        'station_id', 'database_id', 'business_date', 'mode', 'cycle_key', 'corrected_day',
-    ))
+    return list(_stand_promotions(events.filter(mode__in=VISION_REVIEW_MODES)))
 
 
-def _clean_production(events):
-    return events.filter(mode='production').exclude(pk__in=_conflicted_vision_cycles(events).values('pk'))
-
-
-def _production_counts(events, promotions):
+def _production_counts(events, promotions, conflicts):
     counts = defaultdict(lambda: defaultdict(Counter))
-    rows = _clean_production(events).values('station_id', 'app', 'result').annotate(count=Count('pk'))
+    production = events.filter(mode='production').exclude(pk__in=conflicts.ids)
+    rows = production.values('station_id', 'app', 'result').annotate(count=Count('pk'))
     for row in rows:
         counts[row['station_id']][row['app']][row['result']] = row['count']
     for row in promotions:
@@ -271,7 +301,7 @@ def _reread_overdue(events, now):
     )
 
 
-def _collect_exceptions(stations, heartbeats, events, day, now, policies, promotions, add):
+def _collect_exceptions(stations, heartbeats, events, day, now, policies, promotions, conflicts, add):
     promoted_counts = Counter((row['station_id'], row['mode']) for row in promotions)
     for row in promotions:
         first, last = sorted((row['business_date'], row['corrected_day']))
@@ -285,7 +315,7 @@ def _collect_exceptions(stations, heartbeats, events, day, now, policies, promot
     for event_type, reasons in RESULT_EXCEPTION_TYPES.items():
         exception_types |= Q(event_type=event_type, reason__in=reasons)
     reviewable = events.filter(Q(mode='production') | Q(app__in=VISION_APPS, mode__in=VISION_REVIEW_MODES))
-    for item in reviewable.exclude(pk__in=_conflicted_vision_cycles(events).values('pk')).filter(exception_types).values(
+    for item in reviewable.exclude(pk__in=conflicts.ids).filter(exception_types).values(
         'station_id', 'app', 'event_type', 'reason', 'result', 'mode',
     ).annotate(count=Count('pk')):
         count = item['count']
@@ -308,13 +338,7 @@ def _collect_exceptions(stations, heartbeats, events, day, now, policies, promot
         add(item['station_id'], 'barcode_seen_before_reset', item['count'], app='barcode',
             type='scan.recorded', result='ok', mode='production', seen_before_reset='true')
 
-    related = _same_vision_cycle()
-    vision_conflicts = _conflicted_vision_cycles(events).annotate(
-        first_day=Subquery(related.order_by('business_date').values('business_date')[:1]),
-        last_day=Subquery(related.order_by('-business_date').values('business_date')[:1]),
-        has_non_production=Exists(related.exclude(mode='production')),
-    ).values_list('station_id', 'cycle_key', 'first_day', 'last_day', 'has_non_production').distinct()
-    for station_id, cycle_id, first_day, last_day, has_non_production in vision_conflicts.iterator(chunk_size=1_000):
+    for station_id, cycle_id, first_day, last_day, has_non_production in conflicts.cycles:
         scope = {} if has_non_production else {'mode': 'production'}
         add(station_id, 'vision_cycle_conflict', 1, app='vision_backcover', type='vision.cycle', cycle_id=cycle_id,
             **{'from': first_day.isoformat(), 'to': last_day.isoformat(), **scope})
@@ -362,7 +386,8 @@ def _exceptions(stations, heartbeats, events, day, now):
             'filters': {'from': lookup_date, 'to': lookup_date, 'station': station.station_id, **filters},
         })
 
-    _collect_exceptions(stations, heartbeats, events, day, now, policies, _stand_promotion_rows(events), add)
+    _collect_exceptions(stations, heartbeats, events, day, now, policies,
+                        _stand_promotion_rows(events), _conflicted_vision_cycles(events), add)
     return sorted(rows, key=lambda row: (
         row['station_id'], row['reason'], row['filters'].get('app', ''),
         row['filters'].get('mode', ''), row['filters'].get('job_id', ''),
@@ -370,14 +395,14 @@ def _exceptions(stations, heartbeats, events, day, now):
     ))
 
 
-def _exception_counts(stations, heartbeats, events, day, now, policies, promotions):
+def _exception_counts(stations, heartbeats, events, day, now, policies, promotions, conflicts):
     counts = Counter()
 
     def add(station_id, _code, count, **_filters):
         counts[station_id] += count
 
     if stations:
-        _collect_exceptions(stations, heartbeats, events, day, now, policies, promotions, add)
+        _collect_exceptions(stations, heartbeats, events, day, now, policies, promotions, conflicts, add)
     return counts
 
 
@@ -416,7 +441,7 @@ def _event_search(params):
             if value != 'true':
                 raise QueryError('stand_unresolved must be true.')
             query = query.filter(VISION_INCOMPLETE, app='vision_stand', event_type='vision.cycle', clock_suspect=False)
-            query = query.exclude(pk__in=_stand_promotions(query).values('pk'))
+            query = query.exclude(pk__in=[row['pk'] for row in _stand_promotions(query)])
             continue
         if name == 'database_id':
             try:
@@ -525,10 +550,11 @@ class OverviewView(FieldReadView):
         day, stations, heartbeats = _stations(params, now)
         events = _day_events(stations, day)
         promotions = _stand_promotion_rows(events)
-        production_counts = _production_counts(events, promotions)
+        conflicts = _conflicted_vision_cycles(events)
+        production_counts = _production_counts(events, promotions, conflicts)
         non_production_counts = _non_production_counts(events)
         policies = station_policies(stations)
-        exception_counts = _exception_counts(stations, heartbeats, events, day, now, policies, promotions)
+        exception_counts = _exception_counts(stations, heartbeats, events, day, now, policies, promotions, conflicts)
         online_count = 0
         output = []
         for station in stations:

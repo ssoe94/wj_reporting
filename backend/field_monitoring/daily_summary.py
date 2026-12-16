@@ -312,8 +312,8 @@ class DailySummaryView(FieldReadView):
             station_id__in=station_ids, business_date__range=(day - timedelta(days=1), day),
             occurred_at__gte=day_start(day - timedelta(days=1)), occurred_at__lt=day_start(day) + timedelta(days=1),
         )
-        conflicts = set(_conflicted_vision_cycles(events).values_list('pk', flat=True))
-        promotions = set(_stand_promotions(events.filter(mode='production', clock_suspect=False)).values_list('pk', flat=True))
+        conflicts = _conflicted_vision_cycles(events).ids
+        promotions = {row['pk'] for row in _stand_promotions(events.filter(mode='production', clock_suspect=False))}
         values = events.order_by('occurred_at', 'pk').values(
             'id', 'station_id', 'app', 'event_type', 'mode', 'result', 'reason', 'part_no', 'job_id',
             'occurred_at', 'received_at', 'clock_suspect', 'payload',
