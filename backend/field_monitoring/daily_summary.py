@@ -1,26 +1,29 @@
 """Read-only, product-aware daily summaries of the existing live field ledger.
 
 No source event, station, heartbeat or historical archive is changed here.
-The two-day range uses the existing business_date indexes; raw events never
+Both date ranges use the existing business_date indexes; raw events never
 leave the server. Heartbeat history is not stored, so silence is not downtime.
 """
 
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
+from itertools import groupby
 from zoneinfo import ZoneInfo
 
+from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from rest_framework.response import Response
 
 from injection.cycle_time_history import business_date_at
 
-from .contract import APP_TYPES
+from .contract import APP_TYPES, STATION_ID_PATTERN
 from .models import FieldEvent, FieldStation, FieldStationHeartbeat
 from .read_views import FieldReadView, QueryError, _conflicted_vision_cycles, _date, _stand_promotions
 
 
 SHANGHAI = ZoneInfo('Asia/Shanghai')
 HOUR = timedelta(hours=1)
+TREND_DAYS = 7
 PRIMARY_TYPES = {
     'barcode': {'scan.recorded'},
     'weigh_label': {'weigh.result'},
@@ -285,12 +288,35 @@ def summarize(day, stations, heartbeats, events, *, now, conflicts=(), promotion
     }
 
 
+def _summary_day(params, now):
+    day = _date(params['day'], 'day') if 'day' in params else business_date_at(now)
+    if not 2 <= day.year <= 9998:
+        raise QueryError('day must be between 0002-01-01 and 9998-12-31.')
+    return day
+
+
+def _summary_events(station_ids, first_day, last_day):
+    # Only matching cycles on the selected stations may need evidence
+    # outside the date window. Keep the event stream itself half-open.
+    history = FieldEvent.objects.filter(station_id__in=station_ids)
+    events = history.filter(
+        business_date__range=(first_day, last_day),
+        occurred_at__gte=day_start(first_day), occurred_at__lt=day_start(last_day) + timedelta(days=1),
+    )
+    conflicts = _conflicted_vision_cycles(events, history=history).ids
+    originals = events.filter(mode='production', clock_suspect=False)
+    promotions = {row['pk'] for row in _stand_promotions(originals, history=history)}
+    values = events.order_by('occurred_at', 'pk').values(
+        'id', 'station_id', 'app', 'event_type', 'mode', 'result', 'reason', 'part_no', 'job_id',
+        'occurred_at', 'received_at', 'clock_suspect', 'payload',
+    ).iterator(chunk_size=1000)
+    return values, conflicts, promotions
+
+
 class DailySummaryView(FieldReadView):
     def read(self, params):
         now = timezone.now()
-        day = _date(params['day'], 'day') if 'day' in params else business_date_at(now)
-        if not 2 <= day.year <= 9998:
-            raise QueryError('day must be between 0002-01-01 and 9998-12-31.')
+        day = _summary_day(params, now)
         process, line, station_id = (params.get(key, '') for key in ('process', 'line', 'station'))
         if process not in ('', 'injection', 'assembly') or line not in ('', 'A', 'B', 'C', 'D'):
             raise QueryError('Unsupported process or assembly line.')
@@ -306,16 +332,57 @@ class DailySummaryView(FieldReadView):
         stations = list(stations)
         station_ids = [station.pk for station in stations]
         heartbeats = {entry.station_id: entry for entry in FieldStationHeartbeat.objects.filter(station_id__in=station_ids)}
-        # business_date is persisted from occurred_at by the ingest contract.
-        # Keep both indexed date bounds and exact half-open timestamp bounds.
-        events = FieldEvent.objects.filter(
-            station_id__in=station_ids, business_date__range=(day - timedelta(days=1), day),
-            occurred_at__gte=day_start(day - timedelta(days=1)), occurred_at__lt=day_start(day) + timedelta(days=1),
-        )
-        conflicts = _conflicted_vision_cycles(events).ids
-        promotions = {row['pk'] for row in _stand_promotions(events.filter(mode='production', clock_suspect=False))}
-        values = events.order_by('occurred_at', 'pk').values(
-            'id', 'station_id', 'app', 'event_type', 'mode', 'result', 'reason', 'part_no', 'job_id',
-            'occurred_at', 'received_at', 'clock_suspect', 'payload',
-        ).iterator(chunk_size=1000)
+        values, conflicts, promotions = _summary_events(station_ids, day - timedelta(days=1), day)
         return Response(summarize(day, stations, heartbeats, values, now=now, conflicts=conflicts, promotions=promotions))
+
+
+def _trend_row(app, bucket, cutoff):
+    metrics = bucket.metrics(cutoff)
+    return {
+        'app': app,
+        **{key: metrics[key] for key in (
+            'processed', 'ok', 'ng', 'average_uph', 'active_hours', 'record_count', 'unknown_quantity_count',
+        )},
+        'extras': {key: metrics['extras'][key] for key in ('scan_count', 'duplicate_count', 'reread_confirmed')},
+    }
+
+
+class DailyTrendView(FieldReadView):
+    """Seven consecutive business days, read once for the selected station."""
+
+    def read(self, params):
+        if any(key not in ('day', 'station') or len(values) != 1 for key, values in params.lists()):
+            raise QueryError('Specify one station and at most one day.')
+        station_id = params.get('station', '')
+        if not STATION_ID_PATTERN.fullmatch(station_id):
+            raise QueryError('A valid station is required.')
+        now = timezone.now()
+        day = _summary_day(params, now)
+        first = day - timedelta(days=TREND_DAYS - 1)
+        station = get_object_or_404(FieldStation.objects.select_related('heartbeat'), station_id=station_id)
+        apps = set(station.apps)
+        heartbeat = getattr(station, 'heartbeat', None)
+        if heartbeat:
+            apps.update(item['app'] for item in heartbeat.payload.get('apps', []))
+
+        events, conflicts, promotions = _summary_events([station.pk], first, day)
+        days = {first + timedelta(days=index): {} for index in range(TREND_DAYS)}
+        # Discard each day's label job state before aggregating the next day.
+        for date, group in groupby(events, key=lambda event: business_date_at(event['occurred_at'])):
+            start = day_start(date)
+            buckets = defaultdict(lambda: AppDay(start))
+            for event in group:
+                buckets[event['app']].add(
+                    event, conflicted=event['id'] in conflicts, promoted=event['id'] in promotions,
+                )
+            apps.update(buckets)
+            cutoff = min(now, start + timedelta(days=1))
+            days[date] = {app: _trend_row(app, bucket, cutoff) for app, bucket in buckets.items()}
+
+        # Keep apps aligned across all seven dates, including silent days.
+        empty = {app: _trend_row(app, AppDay(day_start(day)), now) for app in sorted(apps)}
+        return Response({
+            'business_date': day, 'station_id': station_id,
+            'days': [{'day': date, 'rows': [rows.get(app, empty[app]) for app in empty]}
+                     for date, rows in days.items()],
+        })

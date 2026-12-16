@@ -190,12 +190,14 @@ class VisionConflicts:
     cycles: list[tuple[int, str, date, date, bool]] = field(default_factory=list)
 
 
-def _conflicted_vision_cycles(events):
+def _conflicted_vision_cycles(events, *, history=None):
     # Backcover cycle IDs incorporate the session. Conflicting evidence can
     # arrive after a restart, across a business day or a ledger generation.
+    if history is None:
+        history = FieldEvent.objects.all()
     conflicts = VisionConflicts()
     for key, group in _cycle_groups(
-        _vision_cycles(events), _vision_cycles(FieldEvent.objects.all()),
+        _vision_cycles(events), _vision_cycles(history),
         ('station_id', 'cycle_key'), 'result', 'mode',
     ):
         rows = list(group)
@@ -211,7 +213,7 @@ def _conflicted_vision_cycles(events):
     return conflicts
 
 
-def _stand_promotions(events):
+def _stand_promotions(events, *, history=None):
     targets = (
         events.filter(VISION_INCOMPLETE, app='vision_stand', event_type='vision.cycle')
         .annotate(cycle_key=_json_text(VISION_CYCLE_REF)).exclude(cycle_key='')
@@ -219,7 +221,9 @@ def _stand_promotions(events):
     )
     # Any second original makes this cycle ambiguous, even outside the
     # selected day or mode. Corrections use producer sequence, not upload time.
-    history = FieldEvent.objects.filter(
+    if history is None:
+        history = FieldEvent.objects.all()
+    history = history.filter(
         Q(app='vision_stand', event_type='vision.cycle')
         | (STAND_LATE_ACTION & Q(result='ng', clock_suspect=False))
     ).annotate(cycle_key=_json_text(VISION_CYCLE_REF))

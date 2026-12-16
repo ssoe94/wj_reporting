@@ -1,6 +1,6 @@
 import api from '@/lib/api';
 import { recordParams } from './model';
-import type { FieldDailyScope, FieldDailySummary } from './daily-summary';
+import type { FieldDailyScope, FieldDailySummary, FieldDailyTrend } from './daily-summary';
 import type {
   FieldEvent, FieldException, FieldFilters, FieldOverview, FieldStation, FieldStationDraft, IssuedToken,
   FieldIssuerAssignment, FieldIssuerDraft, FieldSerialCeiling,
@@ -17,6 +17,12 @@ export function fieldOverview(scope: OverviewScope, request: RequestOptions) {
 
 export function fieldDailySummary(scope: FieldDailyScope, request: RequestOptions) {
   return api.get<FieldDailySummary>(FIELD_API + '/daily-summary/', { ...request, params: scope }).then(({ data }) => data);
+}
+
+export function fieldDailyTrend(day: string, station: string, request: RequestOptions) {
+  return api.get<FieldDailyTrend>(FIELD_API + '/daily-trend/', {
+    ...request, params: { day, station },
+  }).then(({ data }) => data);
 }
 
 export function fieldExceptions(scope: OverviewScope, request: RequestOptions) {

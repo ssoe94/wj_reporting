@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { RefreshCw, SlidersHorizontal } from 'lucide-react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { useAuth } from '@/contexts/AuthContext';
@@ -41,6 +41,7 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
   const scope = { business_date: businessDate, ...(station && { station }) };
   const scopeVisible = tab === 'overview' || tab === 'exceptions';
   const dailyScope = { day: businessDate, ...(station && { station }), ...(process && { process }), ...(line && { line }) };
+  const queryClient = useQueryClient();
   const daily = useQuery({
     queryKey: ['field-monitoring', authSessionId, 'daily-summary', dailyScope],
     queryFn: ({ signal }) => fieldDailySummary(dailyScope, { authSessionId, signal }),
@@ -135,7 +136,10 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
         : <FieldStationSelect stations={stationOptions} value={station}
           onChange={value => { setStation(value); setRecordFilters(null); }} tx={tx} />}
       <Button type="button" variant="secondary" disabled={updating} onClick={() => {
-        if (tab === 'overview') void Promise.all([overview.refetch(), daily.refetch()]);
+        if (tab === 'overview') void Promise.all([
+          overview.refetch(), daily.refetch(),
+          queryClient.invalidateQueries({ queryKey: ['field-monitoring', authSessionId, 'daily-trend'] }),
+        ]);
         else void exceptions.refetch();
       }}><RefreshCw aria-hidden="true" size={16} /> {tx('새로고침', '刷新')}</Button>
       {tab === 'overview' && statusAvailable && <span className="field-monitor-time">
@@ -171,7 +175,7 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
     {tab === 'overview' && !dailyAvailable && <FieldLoadError tx={tx} retry={() => void daily.refetch()}
       message={tx('하루 실적을 불러오지 못했습니다.', '无法加载当日实绩。')} />}
     {tab === 'overview' && <FieldStationSummaryNav key={JSON.stringify([station, process, line])} stations={filteredStations}
-      statusAvailable={statusAvailable} daily={dailyAvailable ? daily.data : undefined}
+      authSessionId={authSessionId} businessDate={businessDate} statusAvailable={statusAvailable} daily={dailyAvailable ? daily.data : undefined}
       isLoading={overview.isLoading || daily.isLoading} onSearch={dailySearch} tx={tx} />}
     {tab === 'exceptions' && exceptions.isPending && <FieldNotice>{tx('예외를 불러오는 중입니다.', '正在加载异常。')}</FieldNotice>}
     {tab === 'exceptions' && exceptions.isError && <FieldLoadError tx={tx} retry={() => void exceptions.refetch()} />}

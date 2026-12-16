@@ -66,6 +66,16 @@ export type FieldDailySummary = {
   rows: FieldDailyRow[];
 };
 
+export type FieldTrendRow = Pick<FieldDailyRow,
+  'app' | 'processed' | 'ok' | 'ng' | 'average_uph' | 'active_hours' | 'record_count' | 'unknown_quantity_count'
+> & { extras: Pick<FieldDailyRow['extras'], 'scan_count' | 'duplicate_count' | 'reread_confirmed'> };
+
+export type FieldDailyTrend = {
+  business_date: string;
+  station_id: string;
+  days: { day: string; rows: FieldTrendRow[] }[];
+};
+
 export type FieldDailyScope = {
   day: string;
   station?: string;

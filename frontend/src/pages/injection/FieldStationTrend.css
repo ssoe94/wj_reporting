@@ -1,0 +1,56 @@
+.field-trend-line {
+  display: block;
+  width: 100%;
+  height: 46px;
+  color: var(--wj-accent);
+  overflow: visible;
+}
+.field-week {
+  padding: 14px 18px 16px;
+  margin-bottom: 16px;
+  border: 1px solid var(--wj-border);
+  border-radius: var(--wj-radius-card);
+  background: var(--wj-surface);
+  color: var(--wj-text);
+}
+.field-week-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  color: var(--wj-muted);
+}
+.field-week-heading h3 { margin: 0; font-size: 18px; font-weight: 650; color: var(--wj-text); }
+.field-week-heading select {
+  max-width: 100%;
+  min-height: 40px;
+  padding: 4px 10px;
+  border-radius: 6px;
+  background: var(--wj-surface);
+  border: 1px solid var(--wj-border);
+  color: var(--wj-text);
+}
+.field-week-heading span:last-child { margin-left: auto; }
+.field-week-plots {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 390px), 1fr));
+  gap: 12px 32px;
+  margin-top: 12px;
+}
+.field-week-plot { min-width: 0; margin: 0; overflow-x: auto; }
+.field-week-plot figcaption { font-weight: 600; }
+.field-week-plot .field-trend-line {
+  height: 80px;
+  width: 85.7143%;
+  margin: 0 auto;
+}
+.field-week-values { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); text-align: center; }
+.field-week-values small { color: var(--wj-muted); display: block; font-size: 13px; }
+.field-week-values b { font-weight: 600; }
+.field-week-values > :last-child b { color: var(--wj-accent); }
+@media (max-width: 500px) {
+  .field-week { padding: 12px 8px; }
+  .field-week-heading span:last-child { margin-left: 0; }
+  .field-week-values { font-size: 12px; }
+  .field-week-values small { font-size: 12px; }
+}
