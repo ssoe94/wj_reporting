@@ -16,7 +16,7 @@
 | 집계 모드 | `production`만 집계. 비생산 기록 수를 별도 표시. 이관 archive 원장은 기존 기록 검색에서 별도 확인. |
 | 계량·라벨 처리 | `weigh.result`의 `detail.quantity` 제품 수. 수량 미상 이벤트는 제품 수·OK/NG에서 제외하고 건수 표시. |
 | 백커버·Stand 비전 처리 | `vision.cycle` 1건 = 1사이클. 기존 판정 충돌 제외와 유효한 Stand `stand_late_ng` 정정 규칙을 재사용. 정정은 조회 시점의 현재 근거로 원래 업무일에 적용. |
-| UV 처리 | `vision.batch.products`의 제품 수. OK/NG는 부모 배치 결과가 아니라 각 제품 판정. |
+| UV 처리 | 생산 `vision.batch` 1건은 1트레이. 제품 수와 OK/NG는 기존 `products`별 판정 또는 CF33 스틸 트레이의 `detail.product_counts`로 계산한다. 판정 대기는 제품 합계에만 포함한다. 수량 미확인 트레이는 트레이 수에 포함하고 제품 합계에서 제외한다. |
 | 촬영 처리 | `capture.pair` 또는 `capture.single` 1건 = 1촬영 기록. 제품 수로 간주하지 않음. |
 | 바코드 처리 | `scan.recorded` 1건 = 1스캔. |
 | 불량률 | NG ÷ (OK + NG). `error`·`info`는 분모에서 빼고 별도 이벤트 수로 표시. 분모가 없으면 `null`/—. |

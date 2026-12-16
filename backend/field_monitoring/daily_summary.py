@@ -16,7 +16,7 @@ from rest_framework.response import Response
 
 from injection.cycle_time_history import business_date_at
 
-from .contract import APP_TYPES, STATION_ID_PATTERN
+from .contract import APP_TYPES, STATION_ID_PATTERN, STEEL_FORMAT
 from .models import FieldEvent, FieldStation, FieldStationHeartbeat
 from .read_views import FieldReadView, QueryError, _conflicted_vision_cycles, _date, _stand_promotions
 
@@ -106,11 +106,19 @@ class AppDay:
                 if quantity is None:
                     self.counts['unknown_quantity_count'] += 1
             elif app == 'vision_uv':
-                products = event['payload'].get('products') or []
-                results = Counter(product.get('result') for product in products
-                                  if product.get('result') in ('ok', 'ng'))
-                if not products:
-                    self.counts['unknown_quantity_count'] += 1
+                self.extras['tray_count'] += 1
+                if detail.get('count_format') == STEEL_FORMAT and 'products' not in event['payload']:
+                    counts = detail.get('product_counts')
+                    results = Counter(counts or {})
+                    self.extras['pending_products'] += results['pending']
+                    if counts is None:
+                        self.counts['unknown_quantity_count'] += 1
+                else:
+                    products = event['payload'].get('products') or []
+                    results = Counter(product.get('result') for product in products
+                                      if product.get('result') in ('ok', 'ng'))
+                    if not products:
+                        self.counts['unknown_quantity_count'] += 1
             else:
                 results = Counter({result: 1})
             quantity = sum(results.values())
@@ -165,7 +173,7 @@ class AppDay:
                    if self.rereads.get(job, moment) <= moment]
         extras = {key: self.extras[key] for key in (
             'labels_issued', 'reread_confirmed', 'reread_unmatched', 'weight_deviations',
-            'held_count', 'scan_count', 'duplicate_count', 'part_mismatch_count', 'untracked_dispatches',
+            'tray_count', 'pending_products', 'held_count', 'scan_count', 'duplicate_count', 'part_mismatch_count', 'untracked_dispatches',
         )}
         extras.update(reread_unconfirmed=len(missing),
                       scan_missing_estimate=sum(moment < cutoff - timedelta(minutes=30) for moment in missing),

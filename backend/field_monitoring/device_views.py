@@ -15,7 +15,7 @@ from rest_framework.response import Response
 from injection.cycle_time_history import business_date_at
 from .base import FieldAPIView
 from .contract import (
-    CONTRACT, ContractError, read_device_json, validate_envelope, validate_heartbeat,
+    CONTRACT, STEEL_FORMAT, ContractError, read_device_json, validate_envelope, validate_heartbeat,
     validate_ingest,
 )
 from .event_payload import WIRE_PAYLOAD_COLUMNS, compact_payload, wire_payload
@@ -199,6 +199,11 @@ class IngestView(DeviceView):
 
     def persist(self, station, database_id, payload, prepared, received_at):
         _require_stand_registration(station, payload['events'])
+        if 'vision_uv' not in station.apps and any(
+            event['app'] == 'vision_uv' and event.get('detail', {}).get('count_format') == STEEL_FORMAT
+            for event in payload['events']
+        ):
+            raise ContractError('station_denied', 403)
         batch_id, timestamps, raw_hash = prepared
         return _ingest(station, database_id, batch_id, raw_hash, payload['events'], timestamps, received_at)
 

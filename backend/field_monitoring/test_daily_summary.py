@@ -140,6 +140,23 @@ class DailySummaryTests(TestCase):
         self.assertAlmostEqual(uv['defect_rate'], 33.3333)
         self.assertIsNone(uv['extras']['p95_ms'])
 
+    def test_uv_trays_and_pending_products_have_distinct_units(self):
+        def tray(counts, **kw):
+            self.event(app='vision_uv', kind='vision.batch', result='ng',
+                       detail={'count_format': 'steel_blue_marks_v1', 'product_counts': counts}, **kw)
+
+        tray({'ok': 6, 'ng': 2, 'pending': 1})
+        tray({'ok': 0, 'ng': 0, 'pending': 0})
+        tray(None)
+        tray(None, mode='test')
+        tray(None, suspect=True)
+        self.event(app='vision_uv', kind='device.state', result='info')
+        self.event(app='vision_uv', kind='vision.batch', products=[{'result': 'ok'}, {'result': 'ng'}])
+        row = self.row('vision_uv')
+        self.assertEqual((row['processed'], row['ok'], row['ng'], row['defect_rate']), (11, 7, 3, 30))
+        self.assertEqual((row['extras']['tray_count'], row['extras']['pending_products']), (4, 1))
+        self.assertEqual((row['hours'][1]['processed'], row['unknown_quantity_count']), (11, 1))
+
     def test_per_label_jobs_do_not_inflate_weigh_work_count(self):
         for job in ['one', 'two', 'three']:
             self.event(app='weigh_label', kind='weigh.result', part='A', job=job, detail={'quantity': 1})

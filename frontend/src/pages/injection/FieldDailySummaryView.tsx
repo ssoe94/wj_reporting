@@ -4,6 +4,7 @@ import { fieldText, formatFieldTime } from '@/domains/field-monitoring/labels';
 import type { Tx } from '@/domains/field-monitoring/labels';
 import type { FieldOverviewStation } from '@/domains/field-monitoring/model';
 import { firstStationRowIndexes, stationDetailId } from '@/domains/field-monitoring/station-summary';
+import { hasQuantity, quantityLabel, uvQuantities } from '@/domains/field-monitoring/station-board';
 import { FieldBadge, FieldNotice } from './FieldMonitoringViews';
 import FieldAppStatus from './FieldAppStatus';
 import './FieldDailySummaryView.css';
@@ -75,6 +76,7 @@ function ExtraMetrics({ row, tx }: { row: FieldDailyRow; tx: Tx }) {
     [tx('처리 시간 p95', '处理时间 p95'), extra.p95_ms === null ? tx('미수집', '未采集') : `${number(extra.p95_ms, 1)} ms`],
     [tx('판단 보류', '判定暂缓'), value(extra.held_count)],
   ];
+  if (row.app === 'vision_uv') items.push([tx('오류 / 정보', '错误 / 信息'), `${value(row.error_events)} / ${value(row.info_events)}`]);
   return <dl className="field-daily-extras">
     {items.map(([label, count, title]) => <div key={label} title={title}><dt>{label}</dt><dd>{count}</dd></div>)}
   </dl>;
@@ -90,6 +92,8 @@ function DailyRow({ row, station, statusAvailable, anchorId, onSearch, tx }: {
 }) {
   const empty = row.record_count === 0;
   const value = (count: number) => empty ? '—' : number(count);
+  const uv = uvQuantities(row, tx);
+  const productValue = uv && !hasQuantity(row) ? () => '—' : value;
   const binding = row.production_process === 'injection'
     ? `${tx('사출', '注塑')} ${row.injection_machine_number ?? '—'}${tx('호기', '号机')}`
     : row.production_process === 'assembly' ? `${tx('조립', '组装')} ${row.assembly_line ?? '—'} ${tx('라인', '线')}` : '';
@@ -99,7 +103,8 @@ function DailyRow({ row, station, statusAvailable, anchorId, onSearch, tx }: {
   const exclusions: string[] = [];
   if (row.clock_suspect_count) exclusions.push(`${tx('시계 이상 제외', '时钟异常排除')} ${number(row.clock_suspect_count)}`);
   if (row.non_production_count) exclusions.push(`${tx('비생산 제외', '非生产排除')} ${number(row.non_production_count)}`);
-  if (row.unknown_quantity_count) exclusions.push(`${tx('수량 미상', '数量未知')} ${number(row.unknown_quantity_count)}`);
+  if (uv) exclusions.push(...uv.notes);
+  else if (row.unknown_quantity_count) exclusions.push(`${tx('수량 미상', '数量未知')} ${number(row.unknown_quantity_count)}`);
   if (row.conflicted_count) exclusions.push(`${tx('판정 충돌 제외', '判定冲突排除')} ${number(row.conflicted_count)}`);
   return <article className="field-daily-row" id={anchorId} tabIndex={anchorId ? -1 : undefined} onClick={() => onSearch(row)}>
     <div className="field-daily-identity">
@@ -119,15 +124,16 @@ function DailyRow({ row, station, statusAvailable, anchorId, onSearch, tx }: {
     <HourlyChart row={row} tx={tx} />
     <div className="field-daily-numbers">
       <dl className="field-daily-metrics">
-        <Metric label={tx('처리 수', '处理数')} value={value(row.processed)} />
+        {uv && <Metric label={tx('트레이', '托盘')} value={empty ? '—' : number(uv.trays)} />}
+        <Metric label={uv ? quantityLabel(row.app, tx) : tx('처리 수', '处理数')} value={productValue(row.processed)} />
         <Metric label={tx('불량률', '不良率')} value={row.defect_rate === null ? '—' : `${number(row.defect_rate, 2)}%`} warning={row.ng > 0} />
         <Metric label={tx('작업 수', '作业数')} value={row.job_count === null ? tx('미확인', '未确认') : value(row.job_count)}
           note={row.job_basis === 'part_segments' ? tx('품번 구간', '料号区段') : row.job_basis === 'job_id' ? 'job_id' : tx('품번 전환', '料号切换')} />
         <Metric label={tx('가동 시간', '运行时数')} value={empty ? '—' : `${number(row.active_hours)} h`} />
-        <Metric label="OK / NG" value={`${value(row.ok)} / ${value(row.ng)}`} warning={row.ng > 0} />
+        <Metric label={uv ? tx('OK / NG(개)', 'OK / NG(件)') : 'OK / NG'} value={`${productValue(row.ok)} / ${productValue(row.ng)}`} warning={row.ng > 0} />
         <Metric label={tx('평균 UPH', '平均 UPH')} value={number(row.average_uph, 1)} />
         <Metric label={tx('최고 UPH', '最高 UPH')} value={number(row.peak_uph)} />
-        <Metric label={tx('오류 / 정보', '错误 / 信息')} value={`${value(row.error_events)} / ${value(row.info_events)}`} />
+        {!uv && <Metric label={tx('오류 / 정보', '错误 / 信息')} value={`${value(row.error_events)} / ${value(row.info_events)}`} />}
       </dl>
       <ExtraMetrics row={row} tx={tx} />
     </div>
@@ -155,7 +161,7 @@ function DefinitionHelp({ tx }: { tx: Tx }) {
       <tbody>
         <tr><td>{tx('계량·라벨', '称重与标签')}</td><td>weigh.result · detail.quantity {tx('제품 수', '产品数')}</td></tr>
         <tr><td>{tx('백커버·Stand 비전', '后盖与支架视觉')}</td><td>vision.cycle · 1 {tx('사이클', '周期')}</td></tr>
-        <tr><td>{tx('UV 비전', 'UV 视觉')}</td><td>vision.batch · products {tx('제품별 판정', '逐个产品判定')}</td></tr>
+        <tr><td>{tx('UV 비전', 'UV 视觉')}</td><td>{tx('검사 1건을 1트레이로 셉니다. 제품 수에는 판정 대기 제품을 포함하고 빈자리와 수량 미확인 트레이는 제외합니다. OK·NG와 UPH는 제품 기준입니다.', '每次检验计 1 盘。产品数包含待判定产品，不计空位和数量未确认的托盘。OK、NG 和 UPH 按产品统计。')}</td></tr>
         <tr><td>{tx('촬영', '拍摄')}</td><td>capture.pair / capture.single · 1 {tx('기록', '记录')}</td></tr>
         <tr><td>{tx('바코드', '条码')}</td><td>scan.recorded · 1 {tx('스캔', '次扫码')}</td></tr>
       </tbody>
