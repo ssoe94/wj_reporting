@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { FieldDailyRow } from '../src/domains/field-monitoring/daily-summary.ts';
-import { hourlyPoints, stationFigures, trendPoints, uvQuantities } from '../src/domains/field-monitoring/station-board.ts';
+import { hourlyPoints, observedHours, stationFigures, trendPoints, trendSources, uvQuantities } from '../src/domains/field-monitoring/station-board.ts';
 
 const vision = {
   app: 'vision_stand', record_count: 105, processed: 100, ok: 96, ng: 3, average_uph: 50,
@@ -16,7 +16,7 @@ test('mixed stations compare successful scans with inspection volume without add
   const [data, ...others] = stationFigures([scan, vision]);
   assert.equal(others.length, 0);
   assert.deepEqual(data, {
-    row: vision, count: 100, ok: 96, ng: 3, average: 50, scans: 97, duplicates: 2, reread: false,
+    row: vision, comparison: scan, observed: undefined, count: 100, ok: 96, ng: 3, average: 50, scans: 97, duplicates: 2, reread: false,
   });
   assert.equal(stationFigures([scan])[0].count, 102);
   assert.equal(stationFigures([vision])[0].scans, null);
@@ -78,4 +78,27 @@ test('line geometry preserves gaps, isolated points, measured zeros and unelapse
   assert.equal(area.match(/Z/g)?.length, 2);
   assert.deepEqual(trendPoints([null, null]), { path: '', area: '', points: [] });
   assert.equal(trendPoints([3]).points[0].x, 50);
+});
+
+test('unknown scans have an independent card and series, and do not fill production gaps', () => {
+  const observation = { processed: 5, ok: 4, ng: 1, average_uph: 2.5, peak_uph: 4, active_hours: 2,
+    defect_rate: 20, error_events: 0, info_events: 0, duplicate_count: 1, part_mismatch_count: 0 };
+  const only = { ...scan, observation, processed: 0, ok: 0, ng: 0, record_count: 7,
+    non_production_count: 6, clock_suspect_count: 1, extras: { ...scan.extras, scan_count: 0 },
+    hours: [{ hour: 8, label: '08:00', processed: null, previous: 10, observed: 4, previous_observed: 3,
+      elapsed: true, disconnected: false }] };
+  const [card] = stationFigures([only]);
+  assert.equal(card.observed, observation);
+  assert.deepEqual([card.count, card.scans, card.ok, card.ng, card.average, card.duplicates], [5, 4, 4, 1, 2.5, 1]);
+  assert.equal(observedHours(only)[0].previous, 3);
+  assert.equal(only.hours[0].previous, 10);
+  assert.equal(observedHours(only)[0].processed, 4);
+  const both = { ...scan, observation };
+  const [mixed] = stationFigures([both]);
+  assert.deepEqual([mixed.count, mixed.scans, mixed.observed], [102, 97, undefined]);
+  const [reference, production] = trendSources([scan, both, undefined, only]);
+  assert.deepEqual(reference.values.map(v => v?.processed), [undefined, 5, undefined, 5]);
+  assert.deepEqual(production.values.map(v => v?.processed), [102, 102, undefined, undefined]);
+  assert.equal(trendSources([only, both])[0].observed, false);
+  assert.equal(stationFigures([{ ...only, observation: undefined }])[0].count, null);
 });

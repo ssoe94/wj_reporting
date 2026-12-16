@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import {
   fieldServerOrigin, fieldStations, issueFieldToken, registerFieldStation, revokeFieldToken, updateFieldStation,
 } from '@/domains/field-monitoring/api';
-import { fieldText, formatFieldTime, standInspectionLabel } from '@/domains/field-monitoring/labels';
+import { fieldStationName, fieldText, formatFieldTime, standInspectionLabel } from '@/domains/field-monitoring/labels';
 import type { Tx } from '@/domains/field-monitoring/labels';
 import { FIELD_APPS, FIELD_ASSEMBLY_LINES, fieldStationBinding } from '@/domains/field-monitoring/model';
 import type {
@@ -212,9 +212,10 @@ export default function FieldStationAdmin({ tx, authSessionId }: { tx: Tx; authS
   }
 
   function issue(station: FieldStation) {
+    const name = fieldStationName(station.display_name, tx);
     if (station.credential_active && !window.confirm(tx(
-      `${station.display_name}의 기존 토큰을 회수하고 새 토큰을 발급합니까?`,
-      `是否撤销 ${station.display_name} 的现有令牌并签发新令牌？`,
+      `${name}의 기존 토큰을 회수하고 새 토큰을 발급합니까?`,
+      `是否撤销 ${name} 的现有令牌并签发新令牌？`,
     ))) return;
     void run(async signal => {
       const result = await issueFieldToken(station.station_id, { authSessionId, signal });
@@ -224,8 +225,9 @@ export default function FieldStationAdmin({ tx, authSessionId }: { tx: Tx; authS
   }
 
   function revoke(station: FieldStation) {
+    const name = fieldStationName(station.display_name, tx);
     if (!window.confirm(tx(
-      `${station.display_name}의 토큰을 회수합니까?`, `是否撤销 ${station.display_name} 的令牌？`,
+      `${name}의 토큰을 회수합니까?`, `是否撤销 ${name} 的令牌？`,
     ))) return;
     void run(async signal => {
       await revokeFieldToken(station.station_id, { authSessionId, signal });
@@ -315,7 +317,7 @@ export default function FieldStationAdmin({ tx, authSessionId }: { tx: Tx; authS
       {query.data?.map(station => <li key={station.station_id} className="flex min-w-0 flex-wrap items-center justify-between gap-3 px-4 py-3">
         <div className="min-w-0 text-sm">
           <div className="flex flex-wrap items-center gap-2">
-            <strong className="break-all">{station.display_name} · {station.station_id}</strong>
+            <strong className="break-all">{fieldStationName(station.display_name, tx)} · {station.station_id}</strong>
             <FieldBadge>{station.enabled ? tx('사용 중', '启用') : tx('사용 중지', '停用')}</FieldBadge>
             <FieldBadge>{productionBindingLabel(station, tx)}</FieldBadge>
             <FieldBadge>{station.credential_active ? tx('유효한 토큰', '有效令牌') : tx('유효한 토큰 없음', '无有效令牌')}</FieldBadge>

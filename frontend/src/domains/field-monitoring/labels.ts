@@ -135,6 +135,25 @@ export function fieldText(code: string, tx: Tx) {
   return text ? tx(...text) : code;
 }
 
+/** Display only. Registration and editing keep the operator's original name. */
+export function fieldStationName(name: string, tx: Tx) {
+  const machine = /^(\d+)호기\s+(비전·바코드|계량·라벨)$/.exec(name);
+  if (machine) {
+    const task = machine[2] === '비전·바코드' ? '视觉与条码' : '称重与标签';
+    return tx(name, `${machine[1]}号机${task}`);
+  }
+
+  // Keep shared identifiers such as "UV Vision CF33" and slashes in "G7/C7".
+  const ko = /[가-힣]/;
+  const zh = /[\u3400-\u9fff]/;
+  if (!ko.test(name) || !zh.test(name)) return name;
+  const parts = name.split(/\s+[·/]\s+|\s*[|｜]\s*/).flatMap(part =>
+    ko.test(part) && zh.test(part) ? part.split(/\s*·\s*/) : [part]);
+  if (parts.some(part => ko.test(part) && zh.test(part))) return name;
+  const without = (script: RegExp) => parts.filter(part => !script.test(part)).join(' · ');
+  return tx(without(zh), without(ko));
+}
+
 const deviceLabels: Record<string, Pair> = {
   SCALE: ['저울', '电子秤'],
   CAMERA: ['카메라', '相机'],

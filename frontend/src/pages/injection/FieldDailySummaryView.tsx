@@ -1,10 +1,10 @@
 import { dailyComparisonSegments } from '@/domains/field-monitoring/daily-summary';
-import type { FieldDailyRow, FieldDailySummary } from '@/domains/field-monitoring/daily-summary';
-import { fieldText, formatFieldTime } from '@/domains/field-monitoring/labels';
+import type { FieldDailyRow, FieldDailySearch, FieldDailySummary, FieldObservation } from '@/domains/field-monitoring/daily-summary';
+import { fieldStationName, fieldText, formatFieldTime } from '@/domains/field-monitoring/labels';
 import type { Tx } from '@/domains/field-monitoring/labels';
 import type { FieldOverviewStation } from '@/domains/field-monitoring/model';
 import { firstStationRowIndexes, stationDetailId } from '@/domains/field-monitoring/station-summary';
-import { hasQuantity, quantityLabel, uvQuantities } from '@/domains/field-monitoring/station-board';
+import { hasProductionRecords, hasQuantity, observationLabel, observedHours, quantityLabel, uvQuantities } from '@/domains/field-monitoring/station-board';
 import { FieldBadge, FieldNotice } from './FieldMonitoringViews';
 import FieldAppStatus from './FieldAppStatus';
 import './FieldDailySummaryView.css';
@@ -55,9 +55,13 @@ function Metric({ label, value, note, warning = false }: {
   </div>;
 }
 
-function ExtraMetrics({ row, tx }: { row: FieldDailyRow; tx: Tx }) {
+function ExtraMetrics({ row, observation, tx }: { row: FieldDailyRow; observation?: FieldObservation; tx: Tx }) {
+  if (observation) return row.app === 'barcode' ? <dl className="field-daily-extras">
+    <div><dt>{tx('중복 스캔', '重复扫描')}</dt><dd>{number(observation.duplicate_count)}</dd></div>
+    <div><dt>{tx('제품군 불일치', '产品组不符')}</dt><dd>{number(observation.part_mismatch_count)}</dd></div>
+  </dl> : null;
   const extra = row.extras;
-  const blank = row.record_count === 0;
+  const blank = !hasProductionRecords(row);
   const value = (count: number) => blank ? '—' : number(count);
   const items: [string, string, string?][] = row.app === 'weigh_label' ? [
     [tx('라벨 발행', '标签发送'), value(extra.labels_issued), tx('인쇄 요청 전송 수락 수 · 실물 인쇄 확인 아님', '打印请求受理数，不代表实物打印确认')],
@@ -82,15 +86,21 @@ function ExtraMetrics({ row, tx }: { row: FieldDailyRow; tx: Tx }) {
   </dl>;
 }
 
-function DailyRow({ row, station, statusAvailable, anchorId, onSearch, tx }: {
+function DailyRow({ row, observation, station, statusAvailable, anchorId, onSearch, tx }: {
+  observation?: FieldObservation;
   row: FieldDailyRow;
   station?: FieldOverviewStation;
   statusAvailable: boolean;
   anchorId?: string;
-  onSearch: (row: FieldDailyRow) => void;
+  onSearch: FieldDailySearch;
   tx: Tx;
 }) {
-  const empty = row.record_count === 0;
+  const metrics = observation ?? row;
+  const empty = !observation && !hasProductionRecords(row);
+  const scope = observation ? 'observed' : empty && row.record_count ? 'all' : 'production';
+  const basis = observation ? tx('모드 미확인 · 생산 실적 제외', '模式未确认 · 不计入生产实绩')
+    : scope === 'all' ? tx('전체 기록', '全部记录') : tx('생산 모드', '生产模式');
+  const stationName = fieldStationName(row.display_name, tx);
   const value = (count: number) => empty ? '—' : number(count);
   const uv = uvQuantities(row, tx);
   const productValue = uv && !hasQuantity(row) ? () => '—' : value;
@@ -102,43 +112,45 @@ function DailyRow({ row, station, statusAvailable, anchorId, onSearch, tx }: {
       : row.connection === 'offline' ? tx('끊김', '已断开') : tx('수신 이력 없음', '无接收记录');
   const exclusions: string[] = [];
   if (row.clock_suspect_count) exclusions.push(`${tx('시계 이상 제외', '时钟异常排除')} ${number(row.clock_suspect_count)}`);
-  if (row.non_production_count) exclusions.push(`${tx('비생산 제외', '非生产排除')} ${number(row.non_production_count)}`);
+  const other = row.non_production_count - (row.observation?.processed ?? 0);
+  if (other > 0) exclusions.push(`${tx('기타 생산 외 기록', '其他非生产记录')} ${number(other)}`);
   if (uv) exclusions.push(...uv.notes);
   else if (row.unknown_quantity_count) exclusions.push(`${tx('수량 미상', '数量未知')} ${number(row.unknown_quantity_count)}`);
   if (row.conflicted_count) exclusions.push(`${tx('판정 충돌 제외', '判定冲突排除')} ${number(row.conflicted_count)}`);
-  return <article className="field-daily-row" id={anchorId} tabIndex={anchorId ? -1 : undefined} onClick={() => onSearch(row)}>
+  return <article className="field-daily-row" id={anchorId} tabIndex={anchorId ? -1 : undefined} onClick={() => onSearch(row, scope)}>
     <div className="field-daily-identity">
       <h2><button type="button" className="field-daily-title"
-        aria-label={`${row.display_name} · ${fieldText(row.app, tx)} · ${tx('이 앱의 당일 기록 보기', '查看该程序当日记录')}`}>
-        {fieldText(row.app, tx)}
+        aria-label={`${stationName} · ${fieldText(row.app, tx)} · ${basis} · ${tx('이 앱의 당일 기록 보기', '查看该程序当日记录')}`}>
+        {observation ? observationLabel(row.app, tx) : fieldText(row.app, tx)}
       </button></h2>
-      <p className="field-daily-station">{row.display_name}</p>
+      <p className={observation ? 'field-daily-warning' : 'field-daily-muted'}>{basis}</p>
+      <p className="field-daily-station">{stationName}</p>
       <p className="field-daily-muted">{[row.station_id, binding].filter(Boolean).join(' · ')}</p>
       <div className="field-daily-badges">
         <FieldBadge tone={row.connection === 'online' ? 'success' : row.connection === 'never' ? 'neutral' : 'warning'}>{tx('앱', '程序')} · {status}</FieldBadge>
         {!row.enabled && <FieldBadge>{tx('사용 중지', '停用')}</FieldBadge>}
       </div>
       <p className="field-daily-time" title={tx('현재 마지막 수신 시각 · 상하이', '当前最后接收时间 · 上海')}>{formatFieldTime(row.last_received_at)}</p>
-      <p className="field-daily-parts" title={row.part_numbers.join(', ')}><span className="field-daily-muted">{tx('품번', '料号')}</span> {row.part_numbers.join(' · ') || '—'}</p>
+      {!observation && <p className="field-daily-parts" title={row.part_numbers.join(', ')}><span className="field-daily-muted">{tx('품번', '料号')}</span> {row.part_numbers.join(' · ') || '—'}</p>}
     </div>
-    <HourlyChart row={row} tx={tx} />
+    <HourlyChart row={observation ? { ...row, hours: observedHours(row) } : row} tx={tx} />
     <div className="field-daily-numbers">
       <dl className="field-daily-metrics">
         {uv && <Metric label={tx('트레이', '托盘')} value={empty ? '—' : number(uv.trays)} />}
-        <Metric label={uv ? quantityLabel(row.app, tx) : tx('처리 수', '处理数')} value={productValue(row.processed)} />
-        <Metric label={tx('불량률', '不良率')} value={row.defect_rate === null ? '—' : `${number(row.defect_rate, 2)}%`} warning={row.ng > 0} />
-        <Metric label={tx('작업 수', '作业数')} value={row.job_count === null ? tx('미확인', '未确认') : value(row.job_count)}
-          note={row.job_basis === 'part_segments' ? tx('품번 구간', '料号区段') : row.job_basis === 'job_id' ? 'job_id' : tx('품번 전환', '料号切换')} />
-        <Metric label={tx('가동 시간', '运行时数')} value={empty ? '—' : `${number(row.active_hours)} h`} />
-        <Metric label={uv ? tx('OK / NG(개)', 'OK / NG(件)') : 'OK / NG'} value={`${productValue(row.ok)} / ${productValue(row.ng)}`} warning={row.ng > 0} />
-        <Metric label={tx('평균 UPH', '平均 UPH')} value={number(row.average_uph, 1)} />
-        <Metric label={tx('최고 UPH', '最高 UPH')} value={number(row.peak_uph)} />
-        {!uv && <Metric label={tx('오류 / 정보', '错误 / 信息')} value={`${value(row.error_events)} / ${value(row.info_events)}`} />}
+        <Metric label={observation ? observationLabel(row.app, tx) : uv ? quantityLabel(row.app, tx) : tx('처리 수', '处理数')} value={productValue(metrics.processed)} />
+        <Metric label={tx('불량률', '不良率')} value={metrics.defect_rate === null ? '—' : `${number(metrics.defect_rate, 2)}%`} warning={metrics.ng > 0} />
+        {!observation && <Metric label={tx('작업 수', '作业数')} value={row.job_count === null ? tx('미확인', '未确认') : value(row.job_count)}
+          note={row.job_basis === 'part_segments' ? tx('품번 구간', '料号区段') : row.job_basis === 'job_id' ? 'job_id' : tx('품번 전환', '料号切换')} />}
+        <Metric label={tx('가동 시간', '运行时数')} value={empty ? '—' : `${number(metrics.active_hours)} h`} />
+        <Metric label={uv ? tx('OK / NG(개)', 'OK / NG(件)') : 'OK / NG'} value={`${productValue(metrics.ok)} / ${productValue(metrics.ng)}`} warning={metrics.ng > 0} />
+        <Metric label={tx('평균 UPH', '平均 UPH')} value={number(metrics.average_uph, 1)} />
+        <Metric label={tx('최고 UPH', '最高 UPH')} value={number(metrics.peak_uph)} />
+        {!uv && <Metric label={tx('오류 / 정보', '错误 / 信息')} value={`${value(metrics.error_events)} / ${value(metrics.info_events)}`} />}
       </dl>
-      <ExtraMetrics row={row} tx={tx} />
+      <ExtraMetrics row={row} observation={observation} tx={tx} />
     </div>
     <FieldAppStatus app={row.app} station={station} statusAvailable={statusAvailable} tx={tx} />
-    {exclusions.length > 0 && <p className="field-daily-exclusions">{exclusions.join(' · ')}</p>}
+    {exclusions.length > 0 && (!observation || !row.processed) && <p className="field-daily-exclusions">{exclusions.join(' · ')}</p>}
     <span className="field-daily-open" aria-hidden="true">{tx('기록 보기', '查看记录')} ↗</span>
   </article>;
 }
@@ -147,7 +159,7 @@ function DefinitionHelp({ tx }: { tx: Tx }) {
   return <details className="field-daily-help">
     <summary>{tx('숫자 정의와 표시 기준', '数值定义与显示规则')}</summary>
     <ul>
-      <li>{tx('업무일: 상하이 08:00부터 다음 날 08:00 전까지, occurred_at 기준. clock_suspect 이벤트는 집계에서 빼고 건수만 따로 표시합니다. 생산(production) 모드만 집계합니다.', '业务日：上海 08:00 至次日 08:00 之前，以 occurred_at 为准。clock_suspect 事件不计入统计，单独显示数量；仅统计生产(production)模式。')}</li>
+      <li>{tx('업무일: 상하이 08:00부터 다음 날 08:00 전까지, occurred_at 기준. clock_suspect 이벤트는 집계에서 빼고 건수만 따로 표시합니다. 생산 실적은 생산 모드만 집계합니다. 모드 미확인 스캔과 카메라별 판정은 참고용으로 분리합니다.', '业务日：上海 08:00 至次日 08:00 之前，以 occurred_at 为准。clock_suspect 事件不计入统计，单独显示数量；生产实绩仅统计生产模式。模式未确认的扫码及各相机判定单独列为参考。')}</li>
       <li>{tx('불량률 = NG ÷ (OK + NG). error·info는 분모에서 빼고 별도 이벤트 수로 표시합니다.', '不良率 = NG ÷ (OK + NG)。error 和 info 不计入分母，另列事件数。')}</li>
       <li>{tx('UPH = 그 시간대 처리 수(한 시간 칸). 평균 UPH = 처리 수 ÷ 가동 시간(처리가 1건 이상 있던 시간 칸 수). 실제 장비 운전 시간과는 다릅니다.', 'UPH = 该小时内处理数。平均 UPH = 处理数 ÷ 运行时数（处理数大于 0 的小时格数量），不等于设备实际运转时长。')}</li>
       <li>{tx('작업 수 = 실제 처리 기록을 발생 시각 순으로 묶은 연속 품번 구간 수입니다. 첫 품번도 1개 구간이며 A·A·B·A는 3개입니다. 업무일마다 상하이 08:00에 다시 세고, 품번이 없는 처리 기록이 있으면 미확인으로 표시합니다. 현재 모든 앱에 이 기준을 적용하며, 라벨 발행·재리딩 추적용 job_id는 작업 수에 사용하지 않습니다.', '作业数 = 将实际处理记录按发生时间排序后的连续料号区段数。首次料号也算 1 个区段，A·A·B·A 为 3 个。每个业务日上海 08:00 重新计数，若处理记录中有缺失料号，则显示未确认。当前所有程序均采用此口径，标签发送与复扫追踪的 job_id 不用于作业计数。')}</li>
@@ -173,14 +185,14 @@ export default function FieldDailySummaryView({ data, stations = [], statusAvail
   data: FieldDailySummary;
   stations?: FieldOverviewStation[];
   statusAvailable?: boolean;
-  onSearch: (row: FieldDailyRow) => void;
+  onSearch: FieldDailySearch;
   tx: Tx;
 }) {
   const byStation = new Map(stations.map(station => [station.station_id, station]));
   const firstRows = firstStationRowIndexes(data.rows);
   return <section className="field-daily" aria-label={tx('앱별 하루 요약', '各程序每日摘要')}>
     <div className="field-daily-toolbar">
-      <p><strong>{data.rows.length}</strong> {tx('개 앱', '个程序')} <span className="field-daily-muted">· {tx('생산 모드', '生产模式')} · {tx('행을 눌러 기록 확인', '点击行查看记录')}</span></p>
+      <p><strong>{data.rows.length}</strong> {tx('개 앱', '个程序')} <span className="field-daily-muted">· {tx('행을 눌러 기록 확인', '点击行查看记录')}</span></p>
       <div className="field-daily-legend">
         <span><i className="field-daily-legend-bar" />{data.business_date}</span>
         <span><i className="field-daily-legend-line" />{tx('전날', '前一天')} {data.comparison_date}</span>
@@ -188,9 +200,16 @@ export default function FieldDailySummaryView({ data, stations = [], statusAvail
       </div>
     </div>
     {!data.rows.length && <FieldNotice>{tx('선택한 범위에 등록된 앱이 없습니다.', '所选范围内无已登记程序。')}</FieldNotice>}
-    <div className="field-daily-list">{data.rows.map((row, index) => <DailyRow key={`${row.station_id}/${row.app}`} row={row}
-      anchorId={firstRows.get(row.station_id) === index ? stationDetailId(row.station_id) : undefined}
-      station={byStation.get(row.station_id)} statusAvailable={statusAvailable} onSearch={onSearch} tx={tx} />)}</div>
+    <div className="field-daily-list">{data.rows.flatMap((row, index) => {
+      const entries = row.observation
+        ? row.processed ? [undefined, row.observation] : [row.observation]
+        : [undefined];
+      return entries.map((observation, position) => <DailyRow
+        key={`${row.station_id}/${row.app}/${observation ? 'observed' : 'production'}`}
+        row={row} observation={observation}
+        anchorId={!position && firstRows.get(row.station_id) === index ? stationDetailId(row.station_id) : undefined}
+        station={byStation.get(row.station_id)} statusAvailable={statusAvailable} onSearch={onSearch} tx={tx} />);
+    })}</div>
     <div className="field-daily-footer"><DefinitionHelp tx={tx} /><p>{tx('집계 시각', '统计时间')} {formatFieldTime(data.generated_at)}</p></div>
   </section>;
 }

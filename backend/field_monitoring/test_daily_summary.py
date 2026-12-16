@@ -108,6 +108,47 @@ class DailySummaryTests(TestCase):
         self.assertEqual((row['clock_suspect_count'], row['non_production_count']), (1, 1))
         self.assertEqual(row['average_uph'], 4)
 
+    def test_unknown_scans_are_separate_from_production_in_both_days_and_trend(self):
+        self.event(mode='unknown', moment=self.start - timedelta(days=1))
+        self.event(mode='unknown', moment=self.start)
+        self.event(mode='unknown', result='ng', reason='scan_duplicate', moment=self.start)
+        self.event(mode='unknown', result='info', reason='source_status_unknown')
+        self.event(mode='unknown', kind='device.state')
+        self.event(mode='unknown', suspect=True)
+        for mode in ('test', 'preview', 'manual', 'demo'):
+            self.event(mode=mode)
+        row = self.row()
+        self.assertEqual((row['processed'], row['extras']['scan_count'], row['average_uph']), (0, 0, None))
+        self.assertEqual((row['non_production_count'], row['clock_suspect_count']), (8, 1))
+        self.assertEqual(row['observation'], {
+            'processed': 3, 'ok': 1, 'ng': 1, 'error_events': 0, 'info_events': 1, 'duplicate_count': 1,
+            'part_mismatch_count': 0, 'active_hours': 2, 'average_uph': 1.5, 'peak_uph': 2, 'defect_rate': 50,
+        })
+        self.assertEqual([hour['observed'] for hour in row['hours'][:3]], [2, 1, None])
+        self.assertEqual(row['hours'][0]['previous_observed'], 1)
+        self.assertIsNone(row['hours'][0]['previous'])
+        self.event()
+        mixed = self.row()
+        self.assertEqual((mixed['processed'], mixed['ok'], mixed['extras']['duplicate_count']), (1, 1, 0))
+        self.assertEqual(mixed['observation'], row['observation'])
+        days = self.trend()['days']
+        scans = [next(r for r in day['rows'] if r['app'] == 'barcode') for day in days]
+        self.assertNotIn('observation', scans[-3])
+        self.assertEqual(scans[-2]['observation']['processed'], 1)
+        self.assertEqual(scans[-1]['observation'], mixed['observation'])
+        self.assertEqual(scans[-1]['processed'], 1)
+
+    def test_observed_camera_counts_require_sourced_uncontested_slv_cycles(self):
+        camera = dict(app='vision_backcover', kind='vision.cycle', mode='unknown', reason='slv_camera_result',
+                      detail={'scope': 'camera_calculation'})
+        self.event(**camera, ref={'cycle_id': 'valid'})
+        self.event(**{**camera, 'detail': {}}, ref={'cycle_id': 'other'})
+        self.event(**camera, ref={'cycle_id': 'collision'})
+        self.event(**camera, ref={'cycle_id': 'collision'}, result='ng')
+        row = self.row('vision_backcover')
+        self.assertEqual(row['observation']['processed'], 1)
+        self.assertEqual(row['processed'], 0)
+
     def test_empty_registered_apps_and_disabled_stations_are_retained(self):
         FieldStation.objects.create(station_id='empty', display_name='Empty', apps=['vision_uv'],
                                     enabled=False, created_by=self.viewer)

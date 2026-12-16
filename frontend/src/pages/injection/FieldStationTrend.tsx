@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query';
 import { fieldDailyTrend } from '@/domains/field-monitoring/api';
 import type { FieldDailyRow } from '@/domains/field-monitoring/daily-summary';
 import { fieldText, type Tx } from '@/domains/field-monitoring/labels';
-import { boardNumber, hasQuantity, quantityLabel, trendPoints } from '@/domains/field-monitoring/station-board';
+import { boardNumber, observationLabel, quantityLabel, trendPoints, trendSources } from '@/domains/field-monitoring/station-board';
 import { FieldLoadError, FieldNotice } from './FieldMonitoringViews';
 import './FieldStationTrend.css';
 
@@ -55,25 +55,31 @@ export default function FieldStationTrend({ station, day, authSessionId, rows, t
   const days = query.data.days;
   const apps = [...new Set(days.flatMap(d => d.rows.map(row => row.app)))];
   if (!apps.length) return <FieldNotice>{tx('최근 7일간 기록이 없습니다.', '最近七天没有记录。')}</FieldNotice>;
-  const app = apps.includes(selected) ? selected : apps.find(name => name !== 'barcode') ?? apps[0];
-  const series = days.map(d => {
-    // Use the same refreshed business-day figures as the hourly chart below.
-    const current = d.day === day ? rows.find(row => row.app === app) : undefined;
-    return current ?? d.rows.find(row => row.app === app);
+  const choices = apps.flatMap(app => {
+    const series = days.map(d => {
+      const current = d.day === day ? rows.find(row => row.app === app) : undefined;
+      return current ?? d.rows.find(row => row.app === app);
+    });
+    return trendSources(series).map(source => ({
+      ...source, app, key: app + (source.observed ? '-observed' : ''),
+      label: source.observed ? observationLabel(app, tx) + tx(' · 모드 미확인', ' · 模式未确认') : fieldText(app, tx),
+    }));
   });
+  const active = choices.find(item => item.key === selected) ?? choices.find(item => item.app !== 'barcode') ?? choices[0];
   const labels = days.map(d => d.day.slice(5).replace('-', '/'));
   return <section className="field-week">
     <div className="field-week-heading">
       <h3>{tx('최근 7일 추세', '最近七天趋势')}</h3>
-      {apps.length > 1 ? <select aria-label={tx('추세를 볼 검사 앱', '趋势检验程序')} value={app}
+      {choices.length > 1 ? <select aria-label={tx('추세를 볼 검사 앱', '趋势检验程序')} value={active.key}
         onChange={event => setSelected(event.target.value)}>
-        {apps.map(name => <option key={name} value={name}>{fieldText(name, tx)}</option>)}
-      </select> : <span>{fieldText(app, tx)}</span>}
+        {choices.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}
+      </select> : <span>{active.label}</span>}
       <span>{tx('선택한 업무일까지 · — 기록 없음', '截至所选业务日 · — 无记录')}</span>
     </div>
     <div className="field-week-plots">
-      <WeeklySeries labels={labels} title={quantityLabel(app, tx)} values={series.map(row => hasQuantity(row) ? row.processed : null)} />
-      <WeeklySeries labels={labels} title={tx('일평균 UPH', '日均 UPH')} values={series.map(row => hasQuantity(row) ? row.average_uph : null)} />
+      <WeeklySeries labels={labels} title={active.observed ? observationLabel(active.app, tx) : quantityLabel(active.app, tx)}
+        values={active.values.map(row => row?.processed ?? null)} />
+      <WeeklySeries labels={labels} title={tx('일평균 UPH', '日均 UPH')} values={active.values.map(row => row?.average_uph ?? null)} />
     </div>
   </section>;
 }

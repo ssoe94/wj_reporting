@@ -7,9 +7,27 @@ export type FieldDailyHour = {
   previous: number | null;
   disconnected: boolean;
   elapsed: boolean;
+  observed?: number | null;
+  previous_observed?: number | null;
+};
+
+/** Unknown-mode observations are independent of production, including UPH. */
+export type FieldObservation = {
+  processed: number;
+  ok: number;
+  ng: number;
+  error_events: number;
+  info_events: number;
+  duplicate_count: number;
+  part_mismatch_count: number;
+  defect_rate: number | null;
+  active_hours: number;
+  average_uph: number;
+  peak_uph: number;
 };
 
 export type FieldDailyRow = {
+  observation?: FieldObservation;
   station_id: string;
   display_name: string;
   location: string;
@@ -69,7 +87,8 @@ export type FieldDailySummary = {
 };
 
 export type FieldTrendRow = Pick<FieldDailyRow,
-  'app' | 'processed' | 'ok' | 'ng' | 'average_uph' | 'active_hours' | 'record_count' | 'unknown_quantity_count'
+  'app' | 'processed' | 'ok' | 'ng' | 'average_uph' | 'active_hours' | 'record_count' | 'unknown_quantity_count' | 'observation'
+  | 'non_production_count' | 'clock_suspect_count' | 'conflicted_count'
 > & { extras: Pick<FieldDailyRow['extras'], 'scan_count' | 'duplicate_count' | 'reread_confirmed'> };
 
 export type FieldDailyTrend = {
@@ -85,8 +104,17 @@ export type FieldDailyScope = {
   line?: string;
 };
 
-export function dailySummaryRecordFilters(day: string, row: Pick<FieldDailyRow, 'station_id' | 'app'>): FieldFilters {
-  return { from: day, to: day, station: row.station_id, app: row.app, mode: 'production' };
+export type RecordScope = 'production' | 'observed' | 'all';
+export type FieldDailySearch = (row: FieldDailyRow, scope?: RecordScope) => void;
+
+export function dailySummaryRecordFilters(day: string, row: Pick<FieldDailyRow, 'station_id' | 'app'>,
+  scope: RecordScope = 'production'): FieldFilters {
+  const base = { from: day, to: day, station: row.station_id, app: row.app };
+  if (scope === 'all') return base;
+  if (scope === 'observed') return row.app === 'barcode'
+    ? { ...base, mode: 'unknown', type: 'scan.recorded' }
+    : { ...base, mode: 'unknown', type: 'vision.cycle', reason: 'slv_camera_result' };
+  return { ...base, mode: 'production' };
 }
 
 /** Chart geometry only. Missing comparison observations stay separate SVG paths. */

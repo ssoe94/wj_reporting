@@ -130,7 +130,7 @@
 .field-board-stream { display: flex; flex: 1; flex-direction: column; }
 .field-board-stream > strong { padding: 10px 16px 0; }
 .field-board-stream + .field-board-stream { border-top: 1px solid var(--wj-border); }
-.field-board-empty { display: grid; place-items: center; min-height: 145px; flex: 1; padding: 16px; color: var(--wj-muted); }
+.field-board-empty { display: grid; place-content: center; gap: 6px; text-align: center; min-height: 145px; flex: 1; padding: 16px; color: var(--wj-muted); }
 .field-board-numbers { padding: 12px 16px 0; }
 .field-board-measure {
   display: grid;

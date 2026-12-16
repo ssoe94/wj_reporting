@@ -50,11 +50,36 @@ def _job_ids(event):
             if isinstance(value, str) and value}
 
 
+def _throughput(counts, hours):
+    denominator = counts['ok'] + counts['ng']
+    active = sum(value > 0 for value in hours)
+    return {
+        'active_hours': active,
+        'average_uph': round(counts['processed'] / active, 2) if active else None,
+        'peak_uph': max(hours) if active else None,
+        'defect_rate': round(counts['ng'] / denominator * 100, 4) if denominator else None,
+    }
+
+
+def _is_observation(event):
+    """Only explicit scan/camera evidence from adapters without a confirmed work mode."""
+    if event['mode'] != 'unknown':
+        return False
+    if event['app'] == 'barcode':
+        return event['event_type'] == 'scan.recorded'
+    return (event['app'] == 'vision_backcover' and event['event_type'] == 'vision.cycle'
+            and event['reason'] == 'slv_camera_result'
+            and (event['payload'].get('detail') or {}).get('scope') == 'camera_calculation')
+
+
 class AppDay:
     def __init__(self, start):
         self.start = start
         self.counts = Counter()
         self.hours = [0] * 24
+        self.observed = Counter()
+        self.observed_hours = [0] * 24
+        self.camera_results = {}
         self.parts = []
         self.previous_part = None
         self.part_segments = 0
@@ -63,6 +88,31 @@ class AppDay:
         self.rereads = {}
         self.last_received = None
         self.extras = Counter()
+
+    def _observe(self, event):
+        hour = (event['occurred_at'] - self.start) // HOUR
+        result = event['result']
+        if event['app'] == 'vision_backcover':
+            # SLV reports per camera. Within the day, count a source once and
+            # withdraw its previous contribution if its verdict is disputed.
+            cycle = (event['payload'].get('ref') or {}).get('cycle_id')
+            if not cycle or result not in ('ok', 'ng'):
+                return
+            if cycle in self.camera_results:
+                prior = self.camera_results[cycle]
+                if prior and prior[0] != result:
+                    self.observed['processed'] -= 1
+                    self.observed[prior[0]] -= 1
+                    self.observed_hours[prior[1]] -= 1
+                    self.camera_results[cycle] = None
+                return
+            self.camera_results[cycle] = (result, hour)
+        else:
+            self.observed['duplicate_count'] += event['reason'] == 'scan_duplicate'
+            self.observed['part_mismatch_count'] += event['reason'] == 'scan_wrong_product_group'
+        self.observed['processed'] += 1
+        self.observed[result] += 1
+        self.observed_hours[hour] += 1
 
     def add(self, event, *, conflicted=False, promoted=False):
         self.counts['record_count'] += 1
@@ -73,6 +123,8 @@ class AppDay:
             return
         if event['mode'] != 'production':
             self.counts['non_production_count'] += 1
+            if not conflicted and _is_observation(event):
+                self._observe(event)
             return
         if conflicted:
             self.counts['conflicted_count'] += 1
@@ -167,8 +219,14 @@ class AppDay:
             'record_count', 'processed', 'ok', 'ng', 'error_events', 'info_events',
             'clock_suspect_count', 'non_production_count', 'unknown_quantity_count', 'conflicted_count',
         )}
-        denominator = result['ok'] + result['ng']
-        active = sum(value > 0 for value in self.hours)
+        if self.observed['processed']:
+            result['observation'] = {
+                **{key: self.observed[key] for key in (
+                    'processed', 'ok', 'ng', 'duplicate_count', 'part_mismatch_count',
+                )},
+                'error_events': self.observed['error'], 'info_events': self.observed['info'],
+                **_throughput(self.observed, self.observed_hours),
+            }
         missing = [moment for job, moment in self.submissions.items()
                    if self.rereads.get(job, moment) <= moment]
         extras = {key: self.extras[key] for key in (
@@ -180,11 +238,7 @@ class AppDay:
                       p95_ms=None)
         result.update(
             part_numbers=self.parts, job_count=None if self.has_unknown_part else self.part_segments,
-            job_basis='part_segments', active_hours=active,
-            average_uph=round(result['processed'] / active, 2) if active else None,
-            peak_uph=max(self.hours) if active else None,
-            defect_rate=round(result['ng'] / denominator * 100, 4) if denominator else None,
-            extras=extras,
+            job_basis='part_segments', extras=extras, **_throughput(result, self.hours),
         )
         return result
 
@@ -287,6 +341,9 @@ def summarize(day, stations, heartbeats, events, *, now, conflicts=(), promotion
             'hours': [{
                 'hour': (8 + index) % 24, 'label': f'{(8 + index) % 24:02}:00',
                 'processed': current.hours[index] or None, 'previous': previous.hours[index] or None,
+                **({'observed': current.observed_hours[index] or None,
+                    'previous_observed': previous.observed_hours[index] or None}
+                   if current.observed or previous.observed else {}),
                 'disconnected': disconnected[index], 'elapsed': start + index * HOUR < now,
             } for index in range(24)],
         })
@@ -348,8 +405,10 @@ def _trend_row(app, bucket, cutoff):
     metrics = bucket.metrics(cutoff)
     return {
         'app': app,
+        **({'observation': metrics['observation']} if 'observation' in metrics else {}),
         **{key: metrics[key] for key in (
             'processed', 'ok', 'ng', 'average_uph', 'active_hours', 'record_count', 'unknown_quantity_count',
+            'non_production_count', 'conflicted_count', 'clock_suspect_count',
         )},
         'extras': {key: metrics['extras'][key] for key in ('scan_count', 'duplicate_count', 'reread_confirmed')},
     }
