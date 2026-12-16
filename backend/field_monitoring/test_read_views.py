@@ -7,7 +7,9 @@ from unittest.mock import patch
 from uuid import UUID
 
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 from django.urls import path
 from rest_framework.test import APIClient
 
@@ -317,6 +319,33 @@ class FieldReadTests(TestCase):
         self.assertEqual(station['non_production_count'], 1)
         rows = self.client.get(BASE + 'exceptions/', scope).data['exceptions']
         self.assertNotIn('stand_late_ng', [row['reason'] for row in rows])
+
+    def test_overview_reuses_cycle_evidence_and_keeps_other_stations_out_of_scope(self):
+        other = self.new_station('SYNTH-OTHER')
+        cycle = dict(app='vision_backcover', event_type='vision.cycle', ref={'cycle_id': 'shared'})
+        self.event(**cycle, result='ok', reason='occlusion_confirmed')
+        self.event(**cycle, station=other, result='ok', reason='occlusion_confirmed')
+        self.event(**cycle, station=other, result='error', reason='vision_incomplete')
+        self.stand_event('shared')
+        self.stand_event('shared', correction=True, station=other)
+        self.stand_event('corrected')
+        self.stand_event('corrected', correction=True)
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(BASE + 'overview/', {'station': self.station.station_id})
+        self.assertEqual(response.status_code, 200)
+        station, = response.data['stations']
+        self.assertEqual(station['production_counts'], {'ok': 1, 'ng': 1, 'error': 1, 'info': 0})
+        self.assertEqual(station['exception_count'], 2)
+
+        # A constant query count alone missed the repeated history scan
+        # inside each SQL statement. Check the plan without a timing budget.
+        if connection.vendor == 'sqlite':
+            lookups = [q['sql'] for q in queries if 'cycle_id' in q['sql']]
+            self.assertEqual(len(lookups), 2)
+            with connection.cursor() as cursor:
+                for sql in lookups:
+                    cursor.execute('EXPLAIN QUERY PLAN ' + sql)
+                    self.assertNotIn('CORRELATED', str(cursor.fetchall()).upper())
 
     def test_vision_conflict_excludes_both_original_rows_from_counts_across_days(self):
         boundary = datetime(2026, 1, 2, tzinfo=timezone.utc)
