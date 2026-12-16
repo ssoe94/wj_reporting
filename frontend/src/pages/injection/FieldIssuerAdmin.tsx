@@ -7,7 +7,7 @@ import { Input } from '@/components/ui/input';
 import {
   assignFieldIssuer, downloadFieldIssuerPolicy, fieldIssuerAssignments, releaseFieldIssuer, stopFieldIssuer,
 } from '@/domains/field-monitoring/api';
-import { fieldText, formatFieldTime } from '@/domains/field-monitoring/labels';
+import { fieldStationName, fieldText, formatFieldTime } from '@/domains/field-monitoring/labels';
 import type { Tx } from '@/domains/field-monitoring/labels';
 import type {
   FieldIssuerAssignment, FieldIssuerDraft, FieldSerialCeiling, FieldStation,
@@ -124,7 +124,7 @@ function AssignmentForm({ stations, busy, tx, onSave, onCancel }: {
         <select aria-label={stationLabel} className={selectClass} value={draft.station_id} onChange={event => setDraft({ ...draft, station_id: event.target.value })} required>
           <option value="">{tx('PC 선택', '选择电脑')}</option>
           {stations.filter(station => station.enabled && station.apps.includes('weigh_label')).map(station =>
-            <option key={station.station_id} value={station.station_id}>{station.display_name} · {station.station_id}</option>)}
+            <option key={station.station_id} value={station.station_id}>{fieldStationName(station.display_name, tx)} · {station.station_id}</option>)}
         </select>
       </IssuerField>}
       <IssuerField label={tx('배정 사유', '分配原因')}>
@@ -235,7 +235,7 @@ function IssuerRecord({ row, station, tx }: { row: FieldIssuerAssignment; statio
       </FieldBadge>
     </div>
     <p className="mt-1 break-words text-sm">
-      {row.station_id ? [station?.display_name, row.station_id, fieldText(row.program, tx)].filter(Boolean).join(' · ')
+      {row.station_id ? [station && fieldStationName(station.display_name, tx), row.station_id, fieldText(row.program, tx)].filter(Boolean).join(' · ')
         : [tx('외부 프로그램', '外部程序'), row.program, row.pc_note].filter(Boolean).join(' · ')}
     </p>
     <dl className={`mt-1 grid gap-y-0.5 break-words text-sm ${muted}`}>

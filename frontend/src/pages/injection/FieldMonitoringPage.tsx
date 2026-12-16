@@ -7,7 +7,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import { useLang } from '@/i18n';
 import { useShanghaiBusinessDate } from '@/shared/hooks/useShanghaiBusinessDate';
 import { fieldDailySummary, fieldExceptions, fieldOverview } from '@/domains/field-monitoring/api';
-import { dailySummaryRecordFilters } from '@/domains/field-monitoring/daily-summary';
+import { dailySummaryRecordFilters, type RecordScope } from '@/domains/field-monitoring/daily-summary';
 import type { FieldDailyRow } from '@/domains/field-monitoring/daily-summary';
 import { exceptionRecordFilters, filterFieldOverviewStations } from '@/domains/field-monitoring/model';
 import type { FieldException, FieldFilters } from '@/domains/field-monitoring/model';
@@ -97,8 +97,8 @@ function FieldMonitoringWorkspace({ authSessionId, superuser }: {
     setRecordFilters(null);
   }
 
-  function dailySearch(row: FieldDailyRow) {
-    setRecordFilters(dailySummaryRecordFilters(daily.data?.business_date ?? businessDate, row));
+  function dailySearch(row: FieldDailyRow, scope?: RecordScope) {
+    setRecordFilters(dailySummaryRecordFilters(daily.data?.business_date ?? businessDate, row, scope));
     setRecordFormRevision(value => value + 1);
     setTab('records');
     recordsTab.current?.focus();

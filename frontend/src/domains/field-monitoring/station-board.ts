@@ -12,8 +12,20 @@ export function quantityLabel(app: string, tx: Tx) {
   return tx('검사 수량', '检验数量');
 }
 
+export function hasProductionRecords(row: FieldTrendRow) {
+  return row.record_count > (row.non_production_count ?? 0) + (row.clock_suspect_count ?? 0) + (row.conflicted_count ?? 0);
+}
+
+export function observationLabel(app: string, tx: Tx) {
+  return app === 'barcode' ? tx('참고 스캔', '参考扫码') : tx('카메라 판정', '相机判定');
+}
+
+export function observedHours(row: FieldDailyRow) {
+  return row.hours.map(h => ({ ...h, processed: h.observed ?? null, previous: h.previous_observed ?? null }));
+}
+
 export function hasQuantity(row?: FieldTrendRow): row is FieldTrendRow {
-  return !!row && row.record_count > 0 && (row.processed > 0 || !row.unknown_quantity_count);
+  return !!row && hasProductionRecords(row) && (row.processed > 0 || !row.unknown_quantity_count);
 }
 
 /** Only the server knows which records represent inspected trays. */
@@ -38,18 +50,33 @@ export function stationFigures(rows: FieldDailyRow[]) {
   const scanner = rows.find(row => row.app === 'barcode');
   const inspections = rows.filter(row => row.app !== 'barcode');
   return (inspections.length ? inspections : rows).map(row => {
-    const known = hasQuantity(row);
-    const reread = !scanner && row.app === 'weigh_label' && row.record_count > 0;
-    const scans = scanner?.extras.scan_count ? scanner.ok : reread ? row.extras.reread_confirmed : null;
+    const observed = row.processed ? undefined : row.observation;
+    const metrics = observed ?? row;
+    const known = !!observed || hasQuantity(row);
+    const reread = !scanner && row.app === 'weigh_label' && hasProductionRecords(row);
+    const scanMetrics = scanner?.extras.scan_count ? scanner : scanner?.observation;
+    const scans = scanMetrics?.ok ?? (reread ? row.extras.reread_confirmed : null);
     return {
-      row, scans, reread,
-      duplicates: scanner?.extras.duplicate_count ?? (reread ? row.extras.duplicate_count : 0),
-      count: known ? row.processed : null,
-      ok: known ? row.ok : null,
-      ng: known ? row.ng : null,
-      average: known ? row.average_uph : null,
+      row, scans, reread, observed,
+      comparison: scanner && scanner !== row ? scanner : undefined,
+      duplicates: scanner?.extras.scan_count ? scanner.extras.duplicate_count
+        : scanner?.observation?.duplicate_count ?? (reread ? row.extras.duplicate_count : 0),
+      count: known ? metrics.processed : null,
+      ok: known ? metrics.ok : null,
+      ng: known ? metrics.ng : null,
+      average: known ? metrics.average_uph : null,
     };
   });
+}
+
+/** Never connect production on one date to an unknown-mode count on another. */
+export function trendSources(series: (FieldTrendRow | undefined)[]) {
+  const production = { observed: false, values: series.map(row => hasQuantity(row) ? row : undefined) };
+  const reference = { observed: true, values: series.map(row => row?.observation) };
+  if (!reference.values.some(Boolean)) return [production];
+  if (!production.values.some(Boolean)) return [reference];
+  return reference.values.at(-1) && !production.values.at(-1)?.processed
+    ? [reference, production] : [production, reference];
 }
 
 export function hourlyPoints(row: FieldDailyRow) {

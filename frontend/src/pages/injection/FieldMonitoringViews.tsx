@@ -5,7 +5,7 @@ import axios from 'axios';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { downloadFieldEvents, fieldEvents } from '@/domains/field-monitoring/api';
-import { clockMinutes, fieldDeviceText, fieldText, formatFieldTime } from '@/domains/field-monitoring/labels';
+import { clockMinutes, fieldDeviceText, fieldStationName, fieldText, formatFieldTime } from '@/domains/field-monitoring/labels';
 import type { Tx } from '@/domains/field-monitoring/labels';
 import { FIELD_APPS, FIELD_LANES, FIELD_MODES, FIELD_RESULTS, FIELD_TYPES } from '@/domains/field-monitoring/model';
 import type { FieldEvent, FieldException, FieldFilterKey, FieldFilters, FieldOverviewStation } from '@/domains/field-monitoring/model';
@@ -59,7 +59,7 @@ export function FieldStationSelect({ stations, value, onChange, tx }: {
       <option value="">{tx('전체 PC', '全部电脑')}</option>
       {value && !stations.some(station => station.station_id === value) && <option value={value}>{value}</option>}
       {stations.map(station => <option key={station.station_id} value={station.station_id}>
-        {station.display_name} · {station.station_id}
+        {fieldStationName(station.display_name, tx)} · {station.station_id}
       </option>)}
     </select>
   </label>;
@@ -69,7 +69,7 @@ export function StationOverviewCard({ station, tx }: { station: FieldOverviewSta
   return <article id={stationDetailId(station.station_id)} tabIndex={-1} className={`${panelClass} min-w-0`}>
       <header className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--wj-border)] px-4 py-3">
         <div className="min-w-0">
-          <h2 className="break-words text-base font-semibold">{station.display_name}</h2>
+          <h2 className="break-words text-base font-semibold">{fieldStationName(station.display_name, tx)}</h2>
           <p className={`break-words text-sm ${muted}`}>
             {[station.station_id, station.location, station.line_note].filter(Boolean).join(' · ')}
           </p>
@@ -161,7 +161,7 @@ export function FieldExceptionsView({ rows, onSearch, tx }: {
           </span>}
         </span>
         <span className={`row-start-2 min-w-0 break-words text-sm ${muted} sm:row-start-auto`}>
-          <span className="block">{row.display_name} · {row.station_id}</span>
+          <span className="block">{fieldStationName(row.display_name, tx)} · {row.station_id}</span>
           <span className="block">
             {row.filters.station === '' ? tx('여러 PC의 기록', '多台电脑的记录') : row.filters.app ? fieldText(row.filters.app, tx) : tx('PC 공통', '电脑通用')}
             {row.filters.mode && row.filters.mode !== 'production' && ` · ${fieldText(row.filters.mode, tx)}`}
