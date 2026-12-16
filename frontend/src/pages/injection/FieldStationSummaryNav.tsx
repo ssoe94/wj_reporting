@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ChevronRight } from 'lucide-react';
+import { ArrowLeft, CircleMinus, Clock3, Wifi, WifiOff } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import type { FieldDailyRow, FieldDailySummary } from '@/domains/field-monitoring/daily-summary';
 import { fieldText, formatFieldTime } from '@/domains/field-monitoring/labels';
@@ -7,6 +7,8 @@ import type { Tx } from '@/domains/field-monitoring/labels';
 import { summarizeFieldOverviewStations } from '@/domains/field-monitoring/model';
 import type { FieldOverviewStation } from '@/domains/field-monitoring/model';
 import { stationDetailId, stationSummaryFacts } from '@/domains/field-monitoring/station-summary';
+import { boardNumber, hourlyPoints, quantityLabel, stationFigures } from '@/domains/field-monitoring/station-board';
+import FieldStationTrend, { TrendLine } from './FieldStationTrend';
 import FieldDailySummaryView from './FieldDailySummaryView';
 import { FieldNotice, StationOverviewCard } from './FieldMonitoringViews';
 import { receptionCounts, stationTiles } from './FieldStationTiles';
@@ -25,21 +27,57 @@ function ReceptionSummary({ stations, tx }: { stations: FieldOverviewStation[]; 
     [tx('예외·경고', '异常与告警'), summary.exception_count, 'warnings'],
   ] as const;
   return <dl className="field-station-counts" aria-label={tx('검사 채널 수신 현황', '检验通道接收概况')}>
-    {items.map(([label, value, tone]) => <div key={tone}>
+    {items.map(([label, value, tone]) => <div key={tone} data-state={tone}>
       <dt>{label}</dt><dd data-tone={value > 0 ? tone : undefined}>{value.toLocaleString('en-US')}</dd>
     </div>)}
   </dl>;
 }
 
-function AppFigures({ row, tx }: { row: FieldDailyRow; tx: Tx }) {
-  return <span className="field-station-app">
-    <span>{fieldText(row.app, tx)}</span>
-    {row.record_count > 0 ? <span className="field-station-figures">
-      <span>{tx('처리', '处理')} <strong>{row.processed.toLocaleString('en-US')}</strong></span>
-      <span data-tone={row.ng > 0 ? 'ng' : undefined}>NG <strong>{row.ng.toLocaleString('en-US')}</strong></span>
-      <span>{tx('불량률', '不良率')} <strong>{row.defect_rate === null ? '—' : `${row.defect_rate.toLocaleString('en-US', { maximumFractionDigits: 2 })}%`}</strong></span>
-    </span> : <span className="field-station-no-data">{tx('업무일 기록 없음', '本业务日无记录')}</span>}
+function Measure({ label, value, maximum }: { label: string; value: number | null; maximum: number }) {
+  return <span className="field-board-measure">
+    <span>{label}</span>
+    <span aria-hidden="true" className={value === null ? undefined : 'field-board-track'}>
+      {value !== null && <span style={{ width: (value / maximum * 100) + '%' }} />}
+    </span>
+    <strong>{boardNumber(value)}</strong>
   </span>;
+}
+
+function AppFigures({ figures, warning, tx }: {
+  figures: ReturnType<typeof stationFigures>[number]; warning?: string; tx: Tx;
+}) {
+  const { row, count, ok, ng, scans, reread, average, duplicates } = figures;
+  const maximum = Math.max(count ?? 0, scans ?? 0, 1);
+  const rate = row.defect_rate;
+  const hours = row.hours.filter(hour => hour.elapsed);
+  const chartTitle = tx('시간대별 UPH', '每小时 UPH');
+  return <>
+    {count === null && scans === null ? <span className="field-board-empty">
+      {row.unknown_quantity_count ? tx('처리 수량 미확인', '处理数量未确认') : tx('선택한 업무일에 기록이 없습니다.', '所选业务日暂无记录。')}
+    </span> : <span className="field-board-numbers">
+      <Measure label={quantityLabel(row.app, tx)} value={count} maximum={maximum} />
+      <Measure label={reread ? tx('재인식 확인', '复扫确认') : tx('바코드 인식', '条码识别')} value={scans} maximum={maximum} />
+      <span className="field-board-results">
+        <span>OK<strong>{boardNumber(ok)}</strong></span>
+        <span>NG<strong data-tone={ng ? 'ng' : undefined}>{boardNumber(ng)}</strong></span>
+        <span>{tx('불량률', '不良率')}<strong>{count === null || rate === null ? '—' : rate.toFixed(2) + '%'}</strong></span>
+      </span>
+      {(duplicates > 0 || row.unknown_quantity_count > 0) && <span className="field-board-note">{[
+        duplicates > 0 && tx('중복 스캔 ', '重复扫描 ') + boardNumber(duplicates),
+        row.unknown_quantity_count > 0 && tx('수량 미확인 ', '数量未确认 ') + boardNumber(row.unknown_quantity_count),
+      ].filter(Boolean).join(' · ')}</span>}
+    </span>}
+    {warning && <span className="field-board-note field-board-warning" data-tone="warnings">{warning}</span>}
+    <span className="field-board-hourly">
+      <span>{tx('일평균 UPH', '日均 UPH')}<strong>{boardNumber(average)}</strong></span>
+      {hours.some(h => h.processed !== null) ? <span>
+        <TrendLine values={hourlyPoints(row).slice(0, hours.length)} labels={hours.map(h => h.label)} title={chartTitle} compact />
+        <span className="field-board-axis">
+          <span>{hours[0].label}</span><span>{chartTitle}</span><span>{hours.length > 1 && hours[hours.length - 1].label}</span>
+        </span>
+      </span> : <span className="field-board-note">{tx('처리 기록 없음', '无处理记录')}</span>}
+    </span>
+  </>;
 }
 
 function SummaryCard({ tile, dailyAvailable, onSelect, tx }: {
@@ -63,29 +101,35 @@ function SummaryCard({ tile, dailyAvailable, onSelect, tx }: {
     live?.pending ? `${tx('미전송', '待发送')} ${live.pending.toLocaleString('en-US')}` : '',
     live?.outboxState && ['blocked', 'storage_pressure', 'backoff'].includes(live.outboxState) ? fieldText(live.outboxState, tx) : '',
   ].filter(Boolean);
+  const Icon = connection === 'online' ? Wifi : connection === 'stale' ? Clock3 : connection === 'offline' ? WifiOff : CircleMinus;
+  const figures = stationFigures(rows);
+  const subtitle = figures.length === 1 ? fieldText(figures[0].row.app, tx) : label.station_id;
+  const today = formatFieldTime(new Date().toISOString()).slice(0, 10);
+  const last = received.startsWith(today) ? received.slice(11) : received;
   return <button type="button" className="field-station-summary-card" id={`${stationDetailId(label.station_id)}-tile`}
-    onClick={onSelect}>
+    data-state={connection} onClick={onSelect}>
     <span className="field-station-header">
-      <span className="field-station-name" title={label.display_name}>{label.display_name}</span>
+      <span className="field-station-name" title={label.station_id}>{label.display_name}</span>
       <span className="field-station-status" data-tone={connection}>
-        {connection ? status[connection] : tx('상태 미확인', '状态未确认')}
+        <Icon aria-hidden="true" size={16} />{connection ? status[connection] : tx('상태 미확인', '状态未确认')}
+      </span>
+      <span className="field-station-meta">
+        <span>{subtitle}{!label.enabled && ' · ' + tx('사용 중지', '停用')}</span>
+        {heartbeat?.last_heartbeat_at && <span title={received}>{last} {tx('수신', '接收')}</span>}
       </span>
     </span>
-    <span className="field-station-id">{label.station_id}{!label.enabled && ` · ${tx('사용 중지', '停用')}`}</span>
-    {rows.map(row => <AppFigures row={row} tx={tx} key={row.app} />)}
-    {!rows.length && <span className="field-station-app">
-      {heartbeat?.apps.map(app => fieldText(app, tx)).join(' · ')}
-      <span className="field-station-no-data">{dailyAvailable ? tx('표시할 실적 없음', '暂无可显示实绩') : tx('실적 미확인', '实绩未确认')}</span>
-    </span>}
-    {issues.length > 0 && <span data-tone="warnings">{issues.join(' · ')}</span>}
-    <span className="field-station-footer">
-      <span title={received}>{tx('최근 수신', '最近接收')} {received.length === 19 ? received.slice(5) : received}</span>
-      <span className="field-station-open">{tx('상세', '详情')} <ChevronRight aria-hidden="true" size={16} /></span>
-    </span>
+    {!figures.length && issues.length > 0 && <span className="field-board-note" data-tone="warnings">{issues.join(' · ')}</span>}
+    {figures.map((figure, index) => <span className="field-board-stream" key={figure.row.app}>
+      {figures.length > 1 && <strong>{fieldText(figure.row.app, tx)}</strong>}
+      <AppFigures figures={figure} warning={index === 0 ? issues.join(' · ') : ''} tx={tx} />
+    </span>)}
+    {!figures.length && <span className="field-board-empty">{dailyAvailable ? tx('표시할 실적 없음', '暂无可显示实绩') : tx('실적 미확인', '实绩未确认')}</span>}
   </button>;
 }
 
-export default function FieldStationSummaryNav({ stations, statusAvailable, daily, isLoading, onSearch, tx }: {
+export default function FieldStationSummaryNav({ stations, statusAvailable, daily, isLoading, onSearch, tx, authSessionId, businessDate }: {
+  authSessionId: string | null;
+  businessDate: string;
   stations: FieldOverviewStation[];
   statusAvailable: boolean;
   daily?: FieldDailySummary;
@@ -120,6 +164,7 @@ export default function FieldStationSummaryNav({ stations, statusAvailable, dail
         PC · {selected?.heartbeat ? fieldText(selected.heartbeat.connection, tx) : tx('상태 미확인', '状态未确认')}
       </span>
     </div>
+    <FieldStationTrend station={detail} day={businessDate} authSessionId={authSessionId} rows={selected?.rows ?? []} tx={tx} />
     {daily && selected?.rows.length ? <FieldDailySummaryView data={{ ...daily, rows: selected.rows }}
       stations={stations} statusAvailable={statusAvailable} onSearch={onSearch} tx={tx} />
       : selected?.heartbeat ? <StationOverviewCard station={selected.heartbeat} tx={tx} />
@@ -134,9 +179,10 @@ export default function FieldStationSummaryNav({ stations, statusAvailable, dail
           onSelect={() => setDetail(tile.label.station_id)} tx={tx} />)}
       </div>
       <div className="field-station-caption">
-        <span>{tx('한 PC에 여러 검사 채널이 있을 수 있습니다. 수신 상태는 각 채널의 마지막 보고 시각 기준입니다.', '同一台电脑可有多个检验通道。接收状态以各通道最近上报时间为准。')}</span>
+        <span>{tx('카드를 누르면 최근 7일 추세를 볼 수 있습니다. 연결은 현재 채널 기준입니다.', '点击卡片查看近七天趋势。连接状态为当前通道状态。')}</span>
         {daily && <span>{tx('실적 집계', '实绩统计')} {formatFieldTime(daily.generated_at)}</span>}
       </div>
+      <p className="field-board-help">{tx('바코드 인식은 정상 스캔 수입니다. 일평균 UPH는 처리 수량을 처리 기록이 있는 시간대 수로 나눈 값입니다.', '条码识别为成功扫描次数。日均 UPH 为处理数量除以有处理记录的小时数。')}</p>
     </>}
     {!tiles.length && !isLoading && statusAvailable && <FieldNotice>{tx('조건에 맞는 현장 PC가 없습니다.', '没有符合条件的现场电脑。')}</FieldNotice>}
   </section>;

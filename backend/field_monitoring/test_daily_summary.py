@@ -10,7 +10,7 @@ from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
-from django.urls import path
+from django.urls import include, path
 from rest_framework.test import APIClient
 
 from injection.cycle_time_history import business_date_at
@@ -23,7 +23,9 @@ from .read_views import EventsCsvView
 urlpatterns = [
     path('daily/', DailySummaryView.as_view()),
     path('events.csv', EventsCsvView.as_view()),
+    path('api/field/v1/', include('field_monitoring.urls')),
 ]
+TREND = '/api/field/v1/daily-trend/'
 
 
 @override_settings(ROOT_URLCONF=__name__)
@@ -348,3 +350,104 @@ class DailySummaryTests(TestCase):
         self.assertEqual(row['processed'], len(eligible))
         self.assertEqual(row['ok'], sum(item['result'] == 'ok' for item in eligible))
         self.assertEqual(row['ng'], sum(item['result'] == 'ng' for item in eligible))
+
+    def trend(self):
+        response = self.client.get(TREND, {'station': self.station.station_id, 'day': self.day.isoformat()})
+        self.assertEqual(response.status_code, 200, response.data)
+        return response.json()
+
+    def test_trend_seven_days_scoped_to_station_with_empty_days_and_hour_boundaries(self):
+        other = FieldStation.objects.create(station_id='other', display_name='Other', apps=['barcode'],
+                                            created_by=self.viewer)
+        self.event(station=other)
+        FieldStationHeartbeat.objects.create(station=self.station, received_at=self.now, clock_offset_seconds=0,
+                                             payload={'apps': [{'app': 'vision_uv'}]})
+        first = self.start - timedelta(days=6)
+        self.event(moment=first - timedelta(seconds=1))
+        self.event(moment=first)
+        self.event(moment=first + timedelta(hours=1))
+        self.event(moment=first + timedelta(hours=1, minutes=15), result='ng', reason='scan_duplicate')
+        self.event(moment=self.start - timedelta(seconds=1))
+        self.event(moment=self.start)
+        self.event(moment=self.start + timedelta(days=1))
+        trend = self.trend()
+        self.assertEqual((trend['station_id'], trend['business_date']), ('imm11', self.day.isoformat()))
+        self.assertEqual([entry['day'] for entry in trend['days']],
+                         [(self.day - timedelta(days=i)).isoformat() for i in range(6, -1, -1)])
+        rows = [{row['app']: row for row in entry['rows']} for entry in trend['days']]
+        self.assertTrue(all(set(day) == {*self.station.apps, 'vision_uv'} for day in rows))
+        self.assertEqual([day['barcode']['processed'] for day in rows], [3, 0, 0, 0, 0, 1, 1])
+        self.assertEqual(rows[1]['barcode']['record_count'], 0)
+        self.assertIsNone(rows[1]['barcode']['average_uph'])
+        barcode = rows[0]['barcode']
+        self.assertEqual((barcode['average_uph'], barcode['active_hours']), (1.5, 2))
+        self.assertEqual((barcode['extras']['scan_count'], barcode['extras']['duplicate_count']), (3, 1))
+
+    def test_trend_matches_summary_including_units_unknowns_and_cross_window_corrections(self):
+        self.event(app='weigh_label', kind='weigh.result', detail={'quantity': 6})
+        self.event(app='weigh_label', kind='weigh.result', result='ng', detail={'quantity': 2})
+        self.event(app='weigh_label', kind='weigh.result', result='error')
+        self.event(app='weigh_label', kind='label.reread', reason='reread_match')
+        self.event(app='weigh_label', kind='label.reread', reason='scan_duplicate', result='ng')
+        self.event(app='vision_uv', kind='vision.batch', products=[{'result': 'ok'}, {'result': 'ng'}])
+        self.event(mode='test')
+        self.event(suspect=True)
+        self.event(app='vision_stand', kind='vision.cycle', result='error', reason='vision_incomplete',
+                   ref={'cycle_id': 'late'})
+        self.event(app='vision_stand', kind='operator.action', result='ng', reason='stand_late_ng',
+                   mode='manual', moment=self.start + timedelta(days=1), ref={'cycle_id': 'late'})
+        self.event(app='vision_backcover', kind='vision.cycle', reason='occlusion_confirmed', ref={'cycle_id': 'bc'})
+        self.event(app='vision_backcover', kind='vision.cycle', result='error', reason='vision_incomplete',
+                   moment=self.start - timedelta(days=8), ref={'cycle_id': 'bc'})
+        rows = {row['app']: row for row in self.trend()['days'][-1]['rows']}
+        self.assertEqual(rows['vision_stand']['ng'], 1)
+        self.assertEqual(rows['vision_backcover']['processed'], 0)
+        self.assertEqual(rows['weigh_label']['processed'], 8)
+        self.assertEqual(rows['weigh_label']['unknown_quantity_count'], 1)
+        self.assertEqual(rows['vision_uv']['processed'], 2)
+        for daily in self.read(station=self.station.station_id)['rows']:
+            row = rows[daily['app']]
+            for key in ('processed', 'ok', 'ng', 'average_uph', 'active_hours', 'record_count', 'unknown_quantity_count'):
+                self.assertEqual(row[key], daily[key], (row['app'], key))
+            for key in ('scan_count', 'duplicate_count', 'reread_confirmed'):
+                self.assertEqual(row['extras'][key], daily['extras'][key], (row['app'], key))
+
+    def test_trend_rejects_invalid_or_unbounded_filters(self):
+        for params in ({}, {'station': ''}, {'station': 'a' * 65}, {'station': 'bad id'},
+                       {'station': ['imm11', 'other']}, {'station': 'imm11', 'day': '2026-02-29'},
+                       {'station': 'imm11', 'day': '0001-01-01'}, {'station': 'imm11', 'day': '9999-12-31'},
+                       {'station': 'imm11', 'days': '30'}):
+            self.assertEqual(self.client.get(TREND, params).status_code, 400, params)
+        self.assertEqual(self.client.get(TREND, {'station': 'absent'}).status_code, 404)
+        with patch('field_monitoring.daily_summary.timezone.now', return_value=self.start - timedelta(seconds=1)):
+            response = self.client.get(TREND, {'station': 'imm11'})
+        self.assertEqual(response.data['business_date'], self.day - timedelta(days=1))
+
+    def test_trend_read_permission_and_get_only(self):
+        self.client.force_authenticate(None)
+        self.assertEqual(self.client.get(TREND, {'station': 'imm11'}).status_code, 401)
+        for username, allowed in [('trend-denied', False), ('imm11', True)]:
+            user = get_user_model().objects.create_user(username=username)
+            user.profile.can_view_injection = allowed
+            user.profile.save(update_fields=['can_view_injection'])
+            self.client.force_authenticate(user)
+            self.assertEqual(self.client.get(TREND, {'station': 'imm11'}).status_code, 403)
+        self.client.force_authenticate(self.viewer)
+        self.assertEqual(self.client.post(TREND, {'station': 'imm11'}).status_code, 405)
+
+    def test_trend_uses_one_bounded_stream_and_returns_only_aggregates(self):
+        for index in range(7):
+            self.event(moment=self.start - timedelta(days=index), part='private-part', job='private-job',
+                       detail={'private': 'private-detail'})
+        with CaptureQueriesContext(connection) as queries:
+            result = self.trend()
+        # Station with heartbeat, two reconciliation queries, one event stream, optional viewer profile.
+        self.assertLessEqual(len(queries), 5)
+        for query in queries:
+            sql = query['sql'].lstrip().upper()
+            self.assertTrue(sql.startswith('SELECT') or (sql.startswith('DECLARE ') and ' FOR SELECT ' in sql))
+            if 'FIELD_MONITORING_FIELDEVENT' in sql:
+                self.assertIn('BETWEEN', sql)
+                self.assertIn('STATION_ID', sql)
+        self.assertNotIn('private-', str(result))
+        self.assertNotIn('payload', str(result))
