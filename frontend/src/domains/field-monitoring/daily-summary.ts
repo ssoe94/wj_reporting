@@ -50,6 +50,8 @@ export type FieldDailyRow = {
     weight_deviations: number;
     p95_ms: number | null;
     held_count: number;
+    tray_count?: number;
+    pending_products?: number;
     scan_count: number;
     duplicate_count: number;
     part_mismatch_count: number;

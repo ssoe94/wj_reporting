@@ -7,7 +7,7 @@ import type { Tx } from '@/domains/field-monitoring/labels';
 import { summarizeFieldOverviewStations } from '@/domains/field-monitoring/model';
 import type { FieldOverviewStation } from '@/domains/field-monitoring/model';
 import { stationDetailId, stationSummaryFacts } from '@/domains/field-monitoring/station-summary';
-import { boardNumber, hourlyPoints, quantityLabel, stationFigures } from '@/domains/field-monitoring/station-board';
+import { boardNumber, hourlyPoints, quantityLabel, stationFigures, uvQuantities } from '@/domains/field-monitoring/station-board';
 import FieldStationTrend, { TrendLine } from './FieldStationTrend';
 import FieldDailySummaryView from './FieldDailySummaryView';
 import { FieldNotice, StationOverviewCard } from './FieldMonitoringViews';
@@ -47,25 +47,31 @@ function AppFigures({ figures, warning, tx }: {
   figures: ReturnType<typeof stationFigures>[number]; warning?: string; tx: Tx;
 }) {
   const { row, count, ok, ng, scans, reread, average, duplicates } = figures;
+  const uv = uvQuantities(row, tx);
+  const notes = [
+    duplicates > 0 && tx('중복 스캔 ', '重复扫描 ') + boardNumber(duplicates),
+    !uv && row.unknown_quantity_count > 0 && tx('수량 미확인 ', '数量未确认 ') + boardNumber(row.unknown_quantity_count),
+    ...(uv?.notes ?? []),
+  ].filter(Boolean);
   const maximum = Math.max(count ?? 0, scans ?? 0, 1);
   const rate = row.defect_rate;
   const hours = row.hours.filter(hour => hour.elapsed);
   const chartTitle = tx('시간대별 UPH', '每小时 UPH');
   return <>
-    {count === null && scans === null ? <span className="field-board-empty">
+    {count === null && scans === null && !uv?.trays ? <span className="field-board-empty">
       {row.unknown_quantity_count ? tx('처리 수량 미확인', '处理数量未确认') : tx('선택한 업무일에 기록이 없습니다.', '所选业务日暂无记录。')}
     </span> : <span className="field-board-numbers">
-      <Measure label={quantityLabel(row.app, tx)} value={count} maximum={maximum} />
-      <Measure label={reread ? tx('재인식 확인', '复扫确认') : tx('바코드 인식', '条码识别')} value={scans} maximum={maximum} />
+      {uv ? <span className="field-board-results field-board-uv">
+        <span>{tx('트레이', '托盘')}<strong>{boardNumber(uv.trays)}</strong></span>
+        <span>{quantityLabel(row.app, tx)}<strong>{boardNumber(count)}</strong></span>
+      </span> : <Measure label={quantityLabel(row.app, tx)} value={count} maximum={maximum} />}
+      {(!uv || scans !== null) && <Measure label={reread ? tx('재인식 확인', '复扫确认') : tx('바코드 인식', '条码识别')} value={scans} maximum={maximum} />}
       <span className="field-board-results">
-        <span>OK<strong>{boardNumber(ok)}</strong></span>
-        <span>NG<strong data-tone={ng ? 'ng' : undefined}>{boardNumber(ng)}</strong></span>
+        <span>{uv ? tx('OK(개)', 'OK(件)') : 'OK'}<strong>{boardNumber(ok)}</strong></span>
+        <span>{uv ? tx('NG(개)', 'NG(件)') : 'NG'}<strong data-tone={ng ? 'ng' : undefined}>{boardNumber(ng)}</strong></span>
         <span>{tx('불량률', '不良率')}<strong>{count === null || rate === null ? '—' : rate.toFixed(2) + '%'}</strong></span>
       </span>
-      {(duplicates > 0 || row.unknown_quantity_count > 0) && <span className="field-board-note">{[
-        duplicates > 0 && tx('중복 스캔 ', '重复扫描 ') + boardNumber(duplicates),
-        row.unknown_quantity_count > 0 && tx('수량 미확인 ', '数量未确认 ') + boardNumber(row.unknown_quantity_count),
-      ].filter(Boolean).join(' · ')}</span>}
+      {notes.length > 0 && <span className="field-board-note">{notes.join(' · ')}</span>}
     </span>}
     {warning && <span className="field-board-note field-board-warning" data-tone="warnings">{warning}</span>}
     <span className="field-board-hourly">

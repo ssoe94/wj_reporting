@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { FieldDailyRow } from '../src/domains/field-monitoring/daily-summary.ts';
-import { hourlyPoints, stationFigures, trendPoints } from '../src/domains/field-monitoring/station-board.ts';
+import { hourlyPoints, stationFigures, trendPoints, uvQuantities } from '../src/domains/field-monitoring/station-board.ts';
 
 const vision = {
   app: 'vision_stand', record_count: 105, processed: 100, ok: 96, ng: 3, average_uph: 50,
@@ -32,6 +32,31 @@ test('missing or unknown counts do not become zero and failed reads are real zer
   assert.equal(stationFigures([{ ...vision, record_count: 0 }])[0].ng, null);
   assert.equal(stationFigures([{ ...vision, ng: 0 }])[0].ng, 0);
   assert.equal(stationFigures([{ ...scan, record_count: 0, extras: { ...scan.extras, scan_count: 0 } }])[0].scans, null);
+});
+
+test('UV counts use server trays, retain product verdicts and separate unknown trays from pending products', () => {
+  const ko = (k: string) => k;
+  const zh = (_: string, z: string) => z;
+  const uv = { ...vision, app: 'vision_uv', record_count: 10, processed: 13, ok: 10, ng: 1,
+    unknown_quantity_count: 1, extras: { ...vision.extras, tray_count: 3, pending_products: 2 } };
+  const [figures] = stationFigures([uv, scan]);
+  assert.deepEqual([figures.count, figures.ok, figures.ng, figures.scans], [13, 10, 1, 97]);
+  assert.deepEqual(uvQuantities(uv, ko), { trays: 3, notes: ['수량 미확인 1트레이', '판정 대기 2개'] });
+  assert.deepEqual(uvQuantities(uv, zh), { trays: 3, notes: ['1 盘数量未确认', '2 件待判定'] });
+  assert.equal(uvQuantities(vision, ko), null);
+});
+
+test('UV tray evidence survives unknown products and older payloads never infer trays from record totals', () => {
+  const ko = (k: string) => k;
+  const old = { ...vision, app: 'vision_uv' };
+  assert.equal(uvQuantities(old, ko)?.trays, null);
+  assert.equal(stationFigures([old])[0].count, 100);
+  const zero = { ...old, processed: 0, ok: 0, ng: 0, extras: { ...old.extras, tray_count: 0, pending_products: 0 } };
+  assert.deepEqual(uvQuantities(zero, ko), { trays: 0, notes: [] });
+  assert.equal(stationFigures([zero])[0].count, 0);
+  const unknown = { ...zero, unknown_quantity_count: 4, extras: { ...zero.extras, tray_count: 4 } };
+  assert.equal(uvQuantities(unknown, ko)?.trays, 4);
+  assert.equal(stationFigures([unknown])[0].count, null);
 });
 
 test('weighing uses confirmed label rereads only when there is no separate scanner', () => {

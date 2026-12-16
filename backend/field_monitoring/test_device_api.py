@@ -74,6 +74,31 @@ class DeviceApiTests(TestCase):
         self.assertEqual(FieldEvent.objects.count(), 2)
         self.assertEqual(FieldStationHeartbeat.objects.count(), 1)
 
+    def test_steel_tray_without_percentages_is_bounded_and_replayable(self):
+        batch = fixture('ingest-valid-uv')
+        event = batch['events'][0]
+        products = event.pop('products')
+        event['mode'] = 'production'
+        event['detail'] = {'count_format': 'steel_blue_marks_v1',
+                           'product_counts': {'ok': 6, 'ng': 2, 'pending': 1}}
+        for invalid in ({'ok': 10, 'ng': 1, 'pending': 0}, {'ok': True, 'ng': 0, 'pending': 0},
+                        {'ok': -1, 'ng': 0, 'pending': 0}, {'ok': 1}, [3, 2, 1]):
+            bad = deepcopy(batch)
+            bad['events'][0]['detail']['product_counts'] = invalid
+            self.assertEqual(self.post_device('ingest', bad).status_code, 400)
+        for extra in ({'products': products}, {'ref': {}}, {'result': 'info'},
+                      {'detail': {'count_format': 'steel_blue_marks_v1'}}):
+            bad = deepcopy(batch)
+            bad['events'][0].update(extra)
+            self.assertEqual(self.post_device('ingest', bad).status_code, 400)
+        self.assertFalse(FieldEvent.objects.exists())
+        self.assertEqual(self.post_device('ingest', batch).data['accepted'], 1)
+        retry = self.post_device('ingest', {**batch, 'batch_id': str(uuid4())})
+        self.assertEqual((retry.data['accepted'], retry.data['duplicates']), (0, 1))
+        self.assertEqual(wire_payload(FieldEvent.objects.get()), event)
+        FieldStation.objects.update(apps=['weigh_label'])
+        self.assertEqual(self.post_device('ingest', batch).status_code, 403)
+
     def test_stand_registration_ingest_heartbeat_counts_and_exception_drilldown(self):
         station_id = 'SYNTH-STAND'
         preset = {'preset': 'stand_inspection', 'modules': ['vision_stand'], 'language': 'zh'}

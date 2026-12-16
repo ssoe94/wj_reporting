@@ -8,11 +8,29 @@ export function quantityLabel(app: string, tx: Tx) {
   if (app === 'barcode') return tx('전체 스캔', '扫描总数');
   if (app === 'weigh_label') return tx('계량 수량', '称重数量');
   if (app === 'vision_capture') return tx('촬영 수량', '拍摄数量');
+  if (app === 'vision_uv') return tx('제품(개)', '产品(件)');
   return tx('검사 수량', '检验数量');
 }
 
 export function hasQuantity(row?: FieldTrendRow): row is FieldTrendRow {
   return !!row && row.record_count > 0 && (row.processed > 0 || !row.unknown_quantity_count);
+}
+
+/** Only the server knows which records represent inspected trays. */
+export function uvQuantities(row: FieldDailyRow, tx: Tx) {
+  if (row.app !== 'vision_uv') return null;
+  const trays = row.extras.tray_count ?? null;
+  const pending = row.extras.pending_products;
+  const notes: string[] = [];
+  if (row.unknown_quantity_count > 0) {
+    const n = boardNumber(row.unknown_quantity_count);
+    notes.push(tx(`수량 미확인 ${n}트레이`, `${n} 盘数量未确认`));
+  }
+  if (pending) {
+    const n = boardNumber(pending);
+    notes.push(tx(`판정 대기 ${n}개`, `${n} 件待判定`));
+  }
+  return { trays, notes };
 }
 
 /** Keep each inspection stream separate. A scanner is a comparison, never extra production. */

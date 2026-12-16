@@ -14,6 +14,7 @@ from .issuer_rules import MAX_GRANTS, NAMESPACE, PART, reservation_fields
 
 
 CONTRACT = 'wj.field.v1'
+STEEL_FORMAT = 'steel_blue_marks_v1'
 MAX_BODY = 512 * 1024
 MAX_SEQ = 9007199254740991
 APP_TYPES = {
@@ -291,6 +292,18 @@ def _validate_event(event):
 
 
 def validate_products(event, detail):
+    if detail.get('count_format') == STEEL_FORMAT:
+        # The steel fixture reports mark verdicts, never measured percentages.
+        _check('products' not in event and set(detail) == {'count_format', 'product_counts'})
+        _check(bool(event.get('ref', {}).get('batch_id')))
+        _enum(event['result'], {'ok', 'ng'})
+        counts = detail['product_counts']
+        if counts is not None:
+            _check(set(_object(counts)) == {'ok', 'ng', 'pending'})
+            for value in counts.values():
+                _int(value, 0, 10)
+            _check(sum(counts.values()) <= 10)
+        return
     slots = detail.get('slot_count')
     _int(slots, 1, 16)
     products = _list(event.get('products'), slots, slots)
