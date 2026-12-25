@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ChevronLeft, ChevronRight, Download, Eye, History, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Download, Eye, History, Languages, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
 import { toast } from 'react-toastify';
 import { useLang } from '@/i18n';
 import api from '@/lib/api';
@@ -10,6 +10,7 @@ import { useAuth } from '@/contexts/AuthContext';
 import EcoEditor from './eco/EcoEditor';
 import type { PartOption } from './eco/workflow';
 import EcoViewModal from './EcoViewModal';
+import { ecoPreview, ecoText, previewPollInterval, type EcoText } from './eco/translation';
 import './eco-list.css';
 
 // CSV 파싱 함수들 (간소화)
@@ -87,10 +88,12 @@ const parseCSV = (content: string): Partial<Eco>[] => {
 
 type SearchType = 'eco' | 'part' | 'model' | 'all';
 type Filters = { type: SearchType; keyword: string; status: string; page: number };
-type Results = { results: Eco[]; count: number; next: string | null };
+type ListedEco = Eco & EcoText;
+type Results = { results: ListedEco[]; count: number; next: string | null };
 
-async function searchEcos({ type, keyword, status, page }: Filters, signal?: AbortSignal): Promise<Results> {
+async function searchEcos({ type, keyword, status, page }: Filters, signal?: AbortSignal, lang?: 'ko' | 'zh'): Promise<Results> {
   const params: Record<string, string | number> = { type, page };
+  if (lang === 'ko') params.lang = lang;
   if (status) params.status = status;
   if (type === 'part' && /[,，]/.test(keyword)) {
     const numbers = keyword.split(/[,，]/).map(part => part.trim().toUpperCase()).filter(Boolean);
@@ -99,7 +102,7 @@ async function searchEcos({ type, keyword, status, page }: Filters, signal?: Abo
   } else if (keyword) {
     params.keyword = keyword;
   }
-  const { data } = await api.get<Results | Eco[]>('/ecos/unified-search/', { params, signal });
+  const { data } = await api.get<Results | ListedEco[]>('/ecos/unified-search/', { params, signal });
   return Array.isArray(data) ? { results: data, count: data.length, next: null } : data;
 }
 
@@ -126,6 +129,8 @@ export default function Eco2Manager() {
   const { t, lang } = useLang();
   const { user } = useAuth();
   const zh = lang === 'zh';
+  const [showOriginal, setShowOriginal] = useState(false);
+  const displayLang = showOriginal ? 'zh' : lang;
   const [input, setInput] = useState('');
   const [filters, setFilters] = useState<Filters>({ keyword: '', type: 'all', status: '', page: 1 });
   const [editorId, setEditorId] = useState<number | null | undefined>(undefined);
@@ -142,8 +147,11 @@ export default function Eco2Manager() {
   }, [input, typing]);
 
   const list = useQuery({
-    queryKey: ['unified-eco-search', filters],
-    queryFn: ({ signal }) => searchEcos(filters, signal),
+    queryKey: ['unified-eco-search', filters, lang, user?.id],
+    queryFn: ({ signal }) => searchEcos(filters, signal, lang),
+    refetchInterval: ({ state }) => viewer || editorId !== undefined || typing || state.status === 'error'
+      ? false : previewPollInterval(state.data?.results ?? [], displayLang),
+    refetchIntervalInBackground: false,
     enabled: !typing,
     retry: false,
   });
@@ -213,6 +221,7 @@ export default function Eco2Manager() {
   const historyLabel = zh ? '变更记录' : '변경 이력';
   const rows = list.data?.results ?? [];
   const count = list.data?.count ?? 0;
+  const hasTranslation = !zh && rows.some(row => ecoPreview(row, lang).translated);
 
   return (
     <>
@@ -252,6 +261,12 @@ export default function Eco2Manager() {
             </select>
           </div>
           <div className="eco-list__tools">
+            {!zh && (hasTranslation || showOriginal) && (
+              <button className="eco-list__button eco-translation-toggle" onClick={() => setShowOriginal(!showOriginal)}
+                title={showOriginal ? '한국어 번역 보기' : '원문 보기'}>
+                <Languages size={16} aria-hidden /><span>{showOriginal ? '한국어 보기' : '원문 보기'}</span>
+              </button>
+            )}
             <PermissionButton permission="can_edit_eco" className="eco-list__button" disabled={upload.isPending}
               onClick={() => fileInputRef.current?.click()}>
               <Upload size={16} aria-hidden /><span>{upload.isPending ? t('uploading') : t('bulk_upload')}</span>
@@ -296,6 +311,9 @@ export default function Eco2Manager() {
                 <tr><td colSpan={7}>{zh ? '未找到符合条件的 ECO。' : '조건에 맞는 ECO가 없습니다.'}</td></tr>
               ) : rows.map(eco => {
                 const details = eco.details ?? [];
+                const preview = ecoPreview(eco, displayLang);
+                const description = [ecoText(eco, 'change_reason', displayLang).text,
+                  ecoText(eco, 'change_details', displayLang).text].filter(Boolean).join('\n');
                 const parts = details.map(row => row.part_no || '—');
                 const closed = details.filter(row => row.status === 'CLOSED').length;
                 return (
@@ -309,8 +327,8 @@ export default function Eco2Manager() {
                       <span title={eco.customer}>{eco.customer || '—'}</span>
                       {eco.eco_model && <span className="eco-list__sub" title={eco.eco_model}>{eco.eco_model}</span>}
                     </td>
-                    <td title={[eco.change_reason, eco.change_details].filter(Boolean).join('\n')}>
-                      <span>{eco.change_details || eco.change_reason || '—'}</span>
+                    <td title={description}>
+                      <span lang={preview.translated ? 'ko' : undefined}>{preview.text || '—'}</span>
                       {parts.length > 0 && (
                         <span className="eco-list__sub" title={parts.join(', ')}>
                           {parts.slice(0, 2).join(', ')}{parts.length > 2 && ` +${parts.length - 2}`}
@@ -329,7 +347,7 @@ export default function Eco2Manager() {
                           <History size={16} />
                         </button>
                         <PermissionButton className="eco-list__edit" permission="can_edit_eco" onClick={() => setEditorId(eco.id)}>
-                          <Pencil size={16} aria-hidden /><span className="sr-only">{t('edit')}</span>
+                          <Pencil size={16} aria-hidden /><span className="sr-only">{preview.translated ? '원문 수정' : t('edit')}</span>
                         </PermissionButton>
                         <PermissionButton permission="can_edit_eco" className="eco-list__delete" disabled={del.isPending}
                           onClick={() => {
@@ -365,7 +383,10 @@ export default function Eco2Manager() {
           }} />
       )}
       {viewer && (
-        <EcoViewModal eco={viewer.eco} initialHistory={viewer.history} onClose={() => setViewer(null)}
+        <EcoViewModal eco={viewer.eco} initialHistory={viewer.history} onClose={() => {
+            setViewer(null);
+            if (previewPollInterval([viewer.eco], lang)) void list.refetch();
+          }}
           onEdit={() => {
             setEditorId(viewer.eco.id);
             setViewer(null);

@@ -99,9 +99,12 @@
 .eco-view header { padding: 9px 12px 4px; }
 .eco-view header h2 { min-width: 0; font-size: 18px; font-weight: 700; overflow-wrap: anywhere; }
 .eco-view header .eco-list__primary { margin-left: auto; }
-.eco-view__switch { border-bottom: 1px solid var(--wj-border); padding: 0 12px; }
+.eco-view__switch { flex-wrap: wrap; border-bottom: 1px solid var(--wj-border); padding: 0 12px; }
 .eco-view__switch button { border-radius: 0; border-bottom: 2px solid transparent; color: var(--wj-muted); }
 .eco-view__switch button[aria-pressed="true"] { color: var(--wj-accent-strong); border-bottom-color: currentColor; }
+.eco-view__translation { margin-left: auto; display: flex; align-items: center; flex-wrap: wrap; gap: 4px; color: var(--wj-muted); }
+.eco-view__translation button, .eco-list__tools .eco-translation-toggle { color: var(--wj-accent-strong); }
+.eco-view__translation button { padding-inline: 6px; border: none; }
 .eco-view__body { padding: 12px; overflow: auto; overscroll-behavior: contain; overflow-wrap: anywhere; }
 .eco-view__body > * + * { margin-top: 12px; }
 .eco-view [role="alert"] { color: var(--wj-danger); }

@@ -10,6 +10,13 @@ class AiJob(models.Model):
     JOB_TYPE_DEEP_ANALYSIS = 'deep_analysis'
     JOB_TYPE_QUALITY_TRANSLATION = 'quality_action_result_translation'
 
+    ECO_TRANSLATION_TRIGGER = 'eco_text_translation'
+
+    @property
+    def is_eco_translation(self):
+        return (self.job_type == self.JOB_TYPE_QUALITY_TRANSLATION
+                and self.scope.get('trigger') == self.ECO_TRANSLATION_TRIGGER)
+
     JOB_TYPE_CHOICES = [
         (JOB_TYPE_LGENT_PHOTO, 'LGENT Trolley Photo Recognition'),
         (JOB_TYPE_PRODUCTION_DAILY, 'Production Daily Analysis'),

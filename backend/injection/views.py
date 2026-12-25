@@ -910,12 +910,14 @@ class EngineeringChangeOrderViewSet(viewsets.ModelViewSet):
         )
         
         page = self.paginate_queryset(queryset)
-        if page is not None:
-            serializer = self.get_serializer(page, many=True)
-            return self.get_paginated_response(serializer.data)
-        
-        serializer = self.get_serializer(queryset, many=True)
-        return Response(serializer.data)
+        data = self.get_serializer(page if page is not None else queryset, many=True).data
+        if request.query_params.get('lang') == 'ko':
+            from .eco_workflow import EcoAccess
+            from .eco_translation import attach_translations
+            if not EcoAccess().has_permission(request, self):
+                self.permission_denied(request)
+            attach_translations(data)
+        return self.get_paginated_response(data) if page is not None else Response(data)
 
 
 @method_decorator(csrf_exempt, name='dispatch')

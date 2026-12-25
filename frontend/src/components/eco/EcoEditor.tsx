@@ -250,8 +250,8 @@ export default function EcoEditor({ ecoId, onClose, onSaved }: Props) {
               </div>
               <table className="ee-table" aria-label={t('품번별 변경 내용', '各料号变更内容')}>
                 <thead><tr>
-                  <th>Part No. <button className="ee-plus" ref={plus} aria-label={t('품번 추가', '添加料号')}
-                    onClick={() => setPane('parts')}><Plus size={17}/></button></th>
+                  <th>Part No. <button className="ee-plus" ref={plus} aria-label={t('품번 추가', '添加料号')} title={t('품번 추가', '添加料号')}
+                    onClick={() => setPane('parts')}><Plus size={16} strokeWidth={2.25} aria-hidden/></button></th>
                   <th>{t('변경 내용', '变更内容')}</th><th>{t('재고', '库存')} EA</th><th>{t('상태', '状态')}</th><th aria-label={t('제외', '移除')}/>
                 </tr></thead>
                 <tbody>{rows.map(row => {

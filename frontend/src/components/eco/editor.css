@@ -53,9 +53,30 @@
   color: var(--wj-accent-strong);
 }
 .ee-window .ee-secondary { color: var(--wj-text); padding-inline: 12px; border: 1px solid var(--wj-border); }
-.ee-window .ee-primary, .ee-window .ee-plus { color: var(--wj-on-accent); background: var(--wj-accent-strong); }
+.ee-window .ee-primary { color: var(--wj-on-accent); background: var(--wj-accent-strong); }
 .ee-window .ee-primary { min-height: 34px; padding-inline: 15px; }
-.ee-window .ee-plus { min-height: 27px; width: 27px; padding: 0; margin-left: 4px; vertical-align: middle; border-radius: 50%; }
+/* Keep the glyph compact independently of the click/touch target. */
+.ee-window .ee-plus {
+  width: 28px;
+  min-height: 28px;
+  padding: 0;
+  vertical-align: middle;
+  border-radius: 5px;
+}
+.ee-plus svg {
+  box-sizing: border-box;
+  width: 22px;
+  height: 22px;
+  padding: 2px;
+  border: 1px solid var(--wj-accent);
+  border-radius: 5px;
+  background: var(--wj-accent-soft);
+  color: var(--wj-accent-strong);
+}
+.ee-plus:is(:hover,:focus-visible,:active) svg {
+  background: var(--wj-accent-strong);
+  color: var(--wj-on-accent);
+}
 .ee-window .ee-empty { width: 100%; min-height: 46px; border: 1px dashed var(--wj-border); border-top: none; }
 .ee-window :is(.ee-remove,.ee-x) { color: var(--wj-muted); }
 .ee-window :is(.ee-secondary,.ee-link,.ee-empty):hover:enabled { background: var(--wj-accent-soft); }
@@ -145,7 +166,7 @@
   .ee-grid { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 7px 8px; }
   .ee-grid .ee-eco_no, .ee-applicable_work_order, .ee-storage_action, .ee-due_date { grid-column: 1/-1; }
   .ee-left :is(input,select,textarea), .ee-window :is(.ee-primary,.ee-secondary,.ee-link) { min-height: 40px; }
-  .ee-window .ee-plus { min-height: 34px; width: 34px; }
+  .ee-window .ee-plus { min-height: 40px; width: 40px; }
   .ee-table, .ee-table :is(thead,tbody) { display: block; }
   .ee-table thead tr { display: flex; background: var(--wj-bg-strong); }
   .ee-table thead tr th:first-child { width: 100%; position: static; }

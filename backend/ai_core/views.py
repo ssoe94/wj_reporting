@@ -834,6 +834,11 @@ class AiWorkerPeriodicEnqueueView(APIView):
         from quality.action_result_translation import enqueue_missing_translations
         quality_translation_enqueue = enqueue_missing_translations()
         created_count += quality_translation_enqueue['created_count']
+        try:
+            from injection.eco_translation import catch_up
+            created_count += catch_up()
+        except Exception:
+            logger.exception('ECO translation catch-up failed')
         stage_log.record('translations')
         from quality.classification_audit import enqueue_stale_quality_report_audits
 
@@ -953,7 +958,7 @@ class AiWorkerClaimView(APIView):
                 .annotate(
                     # 0 today's daily attention · 1 other daily attention ·
                     # 2 question · 3 hourly · 4 manual/source edits ·
-                    # 5 deep/history translations · 6 photo audits; FIFO per rank.
+                    # 5 deep/quality history · 6 photo audits · 7 ECO history.
                     trigger_priority=Case(
                         When(
                             scope__trigger=QUALITY_DAILY_TRIGGER,
@@ -963,7 +968,8 @@ class AiWorkerClaimView(APIView):
                         When(scope__trigger=QUALITY_DAILY_TRIGGER, then=Value(1)),
                         When(scope__trigger='question', then=Value(2)),
                         When(scope__trigger='hourly', then=Value(3)),
-                        When(job_type=AiJob.JOB_TYPE_QUALITY_TRANSLATION, scope__enqueue_reason='source_change', then=Value(4)),
+                        When(job_type=AiJob.JOB_TYPE_QUALITY_TRANSLATION, scope__enqueue_reason__in=['source_change', 'manual'], then=Value(4)),
+                        When(scope__trigger=AiJob.ECO_TRANSLATION_TRIGGER, then=Value(7)),
                         When(job_type=AiJob.JOB_TYPE_QUALITY_TRANSLATION, then=Value(5)),
                         When(job_type=AiJob.JOB_TYPE_DEEP_ANALYSIS, then=Value(5)),
                         When(scope__trigger='weekly', then=Value(5)),
@@ -981,6 +987,10 @@ class AiWorkerClaimView(APIView):
                 job.claimed_at = now
                 job.save(update_fields=['status', 'claimed_by', 'claimed_at', 'updated_at'])
 
+        for job in jobs:
+            if job.is_eco_translation:
+                from injection.eco_translation import worker_claim
+                worker_claim(job)
         return Response({'jobs': AiJobSerializer(jobs, many=True).data})
 
 
@@ -1056,6 +1066,9 @@ class AiWorkerJobTransitionView(APIView):
                 job.result_payload = accept_result(job,worker_result,serializer.validated_data.get('prompt_version'))
             except ValueError as error:
                 raise ValidationError({'result_payload':str(error)})
+        elif job.is_eco_translation:
+            from injection.eco_translation import accept
+            job.result_payload = accept(job, worker_result, serializer.validated_data.get('prompt_version'))
         elif is_translation_job(job):
             job.result_payload = accept_translation(
                 job, worker_result,
@@ -1108,7 +1121,7 @@ class AiWorkerJobTransitionView(APIView):
         if job.job_type == AiJob.JOB_TYPE_LGENT_PHOTO:
             from lgent.service import record_failure
             record_failure(job)
-        elif is_translation_job(job):
+        elif is_translation_job(job) and not job.is_eco_translation:
             record_translation_failure(job)
         job.model_name = display_model_name(serializer.validated_data.get('model_name'))
         job.prompt_version = serializer.validated_data.get('prompt_version') or ''
