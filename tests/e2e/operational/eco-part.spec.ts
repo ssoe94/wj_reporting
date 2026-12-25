@@ -5,8 +5,8 @@ test.use({ serviceWorkers: 'block' });
 
 test('adds existing and new ECO parts without losing edits or submitting the ECO early', async ({ page, baseURL, isMobile }) => {
   const labels = isMobile
-    ? { create: '新增 ECO', plus: '添加料号', add: '添加', save: '保存' }
-    : { create: '새 ECO', plus: '품번 추가', add: '추가', save: '저장' };
+    ? { create: '新增 ECO', plus: '添加料号' }
+    : { create: '새 ECO', plus: '품번 추가' };
   const local = new URL(baseURL!);
   expect(['127.0.0.1', 'localhost']).toContain(local.hostname);
   const blocked: string[] = [];
@@ -20,96 +20,75 @@ test('adds existing and new ECO parts without losing edits or submitting the ECO
   await installOperationalApiMocks(page);
   await installDevSession(page, isMobile ? 'zh' : 'ko');
 
-  const existing = { id: 12, part_no: 'AAN00843723', description: 'BASE' };
+
+  const existing = { id: 12, part_no: 'AAN00843723', description: 'BASE', model_code: '65UM',
+    stock_qty: 0, stock_state: 'ok', stock_at: '2026-12-24T16:00:00Z', part_spec_id: 71, valid_from: '2026-01-01' };
   const fresh = { part_no: 'AAN00843724', description: 'COVER' };
-  const creates: unknown[] = [];
-  const headers: unknown[] = [];
-  const batches: unknown[] = [];
-  await page.route('**/api/eco-parts/**', route => {
-    const request = route.request();
-    const url = new URL(request.url());
-    if (url.pathname !== '/api/eco-parts/') return route.fallback();
-    if (request.method() === 'GET') {
-      const results = url.searchParams.get('search') === existing.part_no ? [existing] : [];
-      return route.fulfill({ json: { results, next: null } });
-    }
-    if (request.method() !== 'POST') return route.fallback();
-    creates.push(request.postDataJSON());
-    if (creates.length === 1) return route.fulfill({ status: 503, json: { detail: 'Retry' } });
-    return route.fulfill({ status: 201, json: { ...fresh, id: 27 } });
-  });
-  await page.route('**/api/injection/inventory/**', route => route.fulfill({ json: { '12': 7, '27': 0 } }));
+  const saves: unknown[] = [];
   await page.route('**/api/ecos/**', route => {
     const request = route.request();
-    const path = new URL(request.url()).pathname;
-    if (request.method() === 'GET' && path === '/api/ecos/') return route.fulfill({ json: [] });
-    if (request.method() !== 'POST') return route.fallback();
-    if (path === '/api/ecos/') headers.push(request.postDataJSON());
-    else if (path === '/api/ecos/42/details/bulk/') batches.push(request.postDataJSON());
-    else return route.fallback();
-    return route.fulfill({ json: { id: 42 } });
+    const url = new URL(request.url());
+    if (url.pathname === '/api/ecos/unified-search/') return route.fulfill({ json: { results: [], count: 0, next: null } });
+    if (url.pathname === '/api/ecos/part-options/' && request.method() === 'GET') {
+      const query = url.searchParams.get('q') ?? '';
+      const results = existing.part_no.includes(query.toUpperCase()) ? [existing] : [];
+      return route.fulfill({ json: { results, count: results.length, has_next: false } });
+    }
+    if (url.pathname !== '/api/ecos/save/' || request.method() !== 'POST') return route.fallback();
+    saves.push(request.postDataJSON());
+    if (saves.length === 1) return route.fulfill({ status: 503, json: { detail: 'Retry' } });
+    return route.fulfill({ json: { id: 42, status: 'WIP' } });
   });
 
   await page.goto('/eco2');
   await page.getByRole('button', { name: labels.create, exact: true }).click();
-  await page.locator('#eco_no').fill('ECO-TEST');
-  const form = page.locator('form').filter({ has: page.locator('#eco_no') });
-  const plus = form.getByRole('columnheader', { name: /Part No/ }).getByRole('button', { name: labels.plus });
-  const dialog = page.getByRole('dialog').filter({ has: page.locator('#modal-part-no') });
-  const number = dialog.locator('#modal-part-no');
-  const add = dialog.getByRole('button', { name: labels.add, exact: true });
-  const rows = form.locator('tbody tr');
-
+  const dialog = page.getByRole('dialog');
+  const picker = dialog.locator('.eco-picker');
+  const plus = dialog.getByRole('columnheader', { name: /Part No/ }).getByRole('button', { name: labels.plus });
+  const rows = dialog.locator('.ee-table tbody tr');
+  await dialog.locator('#eco_no').fill('ECO-TEST');
   await plus.click();
-  await expect(add).toBeDisabled();
-  await number.fill('  aan00843723  ');
-  await expect(dialog.locator('#modal-description')).toHaveValue(existing.description);
-  await expect(add).toBeEnabled();
-  await number.press('Enter');
+  await picker.getByRole('textbox').fill('aan');
+  await picker.getByRole('checkbox', { name: existing.part_no }).check();
+  await picker.getByRole('button', { name: /선택한 1개 추가|添加已选的 1 个料号/ }).click();
+  if (!isMobile) await page.keyboard.press('Escape');
+  await expect(picker).toBeHidden();
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('BASE');
-  expect(creates).toEqual([]);
   await rows.first().getByRole('textbox').fill('Rev B');
   await rows.first().getByRole('combobox').selectOption('CLOSED');
-
   await plus.click();
-  await number.fill(' aan00843723 ');
-  await expect(dialog.getByRole('alert')).toBeVisible();
-  await expect(add).toBeDisabled();
-  await page.keyboard.press('Escape');
-  await expect(dialog).toBeHidden();
-  await expect(rows).toHaveCount(1);
-
-  await plus.click();
-  await number.fill(' aan00843724 ');
-  await dialog.locator('#modal-description').fill(fresh.description);
-  await add.click();
-  await expect(dialog.getByRole('alert')).toBeVisible();
-  await expect(dialog.locator('#modal-description')).toHaveValue(fresh.description);
-  await expect(rows).toHaveCount(1);
-  await add.click();
+  await picker.getByRole('textbox').fill('8437');
+  await expect(picker.getByRole('checkbox', { name: existing.part_no })).toBeDisabled();
+  await picker.getByRole('button', { name: /^(신규 등록|新增料号)$/ }).click();
+  await picker.getByLabel('Part No.', { exact: true }).fill(' aan00843724 ');
+  await picker.getByLabel(/^(품명|品名)$/).fill(fresh.description);
+  await picker.getByRole('button', { name: /신규 품번 담기|加入新增料号/ }).click();
+  if (!isMobile) await page.keyboard.press('Escape');
   await expect(rows).toHaveCount(2);
   await expect(rows.last()).toContainText(fresh.part_no);
   await expect(rows.first().getByRole('textbox')).toHaveValue('Rev B');
   await expect(rows.first().getByRole('combobox')).toHaveValue('CLOSED');
-  expect(creates).toEqual([fresh, fresh]);
-  expect(headers).toEqual([]);
-  expect(batches).toEqual([]);
-
-  // Selecting an already added item from search must neither duplicate it nor submit the ECO.
-  await form.getByPlaceholder(/모델 또는 Part|搜索型号或料号/).fill(existing.part_no);
-  await form.getByRole('checkbox', { name: existing.part_no }).check();
-  await form.getByRole('button', { name: /^(선택|选择)$/ }).click();
-  await expect(rows).toHaveCount(2);
+  await dialog.locator('#change_details').fill('Common');
+  await dialog.getByRole('button', { name: /빈 행에 공통 내용 적용|空白行套用共通内容/ }).click();
+  await expect(rows.last().getByRole('textbox')).toHaveValue('Common');
   await expect(rows.first().getByRole('textbox')).toHaveValue('Rev B');
-  expect(headers).toEqual([]);
-
-  await form.getByRole('button', { name: labels.save, exact: true }).click();
-  await expect(form).toBeHidden();
-  expect(headers).toEqual([expect.objectContaining({ eco_no: 'ECO-TEST' })]);
-  expect(batches).toEqual([{ details: [
-    { eco_part_spec: 12, change_details: 'Rev B', status: 'CLOSED' },
-    { eco_part_spec: 27, change_details: '', status: 'OPEN' },
-  ] }]);
+  await dialog.getByRole('button', { name: /저장 검토|保存前核对/ }).click();
+  await expect(dialog.locator('.ee-review')).toContainText(fresh.part_no);
+  expect(saves).toEqual([]);
+  const confirm = dialog.getByRole('button', { name: /ECO 저장 확정|确认保存 ECO/ });
+  await confirm.click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await confirm.click();
+  await expect(dialog).toBeHidden();
+  expect(saves).toHaveLength(2);
+  expect(saves[1]).toEqual(saves[0]);
+  expect(saves[1]).toMatchObject({
+    id: null, version: null, header: { eco_no: 'ECO-TEST' }, removed_ids: [],
+    details: [
+      { id: null, part_id: 12, part_no: existing.part_no, change_details: 'Rev B', status: 'CLOSED' },
+      { id: null, part_id: null, ...fresh, change_details: 'Common', status: 'OPEN' },
+    ],
+  });
   expect(blocked).toEqual([]);
 });
