@@ -1,21 +1,24 @@
 import { useState } from 'react';
 import { Dialog, DialogPanel, DialogTitle } from '@headlessui/react';
-import { useQuery } from '@tanstack/react-query';
-import { History, Pencil, X } from 'lucide-react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { History, Languages, Pencil, X } from 'lucide-react';
 import { useLang } from '@/i18n';
+import { useAuth } from '@/contexts/AuthContext';
+import { toast } from 'react-toastify';
+import { ecoText, ecoTranslationState, isEcoTextField, type EcoText } from './eco/translation';
 import type { Eco } from '@/hooks/useEcos';
 import api from '@/lib/api';
 import PermissionButton from './common/PermissionButton';
 import type { PartOption } from './eco/workflow';
 
 interface Props {
-  eco: Eco;
+  eco: Eco & EcoText;
   initialHistory: boolean;
   onClose: () => void;
   onEdit: () => void;
 }
 
-interface PartRow {
+interface PartRow extends EcoText {
   id: number;
   part?: PartOption;
   part_no?: string;
@@ -107,16 +110,36 @@ export default function EcoViewModal({ eco: original, initialHistory, onClose, o
   const { lang, t } = useLang();
   const zh = lang === 'zh';
   const [history, setHistory] = useState(initialHistory);
+  const [showOriginal, setShowOriginal] = useState(false);
+  const displayLang = showOriginal ? 'zh' : lang;
+  const { user, hasPermission } = useAuth();
+  const queryClient = useQueryClient();
   const query = useQuery({
-    queryKey: ['eco-view', original.id],
-    queryFn: async ({ signal }) => (await api.get<{ header: Partial<Eco>; details: PartRow[] }>(
-      `/ecos/${original.id}/editor/`, { signal },
+    queryKey: ['eco-view', original.id, lang, user?.id],
+    queryFn: async ({ signal }) => (await api.get<{ header: Partial<Eco> & EcoText; details: PartRow[] }>(
+      `/ecos/${original.id}/editor/`, { params: zh ? {} : { lang }, signal },
     )).data,
     enabled: !history,
+    refetchInterval: ({ state }) => !history && displayLang === 'ko' && state.status === 'success' && state.data
+      && ecoTranslationState(state.data.header, state.data.details, lang).pending ? 15_000 : false,
+    refetchIntervalInBackground: false,
     gcTime: 0, retry: false,
   });
-  const eco = { ...original, ...query.data?.header };
+  const prioritize = useMutation({
+    mutationFn: () => api.post<{ created_count: number }>(`/ecos/${original.id}/translate/`, {}),
+    onSuccess: ({ data }) => {
+      toast.success(data.created_count ? '한국어 번역을 요청했습니다.' : '이미 요청했거나 처리된 번역입니다.');
+      void queryClient.invalidateQueries({ queryKey: ['eco-view', original.id] });
+      void queryClient.invalidateQueries({ queryKey: ['unified-eco-search'] });
+    },
+    onError: () => toast.error('번역 요청에 실패했습니다. 잠시 후 다시 시도하세요.'),
+  });
+  const header = query.data?.header ?? original;
+  const eco = { ...original, ...header };
   const details: PartRow[] = query.data?.details ?? original.details ?? [];
+  const translation = ecoTranslationState(header, details, lang);
+  const incomplete = translation.pending || translation.failed;
+  const canPrioritize = user?.is_staff || hasPermission('can_edit_eco');
   const labels: Record<string, string> = {
     eco_no: t('eco_no'), customer: t('customer'), eco_model: t('eco_model'),
     prepared_date: t('prepared_date'), issued_date: t('issued_date'),
@@ -128,12 +151,19 @@ export default function EcoViewModal({ eco: original, initialHistory, onClose, o
     storage_action: t('storage_action'), description: zh ? '品名' : '품명',
     status: t('status'), model_code: zh ? '型号' : '모델', note: t('header_note'),
   };
-  const fields = (keys: (keyof Eco)[]) => keys.map(field => (
-    <div key={field}>
-      <dt>{labels[field]}</dt>
-      <dd>{typeof eco[field] === 'number' ? eco[field].toLocaleString() : (eco[field] || '—')}</dd>
-    </div>
-  ));
+  const fields = (keys: (keyof Eco)[]) => keys.map(field => {
+    // If the detail response omits a field, keep its raw list value.
+    const display = isEcoTextField(field) ? ecoText(header, field, displayLang) : null;
+    const source = eco[field];
+    return (
+      <div key={field}>
+        <dt>{labels[field]}</dt>
+        <dd lang={display?.translated ? 'ko' : undefined}>
+          {display?.text || (typeof source === 'number' ? source.toLocaleString() : source || '—')}
+        </dd>
+      </div>
+    );
+  });
 
   return (
     <Dialog open onClose={onClose} className="eco-view">
@@ -143,7 +173,7 @@ export default function EcoViewModal({ eco: original, initialHistory, onClose, o
             <DialogTitle>{eco.eco_no}</DialogTitle>
             <span className="eco-list__state" data-state={eco.status}>{eco.status}</span>
             <PermissionButton className="eco-list__button eco-list__primary" permission="can_edit_eco" onClick={onEdit}>
-              <Pencil size={16} aria-hidden />{t('edit')}
+              <Pencil size={16} aria-hidden />{!history && translation.translated ? '원문 수정' : t('edit')}
             </PermissionButton>
             <button aria-label={t('close')} className="eco-list__button" onClick={onClose}><X size={18} /></button>
           </header>
@@ -152,6 +182,26 @@ export default function EcoViewModal({ eco: original, initialHistory, onClose, o
             <button className="eco-list__button" aria-pressed={history} onClick={() => setHistory(true)}>
               <History size={16} aria-hidden />{zh ? '变更记录' : '변경 이력'}
             </button>
+            {!history && !zh && (translation.translated || incomplete || showOriginal) && (
+              <div className="eco-view__translation">
+                {!showOriginal && incomplete && (
+                  <>
+                    <span role="status">{translation.failed ? '일부 번역 실패 · 원문 표시' : '한국어 번역 대기 중'}</span>
+                    {canPrioritize && (
+                      <PermissionButton permission="can_edit_eco" className="eco-list__button"
+                        disabled={prioritize.isPending} onClick={() => prioritize.mutate()}>
+                        {prioritize.isPending ? '요청 중…' : translation.failed ? '다시 요청' : '우선 번역'}
+                      </PermissionButton>
+                    )}
+                  </>
+                )}
+                {(translation.translated || showOriginal) && (
+                  <button className="eco-list__button" onClick={() => setShowOriginal(!showOriginal)}>
+                    <Languages size={16} aria-hidden />{showOriginal ? '한국어 보기' : '원문 보기'}
+                  </button>
+                )}
+              </div>
+            )}
           </div>
           <div className="eco-view__body" key={history ? 'history' : 'detail'}>
             {history ? (
@@ -187,7 +237,7 @@ export default function EcoViewModal({ eco: original, initialHistory, onClose, o
                             <strong>{row.part?.part_no || row.part_no || '—'}</strong>
                             <span>{[row.part?.description || row.description, row.part?.model_code].filter(Boolean).join(' · ')}</span>
                           </td>
-                          <td>{row.change_details || '—'}</td>
+                          <td>{ecoText(row, 'change_details', displayLang).text || '—'}</td>
                           <td>{query.isLoading ? t('loading') : <Stock part={row.part} zh={zh} />}</td>
                           <td><span className="eco-list__state" data-state={row.status}>{row.status}</span></td>
                         </tr>

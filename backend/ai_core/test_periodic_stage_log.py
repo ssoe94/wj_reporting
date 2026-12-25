@@ -19,6 +19,7 @@ class PeriodicEnqueueStageViewTests(SimpleTestCase):
         self.stack.enter_context(patch("ai_core.views.PRODUCTION_AI_MODEL_IDS", ()))
         self.stack.enter_context(patch("ai_core.views.current_business_scope", side_effect=lambda: self.hourly_scope()))
         self.stack.enter_context(patch("ai_core.views.AiJobResultSerializer", return_value=Mock(data=[])))
+        self.eco_catch_up = self.stack.enter_context(patch("injection.eco_translation.catch_up", return_value=0))
         targets = {
             "quality_summary": "ai_core.views.enqueue_daily_quality_summary",
             "translations": "quality.action_result_translation.enqueue_missing_translations",
@@ -60,6 +61,7 @@ class PeriodicEnqueueStageViewTests(SimpleTestCase):
         })
         self.assertEqual(self.events, list(heavy_request_log.PeriodicEnqueueStageLog._STAGES))
         self.mocks["quality_audit"].assert_called_once_with(bounded_scan=True)
+        self.eco_catch_up.assert_called_once_with()
         self.assertEqual(len(logs.output), 1)
         self.assertNotIn("SYNTHETIC", logs.output[0])
 
@@ -70,6 +72,7 @@ class PeriodicEnqueueStageViewTests(SimpleTestCase):
         self.assertEqual(self.events, ["deep_analysis"])
         self.mocks["deep_analysis"].assert_called_once_with(languages=("zh",))
         sampler.assert_not_called()
+        self.eco_catch_up.assert_not_called()
 
     def test_sampler_failures_keep_successful_response(self):
         with patch.object(heavy_request_log, "read_rss_mib", side_effect=RuntimeError("SYNTHETIC-rss-failure")):

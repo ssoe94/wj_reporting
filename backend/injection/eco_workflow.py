@@ -28,7 +28,8 @@ class EcoAccess(BasePermission):
         profile = getattr(user, 'profile', None)
         if getattr(profile, 'can_edit_development', False):
             return True
-        return view.read_only and (profile is None or profile.can_view_development)
+        read_only = getattr(view, 'read_only', request.method in ('GET', 'HEAD'))
+        return read_only and (profile is None or profile.can_view_development)
 
 
 class Conflict(APIException):
@@ -142,14 +143,30 @@ class Editor(EcoView):
         eco = get_object_or_404(EngineeringChangeOrder, pk=pk)
         details = _details(eco)
         parts = part_options(d.eco_part_spec for d in details)
-        return Response({
-            'header': {**Header(eco).data, 'id': eco.pk, 'status': eco.status, 'close_date': eco.close_date},
-            'version': _version(eco, details),
+        record = {
+            **Header(eco).data, 'id': eco.pk, 'status': eco.status, 'close_date': eco.close_date,
             'details': [
                 {'id': d.pk, 'part': part, 'change_details': d.change_details, 'status': d.status}
                 for d, part in zip(details, parts)
             ],
-        })
+        }
+        if request.query_params.get('lang') == 'ko':
+            from .eco_translation import attach_translations
+            record['note'] = eco.note
+            attach_translations([record], include_details=True)
+        rows = record.pop('details')
+        return Response({'header': record, 'details': rows, 'version': _version(eco, details)})
+
+
+class Translate(EcoView):
+    read_only = False
+
+    def post(self, request, pk):
+        from .eco_translation import enqueue
+        if request.data != {}:
+            raise ValidationError('Only a saved ECO can be translated.')
+        eco = get_object_or_404(EngineeringChangeOrder, pk=pk)
+        return Response({'created_count': enqueue(eco.pk, reason='manual')})
 
 
 # Use the existing server audit log. Only this editor's structured entries
@@ -275,6 +292,8 @@ def _save(user, data):
     EcoDetail.objects.bulk_update(modified, ['status', 'change_details', 'updated_at'])
     after.update(_values(eco, saved))
     _log(user, eco, creating, before, after)
+    from .eco_translation import enqueue_after_commit
+    transaction.on_commit(lambda: enqueue_after_commit(eco.pk))
     return eco
 
 
@@ -294,6 +313,7 @@ class Save(EcoView):
 urlpatterns = [
     path('part-options/', PartOptions.as_view(), name='eco-part-options'),
     path('<int:pk>/editor/', Editor.as_view(), name='eco-editor'),
+    path('<int:pk>/translate/', Translate.as_view(), name='eco-translate'),
     path('<int:pk>/history/', History.as_view(), name='eco-history'),
     path('save/', Save.as_view(), name='eco-save'),
 ]
