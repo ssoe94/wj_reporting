@@ -1,0 +1,123 @@
+.eco-picker {
+  --wj-control-height: 34px;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  height: 100%;
+  color: var(--wj-text);
+  background: var(--wj-surface-solid);
+  font-size: 14px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.eco-picker button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 30px;
+  padding: 3px 6px;
+  gap: 4px;
+  font-size: inherit;
+  font-weight: 550;
+  color: var(--wj-accent-strong);
+  border-radius: var(--wj-control-radius);
+  cursor: pointer;
+}
+.eco-picker button:hover:enabled { background: var(--wj-accent-soft); }
+.eco-picker button:active:enabled { filter: brightness(.86); }
+.eco-picker button:disabled { opacity: .5; cursor: default; }
+.eco-picker button svg { flex: none; }
+.eco-picker .ep-between, .eco-picker .ep-pages, .eco-picker .ep-batch {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.eco-picker .ep-head { min-height: 44px; padding: 4px 8px 4px 12px; }
+.eco-picker .ep-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
+.eco-picker .ep-head button { color: var(--wj-muted); }
+.eco-picker .ep-tabs {
+  display: flex;
+  flex: none;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--wj-border);
+}
+.eco-picker .ep-tabs button {
+  flex: 1;
+  padding: 4px 2px 6px;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  color: var(--wj-muted);
+}
+.eco-picker .ep-tabs button[aria-pressed="true"] {
+  color: var(--wj-accent-strong);
+  border-color: currentColor;
+  font-weight: 650;
+}
+.eco-picker .ep-scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.eco-picker .ep-search { display: flex; align-items: center; position: relative; margin: 10px 12px 2px; }
+.eco-picker .ep-search > svg { position: absolute; left: 9px; color: var(--wj-muted); pointer-events: none; }
+.eco-picker .ep-search button { position: absolute; right: 2px; }
+.eco-picker input[type="text"], .eco-picker .ep-fields input:not([type="checkbox"]), .eco-picker textarea {
+  display: block;
+  width: 100%;
+  min-height: var(--wj-control-height);
+  padding: 5px 8px;
+  background: var(--wj-surface-solid);
+  border: 1px solid var(--wj-control-border);
+  border-radius: var(--wj-control-radius);
+  color: var(--wj-text);
+  font-size: inherit;
+  font-weight: 450;
+}
+.eco-picker .ep-search input[type="text"] { padding-inline: 32px; }
+.eco-picker .ep-bar { min-height: 34px; padding: 0 6px 0 12px; color: var(--wj-muted); }
+.eco-picker .ep-row {
+  display: grid;
+  grid-template-columns: 16px minmax(0,1fr) auto;
+  gap: 8px;
+  align-items: center;
+  padding: 6px 12px;
+  min-height: 42px;
+  border-top: 1px solid var(--wj-border);
+  cursor: pointer;
+}
+.eco-picker input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--wj-accent-strong); }
+.eco-picker .ep-row > span > span, .eco-picker .ep-row > span:last-child { display: block; color: var(--wj-muted); }
+.eco-picker .ep-row > span:last-child { text-align: right; max-width: 100px; font-variant-numeric: tabular-nums; }
+.eco-picker .ep-row[data-checked="true"], .eco-picker .ep-row:hover { background: var(--wj-accent-soft); }
+.eco-picker .ep-row[data-added="true"] { background: var(--wj-bg); color: var(--wj-muted); cursor: default; }
+.eco-picker mark { background: var(--wj-accent-soft); color: var(--wj-accent-strong); font-weight: 650; }
+.eco-picker .ep-empty { text-align: center; padding: 18px 12px; }
+.eco-picker .ep-pages { justify-content: center; border-top: 1px solid var(--wj-border); }
+.eco-picker .ep-picks { display: flex; gap: 4px; flex-wrap: wrap; max-height: 64px; overflow-y: auto; margin: 0 0 6px; }
+.eco-picker .ep-picks button { border: 1px solid var(--wj-border); }
+.eco-picker .ep-foot { padding: 8px 12px; border-top: 1px solid var(--wj-border); }
+.eco-picker button.ep-add, .eco-picker button.ep-add:hover:enabled {
+  width: 100%;
+  min-height: var(--wj-control-height);
+  background: var(--wj-accent-strong);
+  color: var(--wj-on-accent);
+}
+.eco-picker .ep-fields { padding: 12px; }
+.eco-picker .ep-fields label { display: block; margin: 0 0 10px; font-weight: 600; }
+.eco-picker .ep-fields input, .eco-picker textarea { margin-top: 4px; }
+.eco-picker .ep-fields input[type="checkbox"] { margin: 0 6px 0 0; vertical-align: middle; }
+.eco-picker .ep-fields p { margin: 0 0 10px; color: var(--wj-muted); }
+.eco-picker p[role="alert"] { color: var(--wj-danger); }
+.eco-picker .ep-batch { min-height: 34px; border-bottom: 1px solid var(--wj-border); }
+.eco-picker .ep-batch span { margin-left: auto; color: var(--wj-muted); }
+.eco-picker .ep-batch span, .eco-picker .ep-batch button { flex: none; }
+@media (max-width: 720px), (pointer: coarse) {
+  .eco-picker { --wj-control-height: 44px; }
+  .eco-picker button { min-height: 44px; }
+  .eco-picker .ep-head button, .eco-picker .ep-pages button { min-width: 44px; }
+  .eco-picker .ep-picks { max-height: 48px; }
+  .eco-picker .ep-row { min-height: 44px; }
+}
+@media (max-height: 540px) {
+  .eco-picker { overflow-y: auto; }
+  .eco-picker .ep-scroll { flex: none; }
+  .eco-picker .ep-foot { position: sticky; bottom: 0; background: var(--wj-surface-solid); }
+}

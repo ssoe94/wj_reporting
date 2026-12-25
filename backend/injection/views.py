@@ -896,12 +896,18 @@ class EngineeringChangeOrderViewSet(viewsets.ModelViewSet):
             else:
                 queryset = queryset.filter(
                     django_models.Q(eco_no__icontains=keyword) |
+                    django_models.Q(customer__icontains=keyword) |
                     django_models.Q(details__eco_part_spec__part_no__icontains=keyword) |
                     django_models.Q(eco_model__icontains=keyword) |
                     django_models.Q(details__eco_part_spec__model_code__icontains=keyword)
                 ).distinct()
         
-        queryset = queryset.order_by('-prepared_date')
+        status_filter = request.query_params.get('status')
+        if status_filter in ('OPEN', 'WIP', 'CLOSED'):
+            queryset = queryset.filter(status=status_filter)
+        queryset = queryset.prefetch_related('details__eco_part_spec').order_by(
+            django_models.F('received_date').desc(nulls_last=True), '-id'
+        )
         
         page = self.paginate_queryset(queryset)
         if page is not None:

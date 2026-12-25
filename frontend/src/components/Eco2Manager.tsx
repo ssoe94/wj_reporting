@@ -1,78 +1,27 @@
-import { useState, useRef } from 'react';
-import { useQueryClient, useMutation } from '@tanstack/react-query';
-import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
-import EcoForm from '@/components/EcoForm';
-import EcoViewModal from '@/components/EcoViewModal';
-import { useLang } from '@/i18n';
-import PermissionButton from '@/components/common/PermissionButton';
-import api from '@/lib/api';
-import { useUnifiedEcoSearch } from '@/hooks/useUnifiedEcoSearch';
-import type { Eco } from '@/hooks/useEcos';
+import { useEffect, useRef, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { ChevronLeft, ChevronRight, Download, Eye, History, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
 import { toast } from 'react-toastify';
-import { Pencil, Trash2, Search, Eye, Upload, Download, ChevronLeft, ChevronRight, PlusCircle } from 'lucide-react';
-import PartMultiSelect from '@/components/PartMultiSelect';
-import type { PartSpec } from '@/hooks/usePartSpecs';
-
-const ctrlCls = "h-10 bg-white border border-gray-300 rounded-md px-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500";
-
-// Part No Navigator 컴포넌트 - 좌우 화살표로 내비게이션
-const PartNoNavigator = ({ parts }: { parts: any[] }) => {
-    const [currentIndex, setCurrentIndex] = useState(0);
-  
-  if (!parts || parts.length === 0) {
-    return <span className="text-[var(--wj-muted)] text-sm">-</span>;
-  }
-  
-  const handlePrevious = () => {
-    setCurrentIndex((prev) => (prev > 0 ? prev - 1 : parts.length - 1));
-  };
-  
-  const handleNext = () => {
-    setCurrentIndex((prev) => (prev < parts.length - 1 ? prev + 1 : 0));
-  };
-  
-  return (
-    <div className="flex items-center gap-1 max-w-48">
-      <button 
-        onClick={handlePrevious}
-        className="flex-shrink-0 p-1 hover:bg-[var(--wj-bg-strong)] rounded transition-colors"
-        disabled={parts.length <= 1}
-      >
-        <ChevronLeft className={`h-3 w-3 ${parts.length <= 1 ? 'text-[var(--wj-muted)]' : 'text-[var(--wj-muted)]'}`} />
-      </button>
-      
-      <div className="flex-1 text-center">
-        <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-[var(--wj-success-bg)] text-[var(--wj-success)]">
-          {parts[currentIndex]?.part_no || '-'}
-        </span>
-      </div>
-      
-      <button 
-        onClick={handleNext}
-        className="flex-shrink-0 p-1 hover:bg-[var(--wj-bg-strong)] rounded transition-colors"
-        disabled={parts.length <= 1}
-      >
-        <ChevronRight className={`h-3 w-3 ${parts.length <= 1 ? 'text-[var(--wj-muted)]' : 'text-[var(--wj-muted)]'}`} />
-      </button>
-      
-      <span className="flex-shrink-0 text-xs text-[var(--wj-muted)] bg-[var(--wj-surface-solid)] px-1.5 py-0.5 rounded">
-        {currentIndex + 1}/{parts.length}
-      </span>
-    </div>
-  );
-};
+import { useLang } from '@/i18n';
+import api from '@/lib/api';
+import type { Eco } from '@/hooks/useEcos';
+import PermissionButton from './common/PermissionButton';
+import { useAuth } from '@/contexts/AuthContext';
+import EcoEditor from './eco/EcoEditor';
+import type { PartOption } from './eco/workflow';
+import EcoViewModal from './EcoViewModal';
+import './eco-list.css';
 
 // CSV 파싱 함수들 (간소화)
 const parseCSVRow = (line: string): string[] => {
   const result: string[] = [];
   let current = '';
   let inQuotes = false;
-  
+
   for (let i = 0; i < line.length; i++) {
     const char = line[i];
     const nextChar = line[i + 1];
-    
+
     if (char === '"') {
       if (inQuotes && nextChar === '"') {
         current += '"';
@@ -87,9 +36,9 @@ const parseCSVRow = (line: string): string[] => {
       current += char;
     }
   }
-  
+
   result.push(current.trim());
-  
+
   return result.map(field => {
     if (field.startsWith('"') && field.endsWith('"')) {
       return field.slice(1, -1);
@@ -101,26 +50,26 @@ const parseCSVRow = (line: string): string[] => {
 const parseCSV = (content: string): Partial<Eco>[] => {
   const cleanContent = content.replace(/^\uFEFF/, '');
   const lines = cleanContent.trim().split(/\r?\n/);
-  
+
   if (lines.length < 2) return [];
-  
+
   const header = parseCSVRow(lines[0]);
   const requiredHeaders = ['eco_no', 'eco_model', 'customer', 'status', 'prepared_date'];
-  
+
   if (!requiredHeaders.every(h => header.includes(h))) {
     throw new Error(`CSV must include ${requiredHeaders.join(', ')} columns.`);
   }
-  
+
   return lines.slice(1).map(line => {
     const values = parseCSVRow(line);
-    const eco: any = {};
-    
+    const eco: Record<string, string> = {};
+
     header.forEach((key, i) => {
       if (values[i] !== undefined && values[i] !== '') {
         eco[key] = values[i];
       }
     });
-    
+
     // 기본값 설정
     if (!eco.customer || eco.customer.trim() === '') {
       eco.customer = 'N/A';
@@ -131,393 +80,297 @@ const parseCSV = (content: string): Partial<Eco>[] => {
     if (!eco.status || !['OPEN', 'WIP', 'CLOSED'].includes(eco.status)) {
       eco.status = 'OPEN';
     }
-    
-    return eco;
+
+    return eco as Partial<Eco>;
   });
 };
 
+type SearchType = 'eco' | 'part' | 'model' | 'all';
+type Filters = { type: SearchType; keyword: string; status: string; page: number };
+type Results = { results: Eco[]; count: number; next: string | null };
+
+async function searchEcos({ type, keyword, status, page }: Filters, signal?: AbortSignal): Promise<Results> {
+  const params: Record<string, string | number> = { type, page };
+  if (status) params.status = status;
+  if (type === 'part' && /[,，]/.test(keyword)) {
+    const numbers = keyword.split(/[,，]/).map(part => part.trim().toUpperCase()).filter(Boolean);
+    if (!numbers.length) return { results: [], count: 0, next: null };
+    params.part_numbers = numbers.join(',');
+  } else if (keyword) {
+    params.keyword = keyword;
+  }
+  const { data } = await api.get<Results | Eco[]>('/ecos/unified-search/', { params, signal });
+  return Array.isArray(data) ? { results: data, count: data.length, next: null } : data;
+}
+
+async function downloadCsv(filters: Filters) {
+  const columns = ['eco_no', 'eco_model', 'customer', 'status', 'prepared_date', 'issued_date', 'change_reason', 'change_details'] as const;
+  const lines = [columns.join(',')];
+  // The list API is paginated. Export the full current filter, starting on page one.
+  for (let page = 1; ; page++) {
+    const { results, next } = await searchEcos({ ...filters, page });
+    for (const eco of results) {
+      lines.push(columns.map(key => `"${(eco[key] ?? '').replace(/"/g, '""')}"`).join(','));
+    }
+    if (!next) break;
+  }
+  const blob = new Blob(['\uFEFF', lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+  const link = document.createElement('a');
+  link.href = URL.createObjectURL(blob);
+  link.download = `eco_list_${new Date().toLocaleDateString('sv-SE', { timeZone: 'Asia/Shanghai' })}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
 export default function Eco2Manager() {
-  const { t } = useLang();
-  const [keyword, setKeyword] = useState('');
-  const [searchType, setSearchType] = useState<'eco'|'part'|'model'|'all'>('eco');
-  const [statusFilter, setStatusFilter] = useState<'ALL'|'OPEN'|'CLOSED'>('ALL');
-  const [selectedPartSpecs, setSelectedPartSpecs] = useState<PartSpec[]>([]);
-  const [triggerSearch, setTriggerSearch] = useState(false);
-
-  const { data: ecos = [], isLoading: ecosLoading } = useUnifiedEcoSearch(
-    searchType === 'part' ? selectedPartSpecs.map(p => p.part_no) : keyword,
-    searchType,
-    searchType === 'part' ? triggerSearch : true
-  );
-
-  const filteredEcos = statusFilter === 'ALL' ? ecos : ecos.filter((e: Eco) => e.status === statusFilter);
-  const queryClient = useQueryClient();
+  const { t, lang } = useLang();
+  const { user } = useAuth();
+  const zh = lang === 'zh';
+  const [input, setInput] = useState('');
+  const [filters, setFilters] = useState<Filters>({ keyword: '', type: 'all', status: '', page: 1 });
+  const [editorId, setEditorId] = useState<number | null | undefined>(undefined);
+  const [viewer, setViewer] = useState<{ eco: Eco; history: boolean } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const queryClient = useQueryClient();
+  const { keyword, type, page, status } = filters;
+  const typing = input.trim() !== keyword;
 
-  const [dialogOpen, setDialogOpen] = useState(false);
-  const [viewModalOpen, setViewModalOpen] = useState(false);
-  const [selectedEcoForView, setSelectedEcoForView] = useState<Eco | null>(null);
-  const [errors, setErrors] = useState<Record<string, string>>({});
-  const today = new Date().toISOString().slice(0, 10);
-  const emptyForm: Partial<Eco> = {
-    eco_no: '',
-    eco_model: '',
-    customer: '',
-    prepared_date: today,
-    issued_date: today,
-    received_date: today,
-    due_date: '',
-    status: 'OPEN',
-    change_reason: '',
-    change_details: '',
-    applicable_work_order: '',
-    storage_action: '',
-    inventory_finished: null,
-    inventory_material: null,
-    applicable_date: '',
-    form_type: 'REGULAR',
-    note: '',
-  };
-  const [form, setForm] = useState<Partial<Eco>>(emptyForm);
+  useEffect(() => {
+    if (!typing) return;
+    const timer = setTimeout(() => setFilters(prev => ({ ...prev, keyword: input.trim(), page: 1 })), 250);
+    return () => clearTimeout(timer);
+  }, [input, typing]);
+
+  const list = useQuery({
+    queryKey: ['unified-eco-search', filters],
+    queryFn: ({ signal }) => searchEcos(filters, signal),
+    enabled: !typing,
+    retry: false,
+  });
+
+  // Suggest existing part numbers only. Commas allow selecting multiple exact numbers.
+  const splitAt = Math.max(keyword.lastIndexOf(','), keyword.lastIndexOf('，')) + 1;
+  const partQuery = keyword.slice(splitAt).trim();
+  const suggestions = useQuery({
+    queryKey: ['eco-list-suggestions', partQuery],
+    enabled: !typing && type === 'part' && !!partQuery,
+    queryFn: async ({ signal }) => (await api.get<{ results: PartOption[] }>('/ecos/part-options/', {
+      params: { q: partQuery }, signal,
+    })).data.results,
+    staleTime: 60_000,
+    retry: false,
+  });
+
+  function refresh() {
+    for (const key of ['unified-eco-search', 'ecos', 'part-eco-count', 'ecos-by-part', 'ecos-by-parts',
+      'eco-list-suggestions', 'eco-part-options', 'eco-parts-search', 'assembly-partspecs', 'assembly-partspecs-by-model']) {
+      void queryClient.invalidateQueries({ queryKey: [key] });
+    }
+  }
 
   const del = useMutation({
-    mutationFn: async (id: number) => api.delete(`/ecos/${id}/`),
+    mutationFn: (id: number) => api.delete(`/ecos/${id}/`),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['unified-eco-search'] });
-      toast.success(t('delete_success'));
+      if (page > 1 && list.data?.results.length === 1) setFilters({ ...filters, page: page - 1 });
+      refresh();
+      toast.success(zh ? '删除成功' : '삭제했습니다.');
     },
-    onError: () => {
-      toast.error(t('delete_fail'));
-    }
+    onError: () => toast.error(zh ? '无法删除 ECO。' : 'ECO 삭제에 실패했습니다.'),
   });
 
-  const bulkUpload = useMutation({
-    mutationFn: (data: Partial<Eco>[]) => api.post('/ecos/bulk-upload/', data),
+  const upload = useMutation({
+    mutationFn: async (file: File) => {
+      const contents = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error(t('csv_parse_fail')));
+        reader.readAsText(file, 'UTF-8');
+      });
+      const data = parseCSV(contents);
+      if (!data.length) throw new Error(t('csv_parse_fail'));
+      await api.post('/ecos/bulk-upload/', data);
+    },
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['unified-eco-search'] });
+      refresh();
       toast.success(t('bulk_upload_success'));
     },
-    onError: (error: any) => {
-      const errorMsg = error.response?.data?.error || t('bulk_upload_fail');
-      toast.error(errorMsg);
-    }
+    onError: (error: Error & { response?: { data?: { error?: string } } }) => {
+      toast.error(error.response?.data?.error || (error.response ? (zh ? '上传失败' : '업로드에 실패했습니다.') : error.message));
+    },
   });
 
-  const handleDelete = (eco: Eco) => {
-    if (!eco.id) return;
-    if (!window.confirm(t('delete_confirm'))) return;
-    del.mutate(eco.id);
-  };
+  const download = useMutation({
+    mutationFn: downloadCsv,
+    onError: () => toast.error(zh ? '下载失败' : '다운로드에 실패했습니다.'),
+  });
 
-  const handleUpsert = async (payload: Partial<Eco>) => {
-    setErrors({});
-    const { details, ...headerRaw } = payload as any;
-    const header: Record<string, any> = {};
-    
-    Object.entries(headerRaw).forEach(([k, v]) => {
-      if (v !== '' && v !== null && v !== undefined) {
-        if (typeof v === 'string' && v.includes('\n')) {
-          v = v.replace(/\n/g, '\n');
-        }
-        header[k] = v;
-      }
-    });
-
-    try {
-      let ecoId = payload.id;
-      if (payload.id) {
-        await api.patch(`/ecos/${payload.id}/`, header);
-      } else {
-        const { data } = await api.post('/ecos/', header);
-        ecoId = data.id;
-      }
-      if (details && details.length) {
-        await api.post(`/ecos/${ecoId}/details/bulk/`, { details });
-      }
-      queryClient.invalidateQueries({ queryKey: ['unified-eco-search'] });
-      toast.success(t('save_success'));
-      setDialogOpen(false);
-    } catch (err: any) {
-      const errorData = err.response?.data || err.data || {};
-      if (errorData && typeof errorData === 'object') {
-        const firstKey = Object.keys(errorData)[0];
-        const firstMsg = Array.isArray(errorData[firstKey]) ? errorData[firstKey][0] : errorData[firstKey];
-        toast.error(firstMsg || t('save_fail'));
-        setErrors(errorData);
-      } else {
-        toast.error(t('save_fail'));
-      }
-    }
-  };
-
-  const handleViewEco = (eco: Eco) => {
-    setSelectedEcoForView(eco);
-    setViewModalOpen(true);
-  };
-
-  const handleDownloadCSV = () => {
-    const headers = ['eco_no', 'eco_model', 'customer', 'status', 'prepared_date', 'issued_date', 'change_reason', 'change_details'];
-    const csvContent = [
-      headers.join(','),
-      ...filteredEcos.map(eco => headers.map(h => `"${(eco as any)[h] || ''}"`).join(','))
-    ].join('\n');
-    
-    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement('a');
-    const url = URL.createObjectURL(blob);
-    link.setAttribute('href', url);
-    link.setAttribute('download', `eco_list_${new Date().toISOString().slice(0, 10)}.csv`);
-    link.style.visibility = 'hidden';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-  };
-
-  const handleFileUpload = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = (e) => {
-      try {
-        const content = e.target?.result as string;
-        const parsedData = parseCSV(content);
-        if (parsedData.length > 0) {
-          bulkUpload.mutate(parsedData);
-        }
-      } catch (error: any) {
-        toast.error(error.message || t('csv_parse_fail'));
-      }
-    };
-    reader.readAsText(file, 'UTF-8');
-    event.target.value = '';
-  };
+  const placeholder = {
+    all: zh ? 'ECO 编号、料号、型号、客户' : 'ECO 번호, 품번, 모델, 고객사',
+    eco: t('eco_no'),
+    part: zh ? '搜索料号，多个完整料号用逗号分隔' : '품번 검색, 여러 품번은 전체 번호를 쉼표로 구분',
+    model: t('eco_model'),
+  }[type];
+  const historyLabel = zh ? '变更记录' : '변경 이력';
+  const rows = list.data?.results ?? [];
+  const count = list.data?.count ?? 0;
 
   return (
     <>
-      <div className="flex flex-wrap md:flex-nowrap items-center gap-2 mb-4">
-        <select value={searchType} onChange={e => {
-            const newSearchType = e.target.value as 'eco' | 'part' | 'model' | 'all';
-            setSearchType(newSearchType);
-            setKeyword(''); // Clear keyword when search type changes
-            setSelectedPartSpecs([]); // Clear selected part specs when search type changes
-            setTriggerSearch(false); // Reset triggerSearch
-        }} className={ctrlCls}>
-          
-          <option value="eco">{t('eco_no')}</option>
-          <option value="part">PART NO.</option>
-          <option value="model">适用型号</option>
-        </select>
-        <select value={statusFilter} onChange={e => setStatusFilter(e.target.value as any)} className={ctrlCls}>
-          <option value="ALL">{t('all')}</option>
-          <option value="OPEN">OPEN</option>
-          <option value="CLOSED">CLOSED</option>
-        </select>
-        <div className="relative flex-1 min-w-[180px]">
-          {searchType === 'part' ? (
-              <PartMultiSelect onAdd={(parts) => { setSelectedPartSpecs(parts); setTriggerSearch(true); }} />
-          ) : (
-              <>
-                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-[var(--wj-muted)] h-4 w-4" />
-                  <Input
-                      type="text"
-                      placeholder={
-                          searchType === 'eco' ? t('eco_search_placeholder') : 
-                          searchType === 'model' ? '适用型号 검색...' :
-                          '통합 검색...'
-                      }
-                      className={"pl-10 w-full " + ctrlCls}
-                      value={keyword}
-                      onChange={(e) => setKeyword(e.target.value)}
-                  />
-              </>
-          )}
-        </div>
-        {searchType === 'part' && (
-          <div className="flex items-center gap-2">
-            {selectedPartSpecs.length > 0 && (
-              <div className="hidden md:flex items-center gap-1 text-xs text-[var(--wj-muted)]">
-                <button 
-                  type="button"
-                  onClick={() => {
-                    const list = selectedPartSpecs.map(p => `${p.part_no}${p.description ? ` - ${p.description}` : ''}`).join('\n');
-                    alert(list || '');
-                  }}
-                  className="px-2 py-1 bg-[var(--wj-bg-strong)] rounded hover:bg-[var(--wj-bg-strong)] transition-colors"
-                  title={selectedPartSpecs.map(p=>p.part_no).join(', ')}
-                >
-                  {selectedPartSpecs.length} selected
-                </button>
-              </div>
-            )}
-            <Button size="sm" onClick={() => setTriggerSearch(true)} className="ml-2">
-              {t('search')}
-            </Button>
+      <section className="eco-list" aria-label={zh ? 'ECO 列表' : 'ECO 목록'}>
+        <div className="eco-list__toolbar">
+          <h1>{zh ? 'ECO 管理' : 'ECO 관리'}</h1>
+          <div className="eco-list__filters">
+            <select aria-label={zh ? '搜索范围' : '검색 범위'} value={type}
+              onChange={e => {
+                setInput('');
+                setFilters({ type: e.target.value as SearchType, status, keyword: '', page: 1 });
+              }}>
+              <option value="all">{zh ? '综合搜索' : '통합 검색'}</option>
+              <option value="eco">{t('eco_no')}</option>
+              <option value="part">Part No.</option>
+              <option value="model">{t('eco_model')}</option>
+            </select>
+            <div className="eco-list__search">
+              <Search size={16} aria-hidden />
+              <input type="search" aria-label={placeholder} placeholder={placeholder} value={input}
+                list={type === 'part' ? 'eco-list-parts' : undefined}
+                onChange={e => setInput(e.target.value)} />
+              {type === 'part' && !typing && <datalist id="eco-list-parts">
+                {suggestions.data?.map(part => (
+                  <option key={part.id} value={keyword.slice(0, splitAt) + part.part_no}>
+                    {[part.description, part.model_code].filter(Boolean).join(' · ')}
+                  </option>
+                ))}
+              </datalist>}
+            </div>
+            <select aria-label={t('status')} value={status}
+              onChange={e => setFilters({ ...filters, status: e.target.value, page: 1 })}>
+              <option value="">{zh ? '全部状态' : '전체 상태'}</option>
+              <option>OPEN</option>
+              <option>WIP</option>
+              <option>CLOSED</option>
+            </select>
           </div>
-        )}
-        <div className="flex items-center gap-2">
-          <Button size="sm" onClick={() => fileInputRef.current?.click()} variant="ghost" disabled={bulkUpload.isPending}>
-            <Upload className="w-4 h-4 mr-2" />
-            {bulkUpload.isPending ? t('uploading') : t('bulk_upload')}
-          </Button>
-          <input type="file" ref={fileInputRef} onChange={handleFileUpload} className="hidden" accept=".csv" />
-          <Button size="sm" onClick={handleDownloadCSV} variant="ghost">
-            <Download className="w-4 h-4 mr-2" />
-            {t('download_csv')}
-          </Button>
-          <PermissionButton
-            permission="can_edit_eco"
-            onClick={() => { setForm(emptyForm); setDialogOpen(true); }}
-            className="px-3 py-2 bg-[var(--wj-accent-strong)] text-[var(--wj-on-accent)] hover:bg-[var(--wj-accent-strong)] rounded-md font-medium transition-all duration-200 inline-flex items-center gap-2 whitespace-nowrap"
-          >
-            <PlusCircle className="w-4 h-4 shrink-0" />
-            {t('new_eco')}
-          </PermissionButton>
+          <div className="eco-list__tools">
+            <PermissionButton permission="can_edit_eco" className="eco-list__button" disabled={upload.isPending}
+              onClick={() => fileInputRef.current?.click()}>
+              <Upload size={16} aria-hidden /><span>{upload.isPending ? t('uploading') : t('bulk_upload')}</span>
+            </PermissionButton>
+            <input type="file" ref={fileInputRef} hidden accept=".csv" onChange={event => {
+              const file = event.target.files?.[0];
+              if (file) upload.mutate(file);
+              event.target.value = '';
+            }} />
+            <button type="button" className="eco-list__button" onClick={() => download.mutate(filters)}
+              disabled={typing || !count || download.isPending}>
+              <Download size={16} aria-hidden /><span>{t('download_csv')}</span>
+            </button>
+            <PermissionButton permission="can_edit_eco" className="eco-list__button eco-list__primary"
+              onClick={() => setEditorId(null)}>
+              <Plus size={17} aria-hidden />{t('new_eco')}
+            </PermissionButton>
+          </div>
         </div>
-      </div>
-      
-      <div className="bg-[var(--wj-surface-solid)] rounded-lg shadow-lg overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="min-w-full divide-y divide-[var(--wj-border)] text-sm">
-            <thead className="bg-gradient-to-r from-[var(--wj-bg-strong)] to-[var(--wj-surface-muted)]">
+        <div className="eco-list__scroll">
+          <table aria-busy={typing || list.isFetching}>
+            <thead>
               <tr>
-                <th className="px-3 py-3 text-left text-xs font-semibold text-[var(--wj-text)] uppercase tracking-wider">{t('eco_no')}</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold text-[var(--wj-text)] uppercase tracking-wider">{t('eco_model')}</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold text-[var(--wj-text)] uppercase tracking-wider">Part No.</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold text-[var(--wj-text)] uppercase tracking-wider">{t('change_reason')}</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold text-[var(--wj-text)] uppercase tracking-wider">{t('change_details')}</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold text-[var(--wj-text)] uppercase tracking-wider">{t('applicable_date')}</th>
-                <th className="px-3 py-3 text-left text-xs font-semibold text-[var(--wj-text)] uppercase tracking-wider">{t('status')}</th>
-                <th className="px-3 py-3 text-center text-xs font-semibold text-[var(--wj-text)] uppercase tracking-wider">작업</th>
+                <th>{t('eco_no')}</th>
+                <th>{zh ? '客户 · 型号' : '고객사 · 모델'}</th>
+                <th>{t('change_details')} · Part No.</th>
+                <th>{zh ? '计划实施日' : '적용 예정일'}</th>
+                <th>{zh ? '完成 / 总数' : '완료 / 전체'}</th>
+                <th>{t('status')}</th>
+                <th>{zh ? '操作' : '작업'}</th>
               </tr>
             </thead>
-            <tbody className="bg-[var(--wj-surface-solid)] divide-y divide-[var(--wj-border)]">
-              {ecosLoading ? (
-                <tr>
-                  <td colSpan={8} className="text-center py-8">
-                    <div className="flex items-center justify-center space-x-2">
-                      <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-[var(--wj-accent)]"></div>
-                      <span className="text-[var(--wj-muted)] text-sm">Loading...</span>
-                    </div>
-                  </td>
-                </tr>
-              ) : filteredEcos.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="text-center py-8">
-                    <span className="text-[var(--wj-muted)] text-sm">
-                      {searchType === 'part' && selectedPartSpecs.length > 0
-                        ? '선택한 Part No.에 해당하는 ECO가 없습니다.'
-                        : (keyword ? '검색 결과가 없습니다.' : 'ECO를 검색해주세요.')}
-                    </span>
-                  </td>
-                </tr>
-              ) : filteredEcos.map((e: Eco) => (
-                <tr key={e.id} className="bg-[var(--wj-surface-solid)] hover:bg-[var(--wj-bg-strong)] transition-colors duration-150">
-                  <td className="px-3 py-3 whitespace-nowrap">
-                    <button 
-                      onClick={() => handleViewEco(e)}
-                      className="font-mono text-sm font-semibold text-[var(--wj-accent-strong)] hover:text-[var(--wj-accent-strong)] hover:underline transition-colors"
-                    >
-                      {e.eco_no}
-                    </button>
-                  </td>
-                  <td className="px-3 py-3 whitespace-nowrap">
-                    <span className="text-sm font-medium text-[var(--wj-text)]">{e.eco_model}</span>
-                  </td>
-                  <td className="px-2 py-3">
-                    <PartNoNavigator parts={e.details || []} />
-                  </td>
-                  <td className="px-3 py-3 max-w-xs">
-                    <div className="text-sm text-[var(--wj-text)]">
-                      <p className="line-clamp-2 leading-relaxed" title={e.change_reason || ''}>
-                        {e.change_reason}
-                      </p>
-                    </div>
-                  </td>
-                  <td className="px-3 py-3 max-w-md">
-                    <div className="text-sm text-[var(--wj-text)]">
-                      <p className="line-clamp-2 leading-relaxed" title={e.change_details || ''}>
-                        {e.change_details}
-                      </p>
-                    </div>
-                  </td>
-                  <td className="px-3 py-3 whitespace-nowrap">
-                    <span className="text-sm font-medium text-[var(--wj-text)]">{(e as any).applicable_date || '-'}</span>
-                  </td>
-                  <td className="px-3 py-3 whitespace-nowrap">
-                    <span className={`inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold ${
-                      e.status === 'OPEN' ? 'bg-[var(--wj-info-bg)] text-[var(--wj-accent-strong)]' :
-                      e.status === 'WIP' ? 'bg-[var(--wj-warning-bg)] text-[var(--wj-warning)]' :
-                      'bg-[var(--wj-success-bg)] text-[var(--wj-success)]'
-                    }`}>
-                      {e.status}
-                    </span>
-                  </td>
-                  <td className="px-3 py-3 whitespace-nowrap text-center">
-                    <div className="flex items-center justify-center space-x-1">
-                      <Button 
-                        size="icon" 
-                        variant="ghost" 
-                        onClick={() => handleViewEco(e)}
-                        className="h-8 w-8 hover:bg-[var(--wj-surface-muted)] hover:text-[var(--wj-accent-strong)] rounded-full"
-                        aria-label={t('view')}
-                      >
-                        <Eye className="w-4 h-4" />
-                      </Button>
-                      <PermissionButton
-                        permission="can_edit_eco"
-                        onClick={async () => {
-                          setErrors({});
-                          try {
-                            const { data } = await api.get(`/ecos/${e.id}/`);
-                            setForm(data);
-                          } catch {
-                            setForm(e);
-                          }
-                          setDialogOpen(true);
-                        }} 
-                        className="h-8 w-8 hover:bg-[var(--wj-warning-bg)] hover:text-[var(--wj-warning)] rounded-full p-0"
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </PermissionButton>
-                      <PermissionButton
-                        permission="can_edit_eco"
-                        onClick={() => handleDelete(e)} 
-                        className="h-8 w-8 hover:bg-[var(--wj-danger-bg)] hover:text-[var(--wj-danger)] rounded-full p-0"
-                        disabled={del.isPending}
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </PermissionButton>
-                    </div>
-                  </td>
-                </tr>
-              ))}
+            <tbody>
+              {typing || list.isLoading ? (
+                <tr><td colSpan={7}>{t('loading')}</td></tr>
+              ) : list.isError ? (
+                <tr><td colSpan={7} role="alert">
+                  {zh ? '无法获取 ECO 列表。' : 'ECO 목록을 불러오지 못했습니다.'}
+                  <button className="eco-list__button" onClick={() => void list.refetch()}>{t('retry')}</button>
+                </td></tr>
+              ) : !rows.length ? (
+                <tr><td colSpan={7}>{zh ? '未找到符合条件的 ECO。' : '조건에 맞는 ECO가 없습니다.'}</td></tr>
+              ) : rows.map(eco => {
+                const details = eco.details ?? [];
+                const parts = details.map(row => row.part_no || '—');
+                const closed = details.filter(row => row.status === 'CLOSED').length;
+                return (
+                  <tr key={eco.id} className="eco-list__record">
+                    <td>
+                      <button className="eco-list__number" title={eco.eco_no} onClick={() => setViewer({ eco, history: false })}>
+                        {eco.eco_no}
+                      </button>
+                    </td>
+                    <td>
+                      <span title={eco.customer}>{eco.customer || '—'}</span>
+                      {eco.eco_model && <span className="eco-list__sub" title={eco.eco_model}>{eco.eco_model}</span>}
+                    </td>
+                    <td title={[eco.change_reason, eco.change_details].filter(Boolean).join('\n')}>
+                      <span>{eco.change_details || eco.change_reason || '—'}</span>
+                      {parts.length > 0 && (
+                        <span className="eco-list__sub" title={parts.join(', ')}>
+                          {parts.slice(0, 2).join(', ')}{parts.length > 2 && ` +${parts.length - 2}`}
+                        </span>
+                      )}
+                    </td>
+                    <td><span className="eco-list__mobile">{zh ? '实施' : '적용'} </span>{eco.applicable_date || '—'}</td>
+                    <td><span className="eco-list__mobile">{zh ? '完成' : '완료'} </span>{closed} / {details.length}</td>
+                    <td><span className="eco-list__state" data-state={eco.status}>{eco.status}</span></td>
+                    <td>
+                      <div className="eco-list__tools">
+                        <button aria-label={t('detail_view')} title={t('detail_view')} onClick={() => setViewer({ eco, history: false })}>
+                          <Eye size={16} />
+                        </button>
+                        <button aria-label={historyLabel} title={historyLabel} onClick={() => setViewer({ eco, history: true })}>
+                          <History size={16} />
+                        </button>
+                        <PermissionButton className="eco-list__edit" permission="can_edit_eco" onClick={() => setEditorId(eco.id)}>
+                          <Pencil size={16} aria-hidden /><span className="sr-only">{t('edit')}</span>
+                        </PermissionButton>
+                        <PermissionButton permission="can_edit_eco" className="eco-list__delete" disabled={del.isPending}
+                          onClick={() => {
+                            if (window.confirm(zh ? `确定要删除 ${eco.eco_no} 吗？` : `${eco.eco_no}을(를) 삭제하시겠습니까?`)) del.mutate(eco.id);
+                          }}>
+                          <Trash2 size={16} aria-hidden /><span className="sr-only">{t('delete')}</span>
+                        </PermissionButton>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
-      </div>
-
-      <EcoForm
-        initial={form}
-        open={dialogOpen}
-        onClose={() => setDialogOpen(false)}
-        onSubmit={handleUpsert}
-        isSaving={false}
-        errors={errors}
-      />
-
-      <EcoViewModal
-        eco={selectedEcoForView}
-        open={viewModalOpen}
-        onClose={() => setViewModalOpen(false)}
-        onEdit={() => {
-          if (selectedEcoForView) {
-            setViewModalOpen(false);
-            setForm(selectedEcoForView);
-            setDialogOpen(true);
-          }
-        }}
-      />
+        <div className="eco-list__pager">
+          <span aria-live="polite">{!typing && list.isSuccess && (zh ? `共 ${count} 条` : `총 ${count}건`)}</span>
+          {(page > 1 || list.data?.next) && <>
+            <button disabled={typing || page === 1} aria-label={zh ? '上一页' : '이전 페이지'}
+              onClick={() => setFilters({ ...filters, page: page - 1 })}><ChevronLeft size={17} /></button>
+            <span>{page}</span>
+            <button disabled={typing || !list.data?.next} aria-label={zh ? '下一页' : '다음 페이지'}
+              onClick={() => setFilters({ ...filters, page: page + 1 })}><ChevronRight size={17} /></button>
+          </>}
+        </div>
+      </section>
+      {editorId !== undefined && (
+        <EcoEditor key={`${user?.id}:${editorId ?? 'new'}`} ecoId={editorId} onClose={() => setEditorId(undefined)}
+          onSaved={() => {
+            setEditorId(undefined);
+            refresh();
+            toast.success(t('save_success'));
+          }} />
+      )}
+      {viewer && (
+        <EcoViewModal eco={viewer.eco} initialHistory={viewer.history} onClose={() => setViewer(null)}
+          onEdit={() => {
+            setEditorId(viewer.eco.id);
+            setViewer(null);
+          }} />
+      )}
     </>
   );
 }
