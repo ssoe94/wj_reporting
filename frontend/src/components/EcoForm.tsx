@@ -1,4 +1,5 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
+import { Plus } from 'lucide-react';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -7,7 +8,7 @@ import { useLang } from '@/i18n';
 import type { Eco } from '@/hooks/useEcos';
 import type { PartSpec } from '@/hooks/usePartSpecs';
 import { toast } from 'react-toastify';
-import PartMultiSelect from '@/components/PartMultiSelect';
+import PartMultiSelect, { type PartMultiSelectHandle } from '@/components/PartMultiSelect';
 import { useInventory } from '@/hooks/useInventory';
 
 interface Props {
@@ -25,6 +26,7 @@ export default function EcoForm({ initial, open, onClose, onSubmit, isSaving, er
   const [localErrors, setLocalErrors] = useState<Record<string,string>>({});
   interface Row { spec: PartSpec; change_details: string; status: 'OPEN' | 'CLOSED'; }
   const [rows, setRows] = useState<Row[]>([]);
+  const partSelector = useRef<PartMultiSelectHandle>(null);
   const invQuery = useInventory(rows.map(r=>r.spec.id));
 
   // reset form & clear local errors whenever dialog opens with new data
@@ -59,13 +61,17 @@ export default function EcoForm({ initial, open, onClose, onSubmit, isSaving, er
     });
     if (Object.keys(missing).length) {
       setLocalErrors(missing);
-      toast.error(t('required_error'));
+      toast.error(t('eco_required_error'));
       return;
     }
-    if(!rows.length){ toast.error(t('required_error')); return; }
-    (form as any).details = rows.map(r=>({eco_part_spec: r.spec.id, change_details: r.change_details, status: r.status}));
+    if(!rows.length){ toast.error(t('eco_required_error')); return; }
+    const details = rows.map(row => ({
+      eco_part_spec: row.spec.id,
+      change_details: row.change_details,
+      status: row.status,
+    }));
     setLocalErrors({});
-    onSubmit(form);
+    onSubmit({ ...form, details });
   };
 
   if (!open) return null;
@@ -188,29 +194,74 @@ export default function EcoForm({ initial, open, onClose, onSubmit, isSaving, er
             {/* 모델/Part 선택 */}
             <div className="space-y-2">
               <Label>{t('header_model')}</Label>
-              <PartMultiSelect onAdd={(sel)=> setRows(prev=> {
-                const existingIds = prev.map(r=>r.spec.id);
-                const newRows = sel.filter(s=> !existingIds.includes(s.id)).map(s=>({spec:s, change_details:'', status:'OPEN'} as Row));
-                return [...prev, ...newRows];
-              })} />
-              {rows.length>0 && (
-                <table className="min-w-full text-sm border mt-2">
-                  <thead className="bg-[var(--wj-bg-strong)]"><tr><th className="px-2 py-1 text-center">Part No</th><th className="px-2 py-1 text-center">Desc</th><th className="px-2 py-1">변경내용</th><th className="px-2 py-1">재고</th><th className="px-2 py-1">Status</th><th></th></tr></thead>
+              <PartMultiSelect
+                ref={partSelector}
+                addedPartNos={rows.map(row => row.spec.part_no)}
+                onAdd={parts => setRows(prev => {
+                  const ids = new Set(prev.map(row => row.spec.id));
+                  const next = [...prev];
+                  for (const spec of parts) {
+                    if (ids.has(spec.id)) continue;
+                    ids.add(spec.id);
+                    next.push({ spec, change_details: '', status: 'OPEN' });
+                  }
+                  return next;
+                })}
+              />
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[620px] text-sm border">
+                  <thead className="bg-[var(--wj-bg-strong)]">
+                    <tr>
+                      <th scope="col" className="px-2 py-1 text-center">
+                        <span className="inline-flex items-center gap-2 whitespace-nowrap">
+                          {t('part_no')}
+                          <Button type="button" size="icon" className="sm:size-7 sm:min-h-7"
+                            aria-label={t('eco_add_part')} title={t('eco_add_part')}
+                            aria-haspopup="dialog" disabled={isSaving}
+                            onClick={() => partSelector.current?.openAddDialog()}>
+                            <Plus size={18} aria-hidden="true" />
+                          </Button>
+                        </span>
+                      </th>
+                      <th scope="col" className="px-2 py-1">Desc</th>
+                      <th scope="col" className="px-2 py-1">{t('change_details')}</th>
+                      <th scope="col" className="px-2 py-1">{t('eco_inventory')}</th>
+                      <th scope="col" className="px-2 py-1">Status</th>
+                      <th scope="col" aria-label={t('delete')} />
+                    </tr>
+                  </thead>
                   <tbody>
-                    {rows.map((row,i)=>(
-                       <tr key={row.spec.id} className="border-t">
-                         <td className="px-2 py-1 font-mono text-center">{row.spec.part_no}</td>
-                         <td className="px-2 py-1 text-xs text-center">{row.spec.description}</td>
-                         <td className="px-2 py-1"><Input value={row.change_details} onChange={e=>{
-                           const val=e.target.value; setRows(r=>{const cp=[...r]; cp[i]={...cp[i], change_details:val}; return cp;});}} /></td>
-                         <td className="px-2 py-1 text-right">{invQuery.data?.[row.spec.id] ?? '-'}</td>
-                         <td className="px-2 py-1 text-center"><select value={row.status} onChange={e=>{const val=e.target.value as any; setRows(r=>{const cp=[...r]; cp[i]={...cp[i], status:val}; return cp;});}} className="border rounded px-1 py-0.5 text-xs"><option value="OPEN">OPEN</option><option value="CLOSED">CLOSED</option></select></td>
-                         <td className="px-2 py-1 text-right"><Button type="button" size="icon" variant="ghost" onClick={()=>setRows(rows.filter((_,idx)=>idx!==i))}>×</Button></td>
-                       </tr>
-                     ))}
+                    {rows.map((row, i) => (
+                      <tr key={row.spec.id} className="border-t">
+                        <td className="max-w-48 break-all px-2 py-1 font-mono text-center">{row.spec.part_no}</td>
+                        <td className="max-w-44 break-words px-2 py-1 text-center">{row.spec.description}</td>
+                        <td className="min-w-40 px-2 py-1">
+                          <Input value={row.change_details} aria-label={`${row.spec.part_no} ${t('change_details')}`}
+                            onChange={event => {
+                              const change_details = event.target.value;
+                              setRows(prev => prev.map((item, idx) => idx === i ? { ...item, change_details } : item));
+                            }} />
+                        </td>
+                        <td className="px-2 py-1 text-right">{invQuery.data?.[row.spec.id] ?? '-'}</td>
+                        <td className="px-2 py-1 text-center">
+                          <select value={row.status} aria-label={`${row.spec.part_no} ${t('status')}`}
+                            onChange={event => {
+                              const status = event.target.value as Row['status'];
+                              setRows(prev => prev.map((item, idx) => idx === i ? { ...item, status } : item));
+                            }} className="border rounded px-1 py-0.5 text-sm">
+                            <option value="OPEN">OPEN</option>
+                            <option value="CLOSED">CLOSED</option>
+                          </select>
+                        </td>
+                        <td className="px-2 py-1 text-right">
+                          <Button type="button" size="icon" variant="ghost" aria-label={`${row.spec.part_no} ${t('delete')}`}
+                            onClick={() => setRows(prev => prev.filter((_, idx) => idx !== i))}>×</Button>
+                        </td>
+                      </tr>
+                    ))}
                   </tbody>
                 </table>
-              )}
+              </div>
             </div>
             {/* 비고/노트 제거 */}
             <div className="flex justify-end gap-2 pt-4">
